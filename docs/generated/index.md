@@ -1764,6 +1764,12 @@ The version store (revisions.py): each distinct file text kept once, a version a
 
 The built web pages against their sources (`authorlm/web_pages.py`): staleness by modification time, the rebuild `audio serve` runs at start, `authorlm doctor`'s page checks, and the help texts of the roads the workflow retired (`filter run`/`prelude`, `lens run`, `write start`), which since #527 always need --skip-reason.
 
+## `tests.test_word_diff`
+
+`authorlm/tests/test_word_diff.py`
+
+The page's word diff (`web/audiobook/src/wordDiff.ts`), run under node.
+
 ## `tests.test_workflow`
 
 `authorlm/tests/test_workflow.py`

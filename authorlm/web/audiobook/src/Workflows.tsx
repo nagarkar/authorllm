@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Transport } from "./transport";
 import { recall, remember } from "./remember";
+import { diffWords } from "./wordDiff";
 
 // Mirrors workflow_page.dispatch (authorlm/workflow_page.py): the per-essay
 // editing workflow (docs/plans/filter-lens-consolidation.md §11.9). Each
@@ -254,28 +255,7 @@ function LandingCard({ v, run, busy }: { v: View; run: (m: string, p: Record<str
 
 // ------------------------------------------------------------------ diff
 
-type Piece = [0 | 1 | -1, string];
-// Word-level diff (LCS over words and the spaces between them): what the
-// form colours, removed struck in red, added in green.
-export function diffWords(a: string, b: string): Piece[] {
-  const A = a.split(/(\s+)/).filter(Boolean), B = b.split(/(\s+)/).filter(Boolean);
-  const n = A.length, m = B.length;
-  if (n * m > 400000) return [[-1, a], [1, b]];
-  const L: number[][] = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
-    L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
-  const out: Piece[] = [];
-  const push = (op: 0 | 1 | -1, s: string) => { const last = out[out.length - 1]; if (last && last[0] === op) last[1] += s; else out.push([op, s]); };
-  let i = 0, j = 0;
-  while (i < n && j < m) {
-    if (A[i] === B[j]) { push(0, A[i]); i++; j++; }
-    else if (L[i + 1][j] >= L[i][j + 1]) { push(-1, A[i]); i++; }
-    else { push(1, B[j]); j++; }
-  }
-  while (i < n) push(-1, A[i++]);
-  while (j < m) push(1, B[j++]);
-  return out;
-}
+export { diffWords };
 
 function Diff({ before, after }: { before: string; after: string }) {
   const pieces = useMemo(() => diffWords(before, after), [before, after]);
