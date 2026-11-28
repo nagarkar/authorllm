@@ -53,6 +53,9 @@ What the page shows for an instance, by step:
   changes are one form, ruled together and shown as the unit's word diff
   (`_walk_over`, `merge`); no change, the unit passes. The filters run in
   a fresh engine session (workflow/context.py, core.start_filter_session).
+  While the author reviews a unit, the next is drafted ahead in a
+  session of its own and becomes its form once he rules
+  (`draft_ahead`, `adopt_ahead`).
 - lint: `authorlm book lint`'s rules over the working text, run and
   recorded on the instance; then advance.
 
@@ -1286,8 +1289,9 @@ def instance_view(db: Database, manuscript: dict, ref: str) -> dict:
     out["skipped"] = [d for d in out["decisions"] if d["kind"] == "skip"]
     from .workflow import jobs
     out["job"] = jobs.current(db, inst["id"])
-    out["failed_attempts"] = [j for j in jobs.jobs(db, inst["id"])
+    out["failed_attempts"] = [j for j in jobs.turns(db, inst["id"])
                               if j["state"] in ("failed", "dismissed")]
+    out["ahead"] = ahead_view(db, inst)
     if inst["step"] == "start":
         out["summaries"] = summary_freshness(db, manuscript, inst)
     return out
@@ -1671,9 +1675,253 @@ def propose(db: Database, manuscript: dict, inst: dict, label: str | None) -> di
         raise ValueError(f"{label} is {unit['state']}; "
                          + ("rule its form" if unit["state"] == "pending"
                             else "reopen it to work it again"))
+    if step == "filters" and _await_ahead(db, inst, label):
+        # The unit was drafted ahead: its draft is the form, never a
+        # second proposal; a draft no longer good is proposed afresh.
+        turn = adopt_ahead(db, manuscript, inst, only=label)
+        if turn is not None:
+            return turn
+        unit, walk = _unit(db, manuscript, inst, step, label)
+        if unit["state"] != "open":
+            raise ValueError(f"{label} is {unit['state']}; rule its form")
     return _send(db, manuscript, inst, "start",
                  _unit_message(db, manuscript, inst, step, label, unit["before"]),
                  author_text="", unit_label=label, unit_before=unit["before"])
+
+
+# ------------------------------------------------------- drafting ahead
+#
+# At the filters, while the author reviews section N, section N+1 is
+# drafted in the background, so it is usually ready when he rules N
+# (owner-approved design, issue #563). One section ahead only, never all
+# of them; the sections are disjoint text, so N+1's draft does not depend
+# on N's ruling.
+#
+# The draft runs in a session of its own (`core.ask(fresh=True)`: built
+# from the record, the instance's session neither resumed nor written),
+# so the author's own turns on N (redo, discuss, an edit with a bracket)
+# run on the instance's session at the same time and never share it with
+# the draft. Serializing the two on one session was the other way; it
+# would make a redo or a discussion of N wait for the draft to finish.
+#
+# The draft is a job of its own kind (`jobs.AHEAD`), not a turn: it is
+# recorded as N+1's turn (adopted, `adopt_ahead`) only once N is ruled
+# and N+1 is the walk's next unit, so no unit is ever pending twice and
+# the walk never shows two forms. It is adopted on the ruling itself
+# (`dispatch`, after `act`), or by `propose` of N+1, which waits for a
+# draft still running instead of proposing N+1 a second time. The adopted
+# turn carries no session ref: the instance's session reads it among the
+# turns recorded since its last reply.
+#
+# Discarded, and proposed afresh after N settles: when the author redoes
+# or discusses a unit, edits one with a bracket, records a principle or a
+# ruling, changes the brief, the filters or the unit, or anything else
+# but ruling N (`_keeps_ahead`); and at adoption when anything it was
+# drafted on changed (`_stale_ahead`). N+1 is not drafted ahead when N's
+# reason flags a principle (Q24: the engine says so in its reason, and
+# the principle bears on the units after it).
+#
+# Only the page's server drafts ahead (`dispatch(ahead=True)`): a CLI
+# process ends with its verb, and a draft on its thread would die with
+# it. The CLI's `propose` and `walk` honour a draft the page started.
+
+PRINCIPLE_FLAG = re.compile(r"\bprinciples?\b", re.I)
+AHEAD_POLL = 0.2
+# Discarded drafts say why, in the job's error.
+_KEEPS_AHEAD = READ_ONLY + ("propose", "job_dismiss", "land", "leave",
+                            "blurbs", "blurb_add", "blurb_hide")
+
+
+def _keeps_ahead(method: str, p: dict) -> bool:
+    """Whether the author's call leaves a draft ahead standing: ruling a
+    unit (accept, reject, keep, cut, move, his own edit), asking for the
+    next one, and what changes nothing the draft was made on."""
+    if method in _KEEPS_AHEAD:
+        return True
+    return method == "act" and not is_background(method, p)
+
+
+def _drop_ahead(db: Database, inst: dict, method: str, p: dict) -> None:
+    from .workflow import jobs
+
+    if not _keeps_ahead(method, p):
+        what = (f"{method} {p.get('action') or ''}".strip()
+                + (f" on {p['label']}" if p.get("label") else ""))
+        jobs.discard(db, inst["id"], f"the author's {what} came first")
+
+
+def _decided(db: Database, inst: dict) -> int:
+    return sum(1 for d in core.decisions(db, inst)
+               if d["kind"] in ("principle", "ruling"))
+
+
+def _next_top(walk: dict, label: str) -> dict | None:
+    tops = [u for u in walk["units"] if not u.get("parent")]
+    i = next((k for k, u in enumerate(tops) if u["label"] == label), None)
+    return tops[i + 1] if i is not None and i + 1 < len(tops) else None
+
+
+def draft_ahead(db: Database, manuscript: dict, inst: dict,
+                workspace: str | None) -> dict | None:
+    """Start drafting the unit after the one waiting for the author, when
+    there is one form waiting, its reason flags no principle, and the unit
+    after it is open; the job, or None. A live draft of another unit is
+    discarded (the walk moved on); one of this unit is kept."""
+    from .workflow import jobs
+
+    inst = core.get_instance(db, manuscript, inst["id"])
+    if (inst["step"] != "filters" or not inst["filters"]
+            or not inst["filters_confirmed"] or core.revised_letter_gate(db, inst)):
+        return None
+    walk = _walk(db, manuscript, inst, "filters")
+    pending = [u for u in walk["units"] if u["state"] == "pending"]
+    if walk["mode"] == "beats" or len(pending) != 1 or pending[0].get("parent"):
+        return None
+    form = pending[0].get("form") or {}
+    if PRINCIPLE_FLAG.search(form.get("reason") or ""):
+        return None
+    # Not while the form waiting is unsettled: discussed, or a principle
+    # or ruling recorded since it came; its next form, or its ruling,
+    # settles it (and then the next unit is drafted or proposed).
+    turns = core.turns(db, inst)
+    made = next((t["created_at"] for t in turns if t["seq"] == form.get("seq")), "")
+    if any(t["seq"] > form.get("seq", 0) and t["action"] in (DISCUSS, "reply")
+           for t in turns) or any(
+            d["kind"] in ("principle", "ruling") and d["created_at"] > made
+            for d in core.decisions(db, inst)):
+        return None
+    nxt = _next_top(walk, pending[0]["label"])
+    if nxt is None or nxt["state"] != "open":
+        return None
+    label = nxt["label"]
+    live = jobs.ahead(db, inst["id"])
+    if live and live["params"].get("label") == label:
+        return None
+    if live:
+        jobs.discard(db, inst["id"], f"the walk moved on to {pending[0]['label']}")
+    seen = {"label": label, "before": nxt["before"],
+            "filters": list(inst["filters"]), "unit": inst["filter_unit"],
+            "decided": _decided(db, inst),
+            "seq": max((t["seq"] for t in core.turns(db, inst)), default=0)}
+    name, iid = manuscript["name"], inst["id"]
+
+    def work(jdb: Database) -> dict:
+        _WORKSPACE.set(workspace)
+        m = api.get_manuscript(jdb, name)
+        i = core.get_instance(jdb, m, iid)
+        reply, _ref = core.ask(
+            jdb, m, i, "start",
+            _unit_message(jdb, m, i, "filters", label, seen["before"]),
+            author_text="", engine=_engine(i),
+            context_extra=_context_extra(jdb, m, i), fresh=True)
+        return {**seen, "reply": reply}
+
+    try:
+        return jobs.start(workspace, iid, jobs.AHEAD,
+                          {"label": label, "after": pending[0]["label"]},
+                          work, api.open_db)
+    except ValueError:
+        return None  # another draft ahead started first
+
+
+def _stale_ahead(db: Database, manuscript: dict, inst: dict,
+                 res: dict) -> str | None:
+    """Why a finished draft can no longer be adopted, or None."""
+    if inst["step"] != "filters":
+        return "the instance left the filters"
+    if list(inst["filters"]) != res.get("filters") or inst["filter_unit"] != res.get("unit"):
+        return "the filters or the filter unit changed"
+    if _decided(db, inst) != res.get("decided"):
+        return "a principle or a ruling was recorded"
+    for t in core.turns(db, inst):
+        if t["seq"] > res.get("seq", 0) and (
+                t["action"] in ("redo", DISCUSS, "reply")
+                or (t["action"] == "edit" and t["engine"])):
+            return f"the author's {t['action']} of {t['unit_label']} came first"
+    walk = _walk(db, manuscript, inst, "filters")
+    unit = next((u for u in walk["units"] if u["label"] == res.get("label")), None)
+    if unit is None or unit["state"] != "open":
+        return f"{res.get('label')} is no longer open"
+    if unit["before"] != res.get("before"):
+        return f"{res.get('label')}'s text changed"
+    return None
+
+
+def adopt_ahead(db: Database, manuscript: dict, inst: dict,
+                only: str | None = None) -> dict | None:
+    """Record a finished draft ahead as its unit's turn, once no form is
+    waiting and its unit is the walk's next; the turn, or None. A draft
+    that can no longer be adopted is discarded (`_stale_ahead`)."""
+    from .workflow import jobs
+
+    job = jobs.ahead(db, inst["id"])
+    if job is None or job["state"] != "done":
+        return None
+    label = job["params"].get("label")
+    if only is not None and label != only:
+        return None
+    inst = core.get_instance(db, manuscript, inst["id"])
+    res = jobs.result(db, job["id"])
+    why = None if res.get("reply") else "it holds no reply"
+    why = why or _stale_ahead(db, manuscript, inst, res)
+    if why:
+        jobs.discard(db, inst["id"], why)
+        return None
+    walk = _walk(db, manuscript, inst, "filters")
+    if walk["next"] != label or any(u["state"] == "pending" for u in walk["units"]):
+        return None  # N still waits for the author
+    with db.transaction():
+        if not jobs.claim(db, job["id"]):
+            return None
+        return core.record_turn(db, inst, "start", author_text="",
+                                unit_label=label, reply=res["reply"],
+                                unit_before=res["before"])
+
+
+def _await_ahead(db: Database, inst: dict, label: str) -> bool:
+    """Wait for a draft ahead of `label` still running, passing its
+    progress on as this turn's (the page's job card); whether there is a
+    draft of `label` to adopt. One that runs past the turn limit is
+    discarded and the unit proposed afresh."""
+    import time
+
+    from .engines import base
+    from .workflow import jobs
+
+    job = jobs.ahead(db, inst["id"])
+    if job is None or job["params"].get("label") != label:
+        return False
+    end = time.monotonic() + base.turn_timeout() + 60
+    seen = None
+    while job is not None and job["state"] == "running":
+        if job["progress"] and job["progress"] != seen:
+            seen = job["progress"]
+            base.report_progress(**seen)
+        if time.monotonic() > end:
+            jobs.discard(db, inst["id"], "it ran past the turn limit")
+            return False
+        if job["id"] in jobs._LIVE:
+            jobs.wait(job["id"], AHEAD_POLL)
+        else:
+            time.sleep(AHEAD_POLL)
+        job = next((j for j in jobs.jobs(db, inst["id"]) if j["id"] == job["id"]),
+                   None)
+    return job is not None and job["state"] == "done"
+
+
+def ahead_view(db: Database, inst: dict) -> dict | None:
+    """The draft ahead, for the page and `walk`: its unit, drafting or
+    ready, and how long it has run."""
+    from .workflow import jobs
+
+    if inst["step"] != "filters":
+        return None
+    job = jobs.ahead(db, inst["id"])
+    if job is None:
+        return None
+    return {"label": job["params"].get("label"), "after": job["params"].get("after"),
+            "state": "ready" if job["state"] == "done" else "drafting",
+            "elapsed": job["elapsed"], "id": job["id"]}
 
 
 ACTIONS = ("accept", "reject", "redo", "edit", "cut", "keep", "move")
@@ -2313,14 +2561,20 @@ def is_background(method: str, p: dict) -> bool:
 
 
 def dispatch(method: str, params: dict[str, Any],
-             workspace: str | None = None, background: bool = False) -> Any:
+             workspace: str | None = None, background: bool = False,
+             ahead: bool = False) -> Any:
     """The page's API (`/api/workflow`). Every method names the
     manuscript; instance methods name the instance as `id`.
 
     `background` (the page's server passes it): a model turn starts as a
     job and the instance view comes back at once, with the job on it
     (`job`); the page polls `instance` until the job ends. Without it (the
-    CLI, tests) the turn runs here and its result comes back."""
+    CLI, tests) the turn runs here and its result comes back.
+
+    `ahead` (the page's server passes it): at the filters, once a form is
+    waiting, the next unit is drafted ahead (`draft_ahead`). Every call
+    discards a draft ahead it makes stale (`_keeps_ahead`), and a ruling
+    adopts a finished one (`adopt_ahead`), with or without `ahead`."""
     from .workflow import jobs
 
     if method not in METHODS:
@@ -2355,6 +2609,8 @@ def dispatch(method: str, params: dict[str, Any],
     if method == "job_dismiss":
         jobs.dismiss(db, inst["id"], str(p.get("job") or ""))
         return instance_view(db, manuscript, inst["id"])
+    if method in ("brief", "promote"):
+        _drop_ahead(db, inst, method, p)
     if method == "brief":
         # The one write allowed while a model turn runs: the brief is read
         # when a turn starts (core.ask), so the running turn keeps the brief
@@ -2375,6 +2631,7 @@ def dispatch(method: str, params: dict[str, Any],
     run = jobs.running(db, inst["id"])
     if run:
         raise ValueError(jobs.busy_message(run))
+    _drop_ahead(db, inst, method, p)
     if background and is_background(method, p):
         name, inst_id = manuscript["name"], inst["id"]
         kept = {k: v for k, v in p.items() if k not in ("manuscript", "id")}
@@ -2383,11 +2640,28 @@ def dispatch(method: str, params: dict[str, Any],
             _WORKSPACE.set(workspace)
             m = api.get_manuscript(jdb, name)
             _apply(jdb, m, core.get_instance(jdb, m, inst_id), method, p)
+            if ahead:
+                _ahead_after(jdb, m, inst_id, workspace)
 
         jobs.start(workspace, inst_id, method, kept, work, api.open_db)
         return instance_view(db, manuscript, inst_id)
     out = _apply(db, manuscript, inst, method, p)
+    if method == "act":
+        # A ruling: the next unit, drafted ahead, is its form at once.
+        adopt_ahead(db, manuscript, inst)
+    if ahead:
+        _ahead_after(db, manuscript, inst["id"], workspace)
     return out if out is not None else instance_view(db, manuscript, inst["id"])
+
+
+def _ahead_after(db: Database, manuscript: dict, inst_id: str,
+                 workspace: str | None) -> None:
+    """Draft the next unit ahead after a call; a draft that cannot start
+    never fails the call (the unit is proposed when asked for)."""
+    try:
+        draft_ahead(db, manuscript, {"id": inst_id}, workspace)
+    except Exception:  # noqa: BLE001 — the call's own work is done
+        pass
 
 
 def _apply(db: Database, manuscript: dict, inst: dict, method: str,

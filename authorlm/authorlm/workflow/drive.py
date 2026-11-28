@@ -261,6 +261,14 @@ def walk_lines(view: dict, label: str | None = None) -> list[str]:
                             f"; next: {w['next']}" if w.get("next") else ""))
         if step == "filters":
             lines.append(f"  filters: {', '.join(inst['filters']) or '(none chosen)'}")
+            a = view.get("ahead")
+            if a:
+                lines.append(f"  drafted ahead: {a['label']} "
+                             + (f"ready; it is the form once {a['after']} is ruled"
+                                if a["state"] == "ready" else
+                                f"drafting ({a['elapsed']:.0f} s so far); propose "
+                                "waits for it")
+                             + " (the page's draft; never proposed twice)")
         if w.get("earlier"):
             lines.append(f"  earlier stretches (before a unit switch): "
                          f"{len(w['earlier'])} ruled unit(s)")
@@ -363,7 +371,7 @@ def wait_job(t: Target, job_id: str, quiet: bool = False,
 
 
 def _new_job(t: Target, before: set[str]) -> dict | None:
-    return next((j for j in reversed(jobs.jobs(t.db(), t.iid))
+    return next((j for j in reversed(jobs.turns(t.db(), t.iid))
                  if j["id"] not in before), None)
 
 

@@ -1180,7 +1180,8 @@ def ask(db: Database, manuscript: dict, instance: dict, action: str,
         message: str, *, engine=None, author_text: str | None = None,
         blurbs: list[str] | None = None,
         context_extra: dict | None = None,
-        as_step: str | None = None) -> tuple[dict, str | None]:
+        as_step: str | None = None,
+        fresh: bool = False) -> tuple[dict, str | None]:
     """Ask the instance's engine for its reply and record no turn: (the
     normalized reply, the engine's session ref after it). The one write:
     at the filters, the first turn drops the session ref
@@ -1190,7 +1191,11 @@ def ask(db: Database, manuscript: dict, instance: dict, action: str,
     records more than the turn (a letter's findings) records the turn and
     the rest in one transaction with `record_turn`. `as_step` sends the
     turn with another step's role and brief (a letter revised at
-    construction is written under the letter's brief)."""
+    construction is written under the letter's brief). `fresh` sends the
+    turn in a session of its own, built from the record, without resuming
+    the instance's session or writing anything (a draft ahead,
+    `workflow_page.draft_ahead`): one session never carries two turns at
+    once."""
     from . import context, contract
 
     author_text = message if author_text is None else author_text
@@ -1204,6 +1209,10 @@ def ask(db: Database, manuscript: dict, instance: dict, action: str,
                                 (instance["id"],)))
     if as_step:
         instance = {**instance, "step": as_step}
+    elif fresh:
+        instance = {**instance, "engine_state": {
+            k: v for k, v in (instance.get("engine_state") or {}).items()
+            if k != "session_ref"}}
     else:
         instance = start_filter_session(db, instance)
     engine = engine or contract.make_engine(instance["engine"], instance["model"])

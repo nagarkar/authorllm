@@ -250,7 +250,8 @@ def make_handler(workspace: str | None, manuscript: str | None):
                     from . import workflow_page
                     result = workflow_page.dispatch(body.get("method", ""), params,
                                                     workspace=workspace,
-                                                    background=True)
+                                                    background=True,
+                                                    ahead=True)
                 else:
                     result = audiobook.dispatch(body.get("method", ""), params,
                                                 workspace=workspace)

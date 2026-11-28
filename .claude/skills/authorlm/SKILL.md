@@ -1002,7 +1002,12 @@ from the walk verbs below.
     brief, the chosen filters, the style laws, the recorded principles
     and rulings, the essay; not construction's conversation), at
     `[engines] filter_effort` (authorlm/config.toml, default low) on
-    claude-headless.
+    claude-headless. While the author reviews a filter unit, the page
+    drafts the next one ahead in a session of its own; once he rules,
+    it is that unit's form at once (`walk` prints "drafted ahead: …").
+    A redo or discussion of the unit, or a principle recorded, discards
+    the draft. `propose` waits for a draft still running rather than
+    proposing the unit twice; the CLI drafts nothing ahead itself.
   - Beat by beat inserts: each beat's plan names where its new text goes
     in and the old paragraphs it supersedes; its text (`b<n>:insert`, or
     `b<n>:p<k>`) goes in there and the old essay stays. Then one leftover
