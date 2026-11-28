@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Transport } from "./transport";
 import { recall, remember } from "./remember";
 import { diffWords } from "./wordDiff";
+import { EDIT_RULE, applyEdit, backspace, deleteRange, forwardDelete, hasReserved, insertAt, renderHtml, savedText, toMarked } from "./formMarks";
+import type { Edited } from "./formMarks";
 
 // Mirrors workflow_page.dispatch (authorlm/workflow_page.py): the per-essay
 // editing workflow (docs/plans/filter-lens-consolidation.md §11.9). Each
@@ -45,6 +47,11 @@ import { diffWords } from "./wordDiff";
 //   <ms>.<instance>.<label>`, label "letter" for the letter): half-written
 //   text; it is cleared only once the server has taken the message, which
 //   then shows in the thread from the running turn until the reply lands;
+// - an unsaved edit of a unit's form (in place, in the Doc's <<old>>{{new}}
+//   notation) → localStorage per manuscript, instance and unit
+//   (`authorlm.wf.formEdit.<ms>.<instance>.<label>`, JSON {seq, text}):
+//   half-made text; a reload reopens the editor with it while the form is
+//   the same one, and Save or Cancel clears it;
 // - whether hidden blurbs are shown → localStorage per manuscript.
 
 interface Usage { turns?: number; input?: number; cached?: number; output?: number; dollars?: number; est_subscription?: number; }
@@ -270,6 +277,169 @@ function Diff({ before, after }: { before: string; after: string }) {
   const pieces = useMemo(() => diffWords(before, after), [before, after]);
   return <p className="devedit-diff wf-diff">{pieces.map(([op, s], k) =>
     op === 0 ? <span key={k}>{s}</span> : op < 0 ? <del key={k} className="del">{s}</del> : <ins key={k} className="add">{s}</ins>)}</p>;
+}
+
+// --------------------------------------------------- the form edited in place
+
+// The unit form's diff made editable (owner, 2026-11-28: "support editing
+// inline in the UI control instead of a separate text box … I'd like to
+// continue to see the formatting when I edit … show the forms as the
+// <<>>{{}} we do in the google doc"). The state is the marked text
+// (formMarks.ts); after every change the page re-renders it and puts the
+// caret back, so the screen and the save never drift. Enter, paste,
+// collapsed Backspace/Delete and undo are done here; anything else the
+// browser does (typing, autocorrect, a selection typed over) is read back
+// from the DOM and redone by the rule (applyEdit).
+
+// The text the DOM shows, and the caret's place in it. A browser-made
+// <br> or block is a newline; the <br data-end> renderHtml adds is not.
+function readDom(root: HTMLElement): { text: string; caret: number | null } {
+  const sel = window.getSelection();
+  const fn = sel && sel.rangeCount ? sel.focusNode : null, fo = sel ? sel.focusOffset : 0;
+  let text = "", caret: number | null = null;
+  const walk = (n: Node) => {
+    if (n.nodeType === Node.TEXT_NODE) {
+      if (n === fn) caret = text.length + fo;
+      text += (n as Text).data;
+      return;
+    }
+    const el = n as HTMLElement;
+    if (el.nodeName === "BR") { if (!el.hasAttribute("data-end")) text += "\n"; return; }
+    if (el !== root && /^(DIV|P)$/.test(el.nodeName) && text && !text.endsWith("\n")) text += "\n";
+    el.childNodes.forEach((c, i) => { if (n === fn && i === fo) caret = text.length; walk(c); });
+    if (n === fn && fo >= el.childNodes.length) caret = text.length;
+  };
+  walk(root);
+  return { text, caret };
+}
+
+function selectionRange(root: HTMLElement): [number, number] | null {
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount || !root.contains(sel.anchorNode)) return null;
+  const at = (node: Node, offset: number) => {
+    const r = document.createRange();
+    r.setStart(root, 0); r.setEnd(node, offset);
+    const frag = document.createElement("div");
+    frag.appendChild(r.cloneContents());
+    return readDomOf(frag);
+  };
+  const a = at(sel.anchorNode!, sel.anchorOffset), b = at(sel.focusNode!, sel.focusOffset);
+  return a <= b ? [a, b] : [b, a];
+}
+function readDomOf(el: HTMLElement): number {
+  let n = 0;
+  const walk = (x: Node) => {
+    if (x.nodeType === Node.TEXT_NODE) { n += (x as Text).data.length; return; }
+    if (x.nodeName === "BR") { if (!(x as HTMLElement).hasAttribute("data-end")) n += 1; return; }
+    x.childNodes.forEach(walk);
+  };
+  walk(el);
+  return n;
+}
+
+function placeCaret(root: HTMLElement, pos: number): void {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let left = pos, node: Text | null = null;
+  for (let t = walker.nextNode() as Text | null; t; t = walker.nextNode() as Text | null) {
+    node = t;
+    if (left <= t.data.length) break;
+    left -= t.data.length;
+  }
+  const r = document.createRange();
+  if (node) r.setStart(node, Math.min(left, node.data.length)); else r.setStart(root, 0);
+  r.collapse(true);
+  const sel = window.getSelection();
+  sel?.removeAllRanges(); sel?.addRange(r);
+}
+
+function FormEditor({ value, onChange, label, onSave }: {
+  value: string; onChange: (v: string) => void; label: string; onSave: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const caret = useRef<number | null>(null);
+  const shown = useRef<string | null>(null);
+  const undo = useRef<string[]>([]);
+  const redo = useRef<string[]>([]);
+  const composing = useRef(false);
+  const live = useRef(value);
+  live.current = value;
+  // The parent's callbacks through refs, so the listeners are bound once
+  // and a re-render never pulls focus back from the Save button.
+  const cb = useRef({ onChange, onSave });
+  cb.current = { onChange, onSave };
+  const rule = useId();
+  const set = useCallback((e: Edited) => {
+    if (e.text !== live.current) { undo.current.push(live.current); if (undo.current.length > 200) undo.current.shift(); redo.current = []; }
+    caret.current = e.caret;
+    shown.current = null;                       // re-render even when only the DOM drifted
+    live.current = e.text;
+    cb.current.onChange(e.text);
+  }, []);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || shown.current === value) return;
+    el.innerHTML = renderHtml(value);
+    shown.current = value;
+    if (caret.current !== null && document.activeElement === el) placeCaret(el, caret.current);
+  });
+  useEffect(() => { ref.current?.focus(); }, []);
+  useEffect(() => {
+    const el = ref.current!;
+    const step = (from: React.MutableRefObject<string[]>, to: React.MutableRefObject<string[]>) => {
+      const prev = from.current.pop();
+      if (prev === undefined) return;
+      to.current.push(live.current);
+      caret.current = prev.length; shown.current = null; live.current = prev; cb.current.onChange(prev);
+    };
+    const onBefore = (e: InputEvent) => {
+      if (composing.current || e.isComposing) return;
+      const t = e.inputType;
+      if (t === "historyUndo" || t === "historyRedo") {
+        e.preventDefault(); step(t === "historyUndo" ? undo : redo, t === "historyUndo" ? redo : undo); return;
+      }
+      const range = selectionRange(el);
+      if (!range) return;
+      const [a, b] = range;
+      const put = (s: string) => {
+        e.preventDefault();
+        const cut = deleteRange(live.current, a, b, !!s);
+        set(insertAt(cut.text, cut.caret, s));
+      };
+      if (t === "insertParagraph" || t === "insertLineBreak") put("\n");
+      else if (t === "insertFromPaste" || t === "insertFromDrop") put((e.dataTransfer?.getData("text/plain") || "").replace(/\r\n?/g, "\n"));
+      else if (a === b && t === "deleteContentBackward") { e.preventDefault(); set(backspace(live.current, a)); }
+      else if (a === b && t === "deleteContentForward") { e.preventDefault(); set(forwardDelete(live.current, a)); }
+    };
+    const onInput = () => {
+      if (composing.current) return;
+      const { text, caret: c } = readDom(el);
+      if (text === live.current) { shown.current = null; caret.current = c; cb.current.onChange(text); return; }
+      set(applyEdit(live.current, text, c ?? undefined));
+    };
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); step(e.shiftKey ? redo : undo, e.shiftKey ? undo : redo); }
+      else if (mod && e.key === "Enter") { e.preventDefault(); cb.current.onSave(); }
+    };
+    const start = () => { composing.current = true; };
+    const end = () => { composing.current = false; onInput(); };
+    el.addEventListener("beforeinput", onBefore);
+    el.addEventListener("input", onInput);
+    el.addEventListener("keydown", onKey);
+    el.addEventListener("compositionstart", start);
+    el.addEventListener("compositionend", end);
+    return () => {
+      el.removeEventListener("beforeinput", onBefore); el.removeEventListener("input", onInput);
+      el.removeEventListener("keydown", onKey);
+      el.removeEventListener("compositionstart", start); el.removeEventListener("compositionend", end);
+    };
+  }, [set]);
+  return <>
+    <div ref={ref} className="devedit-diff wf-diff fm-edit" contentEditable suppressContentEditableWarning
+      role="textbox" aria-multiline="true" aria-label={label} aria-describedby={rule} tabIndex={0}
+      spellCheck autoCapitalize="sentences" />
+    <div className="muted" id={rule}>{EDIT_RULE}</div>
+  </>;
 }
 
 // Where an insert or a move goes in, in words.
@@ -510,14 +680,34 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
   run: (method: string, params: Record<string, unknown>) => Promise<boolean>;
   showHidden: boolean; setShowHidden: (v: boolean) => void; job: Job | null; inst: string;
 }) {
-  const [mode, setMode] = useState<"" | "redo" | "edit" | "move">("");
+  const form = unit.form;
+  // An unsaved edit of this unit's form, in localStorage per manuscript,
+  // instance and unit (`authorlm.wf.formEdit.<ms>.<instance>.<label>`, JSON
+  // {seq, text}): half-made text, personal, not worth a link (owner's rule,
+  // "Web page state survives a reload", 2026-11-21). A reload reopens the
+  // editor with it while the form is the same one (same seq); Save or Cancel
+  // clears it. `text` is the marked text for the in-place editor, the plain
+  // text for the plain box.
+  const editKey = `authorlm.wf.formEdit.${manuscript}.${inst}.${unit.label}`;
+  const savedEdit = useMemo(() => {
+    try {
+      const d = JSON.parse(recall(editKey) || "null");
+      return d && d.seq === (form?.seq ?? 0) && typeof d.text === "string" && unit.state === "pending" ? d.text as string : null;
+    } catch { return null; }
+  }, [editKey, form?.seq, unit.state]);
+  const [mode, setMode] = useState<"" | "redo" | "edit" | "move">(savedEdit !== null ? "edit" : "");
   const [moveWhere, setMoveWhere] = useState("after");
   const [moveQuote, setMoveQuote] = useState("");
   const [ticked, setTicked] = useState<string[]>([]);
   const [free, setFree] = useState("");
   const [newBlurb, setNewBlurb] = useState("");
-  const [text, setText] = useState("");
-  const form = unit.form;
+  const [text, setTextState] = useState(savedEdit ?? "");
+  const setText = useCallback((t: string) => { remember(editKey, JSON.stringify({ seq: form?.seq ?? 0, text: t })); setTextState(t); }, [editKey, form?.seq]);
+  const endEdit = () => { remember(editKey, ""); setMode(""); };
+  // The form is edited in place in the Doc's notation, unless its text
+  // already holds `<<`, `>>`, `{{` or `}}` (a TeX set): then the plain box.
+  const inline = !hasReserved(unit.before) && !hasReserved(form?.proposed || "");
+  const editText = inline ? savedText(text) : text;
   const pending = unit.state === "pending";
   const resolved = ["accepted", "rejected", "dropped", "edited", "passed"].includes(unit.state);
   const after = pending ? (form?.proposed || "") : (unit.text ?? "");
@@ -525,7 +715,13 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
   // Footnote markers ([^RT3]) and links ([text](url)) are essay text,
   // not notes to the engine (matches core._bracketed).
   const bracket = /\[[^\]]*\]/.test(
-    text.replace(/\[\^[^\]\s]+\]:?|\[[^\]]*\]\([^)]*\)/g, ""));
+    editText.replace(/\[\^[^\]\s]+\]:?|\[[^\]]*\]\([^)]*\)/g, ""));
+  // Save sends the plain text: what the plain box holds, or the marked
+  // text with its removed words dropped (formMarks.savedText).
+  const saveEdit = async () => {
+    if (busy || !editText.trim()) return;
+    if (await run("act", { label: unit.label, action: "edit", text: editText })) endEdit();
+  };
   const visible = blurbs.filter(b => showHidden || !b.hidden);
   // The discussion since the form the author sees: what "Redo with this
   // discussion" hands the engine (workflow_page.act, with_discussion).
@@ -559,7 +755,9 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         <div className="wf-reason"><b>Reason:</b> {form.reason || <i className="muted">(none given)</i>}</div>
         {form.text && <div className="muted wf-said">{form.text}</div>}
         {form.unapplied && <div className="bad">Cannot be applied as proposed: {form.unapplied}. Redo or edit it.</div>}
-        {byChanges ? <Changes unit={unit} changes={form.changes || []} />
+        {mode === "edit" && inline ? <FormEditor value={text} onChange={setText} onSave={() => void saveEdit()}
+            label={`Your text for this unit: removed words in << >>, added words in {{ }}`} />
+          : byChanges ? <Changes unit={unit} changes={form.changes || []} />
           : noOriginal ? <p className="devedit-diff"><ins className="add">{form.proposed}</ins></p>
           : <Diff before={unit.before} after={form.proposed} />}
         <ListenBar before={unit.before} reason={form.reason} after={form.proposed} manuscript={manuscript} plan={unit.kind === "plan"} />
@@ -620,15 +818,14 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         </div>
       </div>}
       {mode === "edit" && <div className="wf-edit">
-        <textarea className="devedit-edit" autoFocus value={text} onChange={e => setText(e.target.value)}
-          rows={Math.min(16, Math.max(4, Math.ceil(text.length / 70) + text.split("\n").length))} aria-label="Your text for this unit" />
+        {!inline && <textarea className="devedit-edit" autoFocus value={text} onChange={e => setText(e.target.value)}
+          rows={Math.min(16, Math.max(4, Math.ceil(text.length / 70) + text.split("\n").length))} aria-label="Your text for this unit" />}
         <div className="muted">Tags: {tags.map(t => `[${t}: …]`).join(", ")}, or any [note] to the engine at that spot. {bracket
           ? "This edit has a bracket: it goes back to the engine as a redo." : "No bracket: this is your text, kept as is."}</div>
         <div className="devedit-actions">
-          <button className="pill on" disabled={busy || !text.trim()} onClick={async () => {
-            if (await run("act", { label: unit.label, action: "edit", text })) setMode("");
-          }}>{busy ? "…" : bracket ? "Send as redo" : "Keep my text"}</button>
-          <button className="pill" onClick={() => setMode("")}>Cancel</button>
+          <button className="pill on" disabled={busy || !editText.trim()} onClick={() => void saveEdit()}>
+            {busy ? "…" : bracket ? "Send as redo" : "Keep my text"}</button>
+          <button className="pill" onClick={endEdit}>Cancel</button>
         </div>
       </div>}
       {!mode && <div className="devedit-actions">
@@ -638,7 +835,10 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
           <button className="pill" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "reject" })}
             title={noOriginal || newEssay ? "Drop the proposed text" : "Keep the original"}>{kept ? "Keep it" : firstKind === "insert" ? "Reject (insert nothing)" : noOriginal ? "Reject (drop)" : "Reject (keep original)"}</button>
           <button className="pill" disabled={busy} onClick={() => setMode("redo")}>{kept ? "Merge or redo…" : "Redo…"}</button>
-          <button className="pill" disabled={busy} onClick={() => { setText(form?.proposed || unit.before); setMode("edit"); }}>Edit…</button>
+          <button className="pill" disabled={busy} onClick={() => {
+            const plain = form?.proposed || unit.before;
+            setText(inline ? toMarked(diffWords(unit.before, plain)) : plain); setMode("edit");
+          }}>Edit…</button>
         </>}
         {/* The form came from a discussion: the one it replaced is one
             click away, and going back is recorded (workflow_page.restore_form). */}
