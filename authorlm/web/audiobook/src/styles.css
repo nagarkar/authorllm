@@ -433,6 +433,15 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .wf-brief .devedit-actions .pill{min-height:44px;padding:8px 18px}
 .wf-diff del.del{text-decoration:line-through}
 .wf-diff ins.add{text-decoration:none}
+/* The form edited in place (formMarks.ts): the diff's colours, the Doc's
+   brackets and the Markdown characters shown dimmed, never hidden. */
+.fm-edit{box-sizing:border-box;width:100%;min-height:3em;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--ground);color:var(--ink);overflow-wrap:anywhere;outline:none;cursor:text;-webkit-user-modify:read-write-plaintext-only}
+.fm-edit:focus{border-color:var(--focus);box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 30%,transparent)}
+.fm-br,.md-mk{opacity:.45}
+.fm-stray{color:var(--bad);font-weight:700}
+.md-h{font-weight:700;font-size:1.15em}
+.md-fn{font-size:.8em;color:var(--focus)}
+.md-fndef{font-size:.9em;color:var(--muted)}
 .wf-listen{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
 .wf-listen audio{width:100%}
 .wf-unit.pending{border-color:var(--band);border-width:2px}
