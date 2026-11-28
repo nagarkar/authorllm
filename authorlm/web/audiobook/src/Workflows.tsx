@@ -63,12 +63,15 @@ interface Instance {
 // A change of a form (workflow/edits.py): replace, insert, cut or move.
 interface Change { kind: "replace" | "insert" | "cut" | "move"; original: string; where: string; quote: string; text: string; }
 interface Placement { where: string; quote: string; supersedes: string[]; }
-interface Form { seq: number; reason: string; proposed: string; text: string; engine: string; model: string; changes?: Change[]; placement?: Placement | null; mechanical?: boolean; }
+interface Form { seq: number; reason: string; proposed: string; text: string; engine: string; model: string; changes?: Change[]; placement?: Placement | null; mechanical?: boolean; unapplied?: string; }
 // One exchange of a discussion: the author's words and the engine's reply.
 interface Said { seq: number; author: string; reply: string; at: string; earlier?: boolean; }
 interface Unit {
   label: string; kind: string; n?: number; beat?: number; before: string; state: string; text?: string; form?: Form; turns?: number; thread?: Said[];
   anchor?: { where: string; quote: string }; placement?: Placement | null; applied?: Change[]; parent?: string; children?: string[]; unapplied?: string;
+  // The filters: the unit's changes are one form, shown as the unit's word
+  // diff (workflow_page._walk_over, merge).
+  merged?: boolean;
 }
 interface Walk {
   mode: string; unit: string; asked_unit: string; units: Unit[]; next: string | null; end: boolean; fallback: boolean;
@@ -530,7 +533,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
     : unit.beat ? `Beat ${unit.beat}: ${unit.kind === "paragraph" ? `new paragraph ${unit.n}` : "new text"}`
     : unit.label.startsWith("w:") ? `${unit.kind} ${unit.label.split(":")[2]}` : `${unit.kind} ${unit.n ?? unit.label}`;
   const changes = (pending ? form?.changes : unit.applied) || [];
-  const byChanges = !unit.label.startsWith("w:") && isChanges(unit, changes);
+  const byChanges = !unit.merged && !unit.label.startsWith("w:") && isChanges(unit, changes);
   const firstKind = (form?.changes || [])[0]?.kind;
   // The author's own changes on a unit with an original (not a wrap-up item).
   const canCut = !!unit.before && !unit.label.startsWith("w:") && unit.kind !== "change" && ["pending", "open", "passed"].includes(unit.state);
@@ -548,6 +551,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {/* The reason sits above the new text (Q16). */}
         <div className="wf-reason"><b>Reason:</b> {form.reason || <i className="muted">(none given)</i>}</div>
         {form.text && <div className="muted wf-said">{form.text}</div>}
+        {form.unapplied && <div className="bad">Cannot be applied as proposed: {form.unapplied}. Redo or edit it.</div>}
         {byChanges ? <Changes unit={unit} changes={form.changes || []} />
           : noOriginal ? <p className="devedit-diff"><ins className="add">{form.proposed}</ins></p>
           : <Diff before={unit.before} after={form.proposed} />}
@@ -622,7 +626,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
       </div>}
       {!mode && <div className="devedit-actions">
         {pending && <>
-          <button className="pill on" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "accept" })}>
+          <button className="pill on" disabled={busy || !!form?.unapplied} onClick={() => void run("act", { label: unit.label, action: "accept" })}>
             {kept && firstKind === "cut" ? "Cut it" : "Accept"}</button>
           <button className="pill" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "reject" })}
             title={noOriginal || newEssay ? "Drop the proposed text" : "Keep the original"}>{kept ? "Keep it" : firstKind === "insert" ? "Reject (insert nothing)" : noOriginal ? "Reject (drop)" : "Reject (keep original)"}</button>

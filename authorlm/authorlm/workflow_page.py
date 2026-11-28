@@ -48,6 +48,11 @@ What the page shows for an instance, by step:
   their scope (Q23, Q24), each item a form.
 - filters: the checklist of passes in the standard order, pre-ticked from
   the last instance and the letter (Q12), then the walk by the filter unit.
+  A filter turn returns only its changes (`FILTER_CHANGES_HOW`), each
+  line of its reason naming the filter that made the change; a unit's
+  changes are one form, ruled together and shown as the unit's word diff
+  (`_walk_over`, `merge`); no change, the unit passes. The filters run in
+  a fresh engine session (workflow/context.py, core.start_filter_session).
 - lint: `authorlm book lint`'s rules over the working text, run and
   recorded on the instance; then advance.
 
@@ -287,6 +292,14 @@ def _display_text(changes: list[dict], before: str) -> str:
             not changes[0]["original"] or edits.norm(changes[0]["original"])
             == edits.norm(before)):
         return "" if changes[0]["kind"] == "cut" else before
+    if changes and before and all(
+            c["kind"] in ("replace", "cut") and c["original"] for c in changes):
+        # Changes inside the unit (a filter pass's): the unit with
+        # each in place; the unit as it was when one is not in it.
+        try:
+            return edits.apply_all(before, changes, unit=before)[0].strip("\n")
+        except edits.NotApplied:
+            return before
     return before
 
 
@@ -399,11 +412,15 @@ def _apply_unit(text: str, u: dict, cursor: int = 0) -> str:
     return out
 
 
-def _walk_over(text: str, unit: str, mode: str, hist: dict) -> dict:
+def _walk_over(text: str, unit: str, mode: str, hist: dict,
+               merge: bool = False) -> dict:
     """One walk over `text` by `unit` (or beat by beat), each unit with its
     state and form from `hist`; `text` in the result is the working text
     after the walk's rulings, applied in order, each by its text (a unit's
-    "before" is found in the text the units before it left)."""
+    "before" is found in the text the units before it left). `merge` (the
+    filters) keeps a unit's changes one form, ruled together, its
+    `proposed` the unit with every change in place; otherwise several
+    changes split into a form each."""
     if mode == "beats":
         return _beats_walk(text, unit, hist)
     used, parts = units_of(text, unit)
@@ -421,7 +438,18 @@ def _walk_over(text: str, unit: str, mode: str, hist: dict) -> dict:
             continue
         cursor = hit[0] if hit else 0
         form = st.get("form") or {}
-        if len(form.get("changes") or []) >= 2 and st["state"] not in (
+        if merge:
+            u["merged"] = True
+            if form.get("changes") and not (form.get("proposed") or "").strip():
+                try:
+                    form["proposed"] = edits.apply_all(
+                        part, form["changes"], unit=part)[0].strip("\n")
+                except edits.NotApplied as err:
+                    # The engine quoted text the unit does not hold: the
+                    # form cannot be accepted as it is (redo or edit).
+                    form["proposed"] = part
+                    form["unapplied"] = str(err)
+        elif len(form.get("changes") or []) >= 2 and st["state"] not in (
                 "accepted", "edited", "rejected", "dropped"):
             # Several changes: each is its own form (owner, 2026-11-27:
             # "forms are for what have you deleted, what have you removed,
@@ -523,7 +551,8 @@ def phase_stretches(db: Database, manuscript: dict, inst: dict, step: str,
             text = _after_wrapup(db, manuscript, inst, turns, decisions)["text"]
     views = []
     for st, ts in _segments(turns, decisions, step, inst):
-        view = _walk_over(text, st["unit"], st["mode"], _by_label(ts, step))
+        view = _walk_over(text, st["unit"], st["mode"], _by_label(ts, step),
+                          merge=step == "filters")
         view["base"] = text
         views.append(view)
         text = view["text"]
@@ -1400,9 +1429,7 @@ def _unit_message(db: Database, manuscript: dict, inst: dict, step: str,
     if step == "filters":
         names = ", ".join(inst["filters"]) or "(none chosen)"
         return (f"Unit {label} ({inst['filter_unit']}): apply {names}, in that "
-                "order. Mark each change in your reason with the filter that "
-                "made it. Return the whole unit in `proposed`, or an empty "
-                f"`proposed` when nothing needs changing.\n\n{before}")
+                "order." + FILTER_CHANGES_HOW + f"\n\n{before}")
     m = _BEAT.match(label)
     kept = _kept(db, inst)
     cover = _COVER.match(label)
@@ -1467,8 +1494,26 @@ CHANGES_HOW = (" Give the whole unit rewritten in `proposed`, or, when the "
                "an insert). An empty `original` means this whole unit.")
 
 
+# At the filters a turn returns only what it changes, never the unit
+# rewritten whole (measured 2026-11-28: writing a section back took ~15 s of
+# a ~50 s turn). The changes of one unit stay one form (`_walk_over`,
+# `merge`), shown as the section's word diff, as the whole-text form was.
+FILTER_CHANGES_HOW = (
+    " Return only what changes, as `changes`, in reading order: a `replace` "
+    "for each changed passage (`original` quoted exactly from the unit, the "
+    "shortest whole sentence or phrase that occurs once in it; `text` its "
+    "new words), a `cut` for text taken out (`original`). Changes never "
+    "overlap: when two filters change the same sentence, give it as one "
+    "replace. Leave `proposed` null; never write the unit back whole. In "
+    "`reason`, one line per change, in the order of `changes`, opening with "
+    "the name of the filter that made it: \"<filter>: <what changed and why, "
+    "in a few plain words>\". When nothing needs changing, `changes` is "
+    "empty and `reason` is empty: the unit passes.")
+
+
 def _redo_message(label: str, blurbs: list[str], free: str,
-                  discussion: list[dict] | None = None) -> str:
+                  discussion: list[dict] | None = None,
+                  filters: bool = False) -> str:
     parts = [f"Redo {label}."]
     if blurbs:
         parts.append("What is wrong: " + "; ".join(blurbs) + ".")
@@ -1479,6 +1524,8 @@ def _redo_message(label: str, blurbs: list[str], free: str,
         out += ("\n\nRedo it in the light of the author's discussion of this "
                 "unit with you since its last proposal; where he and you "
                 "disagreed, his word stands:\n\n" + _thread_text(discussion))
+    if filters:
+        out += "\n\n" + FILTER_CHANGES_HOW.strip()
     return out
 
 
@@ -1512,6 +1559,12 @@ def _edit_message(label: str, text: str) -> str:
             + ") keep their meaning, and any other bracket is an instruction "
             "to you at that spot. Propose the revision, and say in your "
             f"reason what you did with each note.\n\n{text}")
+
+
+def _filters_message(step: str, message: str) -> str:
+    """At the filters, a turn that may propose text asks for its changes
+    only (FILTER_CHANGES_HOW)."""
+    return message + "\n\n" + FILTER_CHANGES_HOW.strip() if step == "filters" else message
 
 
 # ------------------------------------------------------------- the gates
@@ -1666,6 +1719,9 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
         if state != "pending" or not changes:
             raise ValueError(f"{label} has no proposal waiting to accept "
                              f"(it is {state})")
+        if form.get("unapplied"):
+            raise ValueError(f"{label}'s proposal cannot be applied "
+                             f"({form['unapplied']}); redo or edit it")
         return core.record_turn(db, inst, "accept",
                                 author_text=form.get("proposed") or "",
                                 unit_label=label, unit_before=before,
@@ -1716,7 +1772,8 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
             raise ValueError("a redo takes a blurb or a few words of what is "
                              "wrong")
         return _send(db, manuscript, inst, "redo",
-                     _redo_message(label, blurbs, free, talk),
+                     _redo_message(label, blurbs, free, talk,
+                                   filters=step == "filters"),
                      author_text=free.strip() or (
                          "(redo with this discussion)" if talk else ""),
                      blurbs=blurbs, unit_label=label, unit_before=before)
@@ -1724,7 +1781,8 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
         if not text.strip():
             raise ValueError("an edit carries the author's text")
         if core.needs_model("edit", text):
-            return _send(db, manuscript, inst, "edit", _edit_message(label, text),
+            return _send(db, manuscript, inst, "edit",
+                         _filters_message(step, _edit_message(label, text)),
                          author_text=text, unit_label=label, unit_before=before)
         return core.record_turn(db, inst, "edit", author_text=text,
                                 unit_label=label, unit_before=before)

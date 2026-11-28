@@ -30,6 +30,12 @@ Doc or the style laws ("Read commands only. Changes through forms").
   else is denied, never asked.
 - `--disallowedTools`: the file and shell tools and AuthorLM's write verbs,
   named, as a second wall (DISALLOWED).
+- `--effort <level>` (low, medium, high, xhigh, max; checked with `claude
+  --help` 2.1.329; an unknown value is ignored there with a warning):
+  only on filter-step turns, at `[engines] filter_effort` (`filter_effort`,
+  default DEFAULT_FILTER_EFFORT). A filter turn is line editing on settled
+  content; at the default effort the measured turn of 2026-11-28 thought
+  for ~30 s before writing. Every other step runs at Claude Code's default.
 
 Why not Bash restricted to `authorlm` read verbs, as first planned: tried
 live 2026-11-26 with `--allowedTools "Bash(authorlm engine read:*)"` under
@@ -73,7 +79,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import catalogue as cat
-from .base import (REPLY_SCHEMA, TIMEOUT_KEY, Engine, EngineError,
+from .base import (FILTER_STEPS, REPLY_SCHEMA, TIMEOUT_KEY, Engine, EngineError,
                    NotConfigured, SessionRef, Turn, TurnTimeout, empty_usage,
                    manuscript_of, parse_reply, protocol_text,
                    rebuild_transcript, report_progress, turn_timeout)
@@ -213,6 +219,32 @@ def mcp_config(workspace: str, manuscript: str, refresh: bool = False) -> dict:
         "command": sys.executable, "args": args, "env": env}}}
 
 
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+EFFORT_KEY = "filter_effort"
+DEFAULT_FILTER_EFFORT = "low"
+NO_EFFORT = ("", "default")
+
+
+def filter_effort(config: dict | None = None) -> str | None:
+    """The `--effort` for a filter-step turn: `[engines] filter_effort` in
+    authorlm/config.toml (global), default DEFAULT_FILTER_EFFORT; "" or
+    "default" sends no flag (Claude Code's own default). A value Claude
+    Code does not know is an error, never passed on silently."""
+    if config is None:
+        from . import _config
+
+        config = _config()
+    section = config.get("engines") or {}
+    raw = section.get(EFFORT_KEY, DEFAULT_FILTER_EFFORT)
+    value = str(raw if raw is not None else "").strip().lower()
+    if value in NO_EFFORT:
+        return None
+    if value not in EFFORTS:
+        raise NotConfigured(f"[engines] {EFFORT_KEY} = {raw!r} in authorlm/config.toml "
+                            f"is not one of {', '.join(EFFORTS + NO_EFFORT[1:])}")
+    return value
+
+
 # Claude Code's installer puts `claude` here. A launch agent's PATH need not
 # include it (the served app's did not, 2026-11-26), so it is tried after PATH.
 DEFAULT_BINARY = "~/.local/bin/claude"
@@ -276,12 +308,23 @@ class ClaudeHeadlessEngine(Engine):
 
     def __init__(self, model: str, *, runner: Runner | None = None,
                  binary: str | None = None, timeout: float | None = None,
-                 refresh: bool | None = None):
+                 refresh: bool | None = None, effort: str | None = ""):
         super().__init__(model)
         self._runner = runner or _run
         self._binary = binary
         self._timeout = timeout
         self._refresh = refresh
+        # "" reads the config at the first filter turn; None sends no flag.
+        self._effort = effort
+
+    def effort_for(self, turn: Turn) -> str | None:
+        """The `--effort` for this turn: the filter effort at a filter
+        step, else None (Claude Code's default)."""
+        if turn.step not in FILTER_STEPS:
+            return None
+        if self._effort == "":
+            self._effort = filter_effort()
+        return self._effort
 
     @property
     def timeout(self) -> float:
@@ -306,9 +349,9 @@ class ClaudeHeadlessEngine(Engine):
         return found
 
     def command(self, *, workspace: str, manuscript: str, session_id: str,
-                resume: bool) -> list[str]:
+                resume: bool, effort: str | None = None) -> list[str]:
         """The full `claude` command line for one turn (the message goes on
-        stdin)."""
+        stdin); `effort` adds `--effort` (`effort_for`)."""
         argv = [self.binary, "-p",
                 "--output-format", "stream-json", "--verbose",
                 "--model", self.model,
@@ -325,6 +368,9 @@ class ClaudeHeadlessEngine(Engine):
                 "--disable-slash-commands",
                 "--allowedTools", *ALLOWED,
                 "--disallowedTools", *DISALLOWED]
+        if effort:
+            at = argv.index("--json-schema")
+            argv[at:at] = ["--effort", effort]
         return argv
 
     @staticmethod
@@ -354,9 +400,11 @@ class ClaudeHeadlessEngine(Engine):
         workspace = str(api.resolve_workspace(workspace)[0])
         cwd = self.workdir(workspace)
         ref = SessionRef.parse(turn.session_ref)
+        effort = self.effort_for(turn)
         if ref and ref.resumable(self.name, turn):
             argv = self.command(workspace=workspace, manuscript=manuscript,
-                                session_id=ref.handle, resume=True)
+                                session_id=ref.handle, resume=True,
+                                effort=effort)
             code, out, err = self._runner(argv, ref.catch_up(turn, message), cwd,
                                           self.timeout, child_env())
             result = _result_event(out)
@@ -366,7 +414,7 @@ class ClaudeHeadlessEngine(Engine):
             # timeout is not that: _run raises TurnTimeout, which goes up.
         session_id = str(uuid.uuid4())
         argv = self.command(workspace=workspace, manuscript=manuscript,
-                            session_id=session_id, resume=False)
+                            session_id=session_id, resume=False, effort=effort)
         code, out, err = self._runner(argv, self.first_message(turn, message),
                                       cwd, self.timeout, child_env())
         result = _result_event(out)

@@ -1788,6 +1788,12 @@ Change kinds in place (`authorlm.workflow.edits`): replace, insert, cut and move
 
 Driving a workflow's walks from the command line (workflow/drive.py): `authorlm workflow walk | propose | job | unit | reopen | beat-done | conclude | wrapup | principle`.
 
+## `tests.test_workflow_filters_fast`
+
+`authorlm/tests/test_workflow_filters_fast.py`
+
+A filter-step turn made fast: changes only, lighter thinking, a fresh session.
+
 ## `tests.test_workflow_landing`
 
 `authorlm/tests/test_workflow_landing.py`

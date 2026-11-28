@@ -188,6 +188,9 @@ def _unit_lines(u: dict) -> list[str]:
                               "ruled in" if ruled else "proposed")
     if u.get("unapplied"):
         lines.append(f"not applied: {u['unapplied']}")
+    if form.get("unapplied") and u["state"] == "pending":
+        lines.append(f"cannot be applied as proposed: {form['unapplied']}; "
+                     "redo or edit it")
     if form.get("text") and not form.get("proposed"):
         lines += _block(f"the engine's note ({u['label']})", form["text"])
     for d in u.get("thread") or []:
