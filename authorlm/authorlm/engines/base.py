@@ -164,6 +164,9 @@ class TurnTimeout(EngineError):
     Never retried inside the same call (a retry would double the wait)."""
 
 
+# The steps whose turns are filter passes (workflow.core.FILTER_PHASE).
+FILTER_STEPS = ("filters", "lint")
+
 DEFAULT_TURN_TIMEOUT = 900.0
 TIMEOUT_KEY = "turn_timeout_seconds"
 
@@ -287,6 +290,7 @@ class Turn:
     manuscript: str | None
     instance_id: str | None
     workspace: str | None
+    step: str | None = None
 
     @staticmethod
     def of(context: dict) -> "Turn":
@@ -310,7 +314,7 @@ class Turn:
                         list(context.get("turns") or []),
                         context.get("session_ref") or state.get("session_ref"),
                         context.get("manuscript"), instance.get("id"),
-                        context.get("workspace"))
+                        context.get("workspace"), instance.get("step"))
         return Turn(standing, context.get("essay") or "", None,
                     list(context.get("turns") or []), context.get("session_ref"),
                     context.get("manuscript"), None, context.get("workspace"))

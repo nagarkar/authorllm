@@ -39,8 +39,8 @@ LIBRARY_ENV = "AUTHORLM_WORKFLOW_LIBRARY"
 # The order of the standing blocks. Never reorder casually: a change here
 # invalidates every engine's cached prefix.
 BLOCK_ORDER = ("charter", "role", "brief", "author-brief", "filters",
-               "style-rules", "protected-register", "essays", "aware",
-               "letter-in-force")
+               "style-rules", "author-decisions", "protected-register", "essays",
+               "aware", "letter-in-force")
 # Owner, 2026-11-26: "if an essay is in more than one list, reference and
 # voice, we should be sending the essay and then saying whether this essay
 # should apply to reference or reference and voice, or just voice." So an
@@ -142,6 +142,13 @@ def standing_context(db: Database, manuscript: dict, instance: dict,
         blocks.append(_block("filters", ""))
     blocks.append(_block("style-rules",
                          styles.render(db, manuscript["id"], instance["file"])))
+    # The filters' session is fresh (`instance_context`): what the author
+    # decided at construction and the wrap-up reaches it as his recorded
+    # principles and rulings, not as that conversation. Empty before the
+    # filters, so the earlier steps' standing part (and cache) is unchanged.
+    blocks.append(_block("author-decisions",
+                         principles_text(db, instance)
+                         if instance["step"] in core.FILTER_PHASE else ""))
     if is_protected(files, instance["file"]):
         text = _read(lib / "protected-register.md") or PROTECTED_REGISTER_FALLBACK
         blocks.append(_block("protected-register", text, protected=True))
@@ -178,9 +185,74 @@ def standing_context(db: Database, manuscript: dict, instance: dict,
     blocks.append(_block("aware", "\n\n".join(parts), essays=aware,
                          sent_whole=[n for n in aware if n in roles],
                          no_summary=no_summary))
-    blocks.append(_block("letter-in-force", letter_in_force(db, instance)))
+    blocks.append(_block("letter-in-force",
+                         "" if instance["step"] in core.FILTER_PHASE
+                         else letter_in_force(db, instance)))
     assert tuple(b["name"] for b in blocks) == BLOCK_ORDER
     return blocks
+
+
+def principles_text(db: Database, instance: dict) -> str:
+    """The principles and rulings the author recorded on the instance
+    (`workflow_decisions`, kinds principle and ruling), his words each, in
+    the order he gave them; "" when there are none."""
+    rows = [d for d in core.decisions(db, instance)
+            if d["kind"] in ("principle", "ruling")]
+    lines = []
+    for d in rows:
+        scope = (d["reason"] or "").partition("scope: ")[2].strip()
+        lines.append(f"- {d['kind']}: {d['words']}"
+                     + (f" (scope: {scope})" if scope else ""))
+    out = []
+    if lines:
+        out.append("What the author decided earlier in this workflow, in his "
+                   "words. A ruling binds; a principle is his stated practice, "
+                   "weighed with judgment as rule 3 of the brief says. Neither "
+                   "is a style law until he promotes it.\n\n" + "\n".join(lines))
+    words = earlier_words(db, instance)
+    if words:
+        out.append(words)
+    return "\n\n".join(out)
+
+
+# The live comparison of 2026-11-28 (three sections of the owner's essay,
+# old session and fresh): with only the principles, the fresh session put
+# back a passage the author had turned down at construction; the long
+# session knew it. So the author's own words before the filters (his redo
+# notes and discussion messages, a few thousand tokens, not the model's
+# replies) and the wrap-up passages he declined go in with them.
+
+def earlier_words(db: Database, instance: dict) -> str:
+    """The author's redo notes and discussion messages from the steps
+    before the filters, in order, and the wrap-up items he rejected; ""
+    when there are none."""
+    turns = [t for t in core.turns(db, instance)
+             if t["step"] not in core.FILTER_PHASE]
+    said = []
+    for t in turns:
+        if t["action"] not in ("redo", "discuss") or t["step"] == "letter":
+            continue
+        text = (t["author_text"] or "").strip()
+        blurbs = ", ".join(t.get("blurbs") or [])
+        if text or blurbs:
+            said.append(f"- [{t['action']} {t['unit_label']}] "
+                        + text + (f" (ticked: {blurbs})" if blurbs else ""))
+    declined = []
+    from .. import workflow_page  # the wrap-up's items; imported late (cycle)
+    for it in workflow_page._wrapup(turns)["items"]:
+        if it["state"] in ("rejected", "dropped"):
+            prop = ((it.get("form") or {}).get("proposed") or "").strip()
+            declined.append(f"- {it['kind']}: {it['before'].strip()}"
+                            + (f"\n  (proposed: {prop})" if prop else ""))
+    parts = []
+    if said:
+        parts.append("The author's own words at construction and the wrap-up "
+                     "(his notes on redos and his side of discussions; the "
+                     "essay already holds what he accepted):\n\n" + "\n".join(said))
+    if declined:
+        parts.append("Wrap-up items the author declined; do not put them back:"
+                     "\n\n" + "\n".join(declined))
+    return "\n\n".join(parts)
 
 
 def essay_label(roles: list[str]) -> str:
@@ -248,9 +320,26 @@ def _history(turns: list[dict]) -> list[dict]:
     return out
 
 
+# The filters work in a session of their own (core.start_filter_session
+# clears the engine's session ref once, when the instance reaches them): its
+# context is the standing blocks (the brief, the chosen filters, the style
+# laws, the recorded principles), the essay as it stands and the filter
+# phase's own turns. Construction's and the wrap-up's conversation is not
+# sent: the measured filter turn of 2026-11-28 resumed a 195k-token session
+# that carried them, and spent its time re-reading it.
+
+def phase_turns(instance: dict, turns: list[dict]) -> list[dict]:
+    """The turns an engine is sent at the instance's step: at the filters
+    (and lint), only the filter phase's; before them, all of them."""
+    if instance["step"] in core.FILTER_PHASE:
+        return [t for t in turns if t["step"] in core.FILTER_PHASE]
+    return turns
+
+
 def instance_context(db: Database, manuscript: dict, instance: dict) -> dict:
     """Everything an engine gets for a turn: the instance's settings, the
-    standing blocks, the essay as it stands, and the turns so far."""
+    standing blocks, the essay as it stands, and the turns so far (at the
+    filters, the filter phase's turns only: `phase_turns`)."""
     files = core._files(manuscript)
     keep = ("id", "file", "kind", "number", "step", "unit", "filter_unit",
             "construction_mode", "engine", "model", "engine_state", "filters")
@@ -261,5 +350,6 @@ def instance_context(db: Database, manuscript: dict, instance: dict) -> dict:
         "turns": [{k: t[k] for k in ("seq", "step", "unit_label", "action",
                                      "author_text", "blurbs", "reply",
                                      "reason", "proposed", "engine", "model", "edits")}
-                  for t in _history(core.turns(db, instance))],
+                  for t in _history(phase_turns(instance,
+                                                core.turns(db, instance)))],
     }

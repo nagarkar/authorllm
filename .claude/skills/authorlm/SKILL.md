@@ -994,7 +994,15 @@ from the walk verbs below.
     list of changes (replace, insert, cut, move; `authorlm/workflow/edits.py`);
     several at one unit are forms of their own, `p3:c1`, `p3:c2`, and
     `walk` prints each with its kind and texts exactly (what is replaced
-    and with what, inserted where, cut, moved from and to).
+    and with what, inserted where, cut, moved from and to). At the
+    filters a turn returns only its changes, each reason line naming its
+    filter, and a unit's changes stay one form (`s3`), accepted together;
+    a form whose quoted original is not in the unit cannot be accepted
+    (redo or edit it). The filters run in a fresh engine session (the
+    brief, the chosen filters, the style laws, the recorded principles
+    and rulings, the essay; not construction's conversation), at
+    `[engines] filter_effort` (authorlm/config.toml, default low) on
+    claude-headless.
   - Beat by beat inserts: each beat's plan names where its new text goes
     in and the old paragraphs it supersedes; its text (`b<n>:insert`, or
     `b<n>:p<k>`) goes in there and the old essay stays. Then one leftover

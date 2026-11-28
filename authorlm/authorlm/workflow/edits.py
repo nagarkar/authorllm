@@ -331,7 +331,10 @@ def apply(text: str, change: dict, *, cursor: int = 0,
             para = text[s:e]
             new = para[:i - s] + change["text"].strip("\n") + para[j - s:]
             out, pair = _pair(text, s, e, new)
-            return out, [pair], s + len(new)
+            # The position after the new words, not after the paragraph,
+            # so a later change in the same paragraph (a filter pass makes
+            # several) is found there and not in the paragraphs after it.
+            return out, [pair], i + len(change["text"].strip("\n"))
         moved = change.get("text") or text[i:j]
         out, pair, pos = _cut(text, i, j)
         if kind == "cut":

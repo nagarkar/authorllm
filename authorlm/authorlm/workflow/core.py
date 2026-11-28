@@ -779,12 +779,44 @@ def _base_change(db: Database, instance: dict, to: str) -> dict:
     return {"base_text": file_text(manuscript, instance["file"]) or ""}
 
 
+# The filters start a fresh engine session (workflow/context.py says what
+# it carries): on reaching them the stored session ref is dropped, and
+# `FRESH_SESSION_KEY` in engine_state records that it was, so it happens
+# once per instance. An instance that reached the filters before this
+# existed has no mark; its next filter turn drops the ref and marks it.
+FRESH_SESSION_KEY = "fresh_session"
+FRESH_SESSION_AT = "filters"
+
+
+def _filter_session_state(instance: dict, to: str) -> dict:
+    """The engine_state change for an instance at (or moving to) `to`: the
+    session ref dropped and the mark set, the first time it is in the
+    filter phase; {} otherwise."""
+    state = dict(instance.get("engine_state") or {})
+    if to not in FILTER_PHASE or state.get(FRESH_SESSION_KEY) == FRESH_SESSION_AT:
+        return {}
+    state.pop("session_ref", None)
+    state[FRESH_SESSION_KEY] = FRESH_SESSION_AT
+    return {"engine_state": json.dumps(state, ensure_ascii=False)}
+
+
+def start_filter_session(db: Database, instance: dict) -> dict:
+    """Drop the engine's session ref once, when the instance is first in
+    the filter phase, so its next turn starts a new session; a no-op after
+    that. Returns the instance as stored."""
+    changes = _filter_session_state(instance, instance["step"])
+    if not changes:
+        return instance
+    return _touch(db, instance, changes)
+
+
 def advance(db: Database, instance: dict) -> dict:
     why = gate(db, instance)
     if why:
         raise ValueError(why)
     to = _next_step(instance["step"])
-    changes = {"step": to, **_base_change(db, instance, to)}
+    changes = {"step": to, **_base_change(db, instance, to),
+               **_filter_session_state(instance, to)}
     if to == "done":
         changes["finished_at"] = now_iso()
     return _touch(db, instance, changes)
@@ -819,7 +851,8 @@ def skip(db: Database, instance: dict, reason: str, to: str | None = None) -> di
                          detail={"from": step, "to": target,
                                  "skipped": passed,
                                  "gate": gate(db, instance)})
-        changes = {"step": target, **_base_change(db, instance, target)}
+        changes = {"step": target, **_base_change(db, instance, target),
+                   **_filter_session_state(instance, target)}
         if target == "done":
             changes["finished_at"] = now_iso()
         out = _touch(db, instance, changes)
@@ -1148,8 +1181,10 @@ def ask(db: Database, manuscript: dict, instance: dict, action: str,
         blurbs: list[str] | None = None,
         context_extra: dict | None = None,
         as_step: str | None = None) -> tuple[dict, str | None]:
-    """Ask the instance's engine for its reply and record nothing: (the
-    normalized reply, the engine's session ref after it). `context_extra`
+    """Ask the instance's engine for its reply and record no turn: (the
+    normalized reply, the engine's session ref after it). The one write:
+    at the filters, the first turn drops the session ref
+    (`start_filter_session`). `context_extra`
     is merged over the instance context (a caller's working text of the
     essay as `essay`, its `workspace` and `manuscript` name). A caller that
     records more than the turn (a letter's findings) records the turn and
@@ -1169,6 +1204,8 @@ def ask(db: Database, manuscript: dict, instance: dict, action: str,
                                 (instance["id"],)))
     if as_step:
         instance = {**instance, "step": as_step}
+    else:
+        instance = start_filter_session(db, instance)
     engine = engine or contract.make_engine(instance["engine"], instance["model"])
     ctx = context.instance_context(db, manuscript, instance)
     if context_extra:

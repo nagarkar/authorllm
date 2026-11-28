@@ -1,0 +1,248 @@
+"""A filter-step turn made fast: changes only, lighter thinking, a fresh
+session.
+
+The owner's instance of 2026-11-28 took ~50 s a section at the filters:
+~30 s of thinking, ~15 s writing the whole section back, over a resumed
+195k-token session that carried the letter, construction and the wrap-up.
+These checks pin the three answers:
+
+- the filter turn asks for its changes only (`changes`, never the unit
+  whole), each change's line in the reason naming its filter; a unit's
+  changes stay one form, shown as the unit with them in place; a unit
+  with no change passes; a change whose original is not in the unit
+  cannot be accepted; accepted changes land;
+- `--effort` from `[engines] filter_effort` (default low) goes on
+  claude-headless filter turns only;
+- the filters start a fresh session, once: the session ref is dropped on
+  reaching them (and, for an instance already there, on its next filter
+  turn), the context carries the brief, the chosen filters, the
+  principles, the style laws and the essay, and none of construction's
+  turns.
+
+Hermetic: the fixture world of test_workflow_page and the fake Doc road
+of test_workflow_landing; no network.
+Run: python3 tests/test_workflow_filters_fast.py
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import test_workflow_landing as tl  # noqa: E402  (the fake Doc road)
+from test_workflow_page import FAKE, call, raises, world  # noqa: E402
+
+from authorlm import api  # noqa: E402
+from authorlm.engines import base, claude_headless as ch  # noqa: E402
+from authorlm.workflow import core  # noqa: E402
+
+PASSED = 0
+
+
+def check(label: str, cond: bool, detail: object = "") -> None:
+    global PASSED
+    print(f"  [{'ok' if cond else 'FAIL'}] {label}"
+          + (f" — {detail}" if detail and not cond else ""))
+    if not cond:
+        raise AssertionError(label)
+    PASSED += 1
+
+
+def replace(original: str, text: str) -> dict:
+    return {"kind": "replace", "original": original, "where": "", "quote": "",
+            "text": text}
+
+
+def state(ws: str, iid: str) -> dict:
+    db = api.open_db(ws)
+    return core.get_instance(db, api.get_manuscript(db, "MS"), iid)["engine_state"]
+
+
+def to_filters(ws: str) -> str:
+    """Construction worked (one unit accepted, one discussed), a principle
+    recorded, then on to the filters with two chosen."""
+    iid = call(ws, "start", essay="one", kind="refine")["id"]
+    call(ws, "brief", id=iid, brief="Keep it plain for a listener.")
+    call(ws, "skip", id=iid, reason="No letter this time.", to="construction")
+    call(ws, "propose", id=iid)
+    call(ws, "act", id=iid, label="p1", action="accept")
+    call(ws, "discuss", id=iid, label="p1", text="CONSTRUCTION-TALK about p1")
+    call(ws, "principle", id=iid, words="no rhetorical questions",
+         scope="this essay")
+    check("construction's turns hold a session ref",
+          (state(ws, iid).get("session_ref") or "").startswith("fake-ref-"))
+    call(ws, "skip", id=iid, reason="The rest is fine.", to="wrapup")
+    call(ws, "wrapup", id=iid)
+    call(ws, "act", id=iid, label="w:removed:1", action="reject")
+    call(ws, "act", id=iid, label="w:placeholders:1", action="reject")
+    v = call(ws, "skip", id=iid, reason="The wrap-up is done.", to="filters")
+    check("at the filters", v["instance"]["step"] == "filters")
+    call(ws, "filters", id=iid, names=["copyedit", "concision"])
+    return iid
+
+
+def test_fresh_session_at_the_filters() -> None:
+    tl.reset_road()
+    with world() as (ws, _root):
+        iid = to_filters(ws)
+        st = state(ws, iid)
+        check("reaching the filters drops the session ref, marked once",
+              "session_ref" not in st
+              and st.get(core.FRESH_SESSION_KEY) == core.FRESH_SESSION_AT, st)
+        FAKE.queue.append({"changes": [], "reason": ""})
+        call(ws, "propose", id=iid)
+        ctx = FAKE.contexts[-1]
+        names = {b["name"]: b for b in ctx["standing"]}
+        check("the first filter turn has no session to resume",
+              not (ctx["instance"]["engine_state"] or {}).get("session_ref"))
+        check("it carries none of construction's turns (the model's replies)",
+              ctx["turns"] == [] and "on that: The author is" not in json.dumps(ctx),
+              ctx["turns"])
+        decided = names["author-decisions"]["text"]
+        check("but the author's own words from construction, and the wrap-up "
+              "items he declined, are in its standing context",
+              "[discuss p1] CONSTRUCTION-TALK about p1" in decided
+              and "declined" in decided and "A cut story." in decided, decided)
+        check("its standing context: the brief, the chosen filters, the "
+              "principles, the style laws block, the essay",
+              names["author-brief"]["text"] == "Keep it plain for a listener."
+              and names["filters"]["names"] == ["concision", "copyedit"]
+              and "no rhetorical questions" in names["author-decisions"]["text"]
+              and "scope: this essay" in names["author-decisions"]["text"]
+              and "style-rules" in names
+              and ctx["essay"].startswith("# One\n\nA tightened paragraph."),
+              names["author-decisions"])
+        check("the letter-in-force block is left out at the filters",
+              names["letter-in-force"]["text"] == "")
+        ref = FAKE.session_ref
+        FAKE.queue.append({"changes": [], "reason": ""})
+        call(ws, "propose", id=iid)
+        ctx = FAKE.contexts[-1]
+        check("the next filter turn resumes the filters' own session",
+              ctx["instance"]["engine_state"].get("session_ref") == ref
+              and [t["step"] for t in ctx["turns"]] == ["filters"],
+              ctx["instance"]["engine_state"])
+
+
+def test_instance_already_at_the_filters_gets_one_fresh_session() -> None:
+    tl.reset_road()
+    with world() as (ws, _root):
+        iid = to_filters(ws)
+        db = api.open_db(ws)
+        # As the owner's instance stood: at the filters, a ref from the long
+        # session, and no mark.
+        db.update("workflow_instances", iid,
+                  {"engine_state": json.dumps({"session_ref": "old-long-session"})})
+        FAKE.queue.append({"changes": [], "reason": ""})
+        call(ws, "propose", id=iid)
+        check("its next filter turn starts a new session",
+              not FAKE.contexts[-1]["instance"]["engine_state"].get("session_ref"))
+        st = state(ws, iid)
+        check("and the mark is set, with the new session's ref",
+              st.get(core.FRESH_SESSION_KEY) == core.FRESH_SESSION_AT
+              and st.get("session_ref") == FAKE.session_ref, st)
+        ref = FAKE.session_ref
+        FAKE.queue.append({"changes": [], "reason": ""})
+        call(ws, "propose", id=iid)
+        check("once only: the turn after resumes it",
+              FAKE.contexts[-1]["instance"]["engine_state"].get("session_ref") == ref)
+
+
+def test_changes_only_one_form_and_landing() -> None:
+    tl.reset_road()
+    with world() as (ws, root):
+        iid = to_filters(ws)
+        FAKE.queue.append({
+            "proposed": None,
+            "reason": "concision: \"A tightened\" becomes \"A tight\".\n"
+                      "copyedit: \"paragraph.\" becomes \"paragraph!\".",
+            "changes": [replace("A tightened", "A tight"),
+                        replace("paragraph.", "paragraph!")]})
+        v = call(ws, "propose", id=iid)
+        msg = FAKE.sent[-1]
+        check("the filter turn asks for its changes only, each line naming "
+              "its filter",
+              "Return only what changes, as `changes`" in msg
+              and "never write the unit back whole" in msg
+              and "opening with the name of the filter that made it" in msg, msg)
+        u = {x["label"]: x for x in v["walk"]["units"]}
+        p1 = u["p1"]
+        check("two changes at one unit stay one form, not split",
+              p1["state"] == "pending" and p1.get("merged")
+              and not p1.get("children") and "p1:c1" not in u, p1)
+        check("the form shows the unit with both changes in place",
+              p1["form"]["proposed"] == "A tight paragraph!", p1["form"])
+        check("each change's reason names its filter",
+              p1["form"]["reason"].splitlines()[0].startswith("concision:")
+              and p1["form"]["reason"].splitlines()[1].startswith("copyedit:"))
+        v = call(ws, "act", id=iid, label="p1", action="accept")
+        p1 = next(x for x in v["walk"]["units"] if x["label"] == "p1")
+        check("accepted, the unit's text has both changes",
+              p1["state"] == "accepted" and p1["text"] == "A tight paragraph!", p1)
+        FAKE.queue.append({"proposed": None, "reason": "", "changes": []})
+        v = call(ws, "propose", id=iid)
+        p2 = next(x for x in v["walk"]["units"] if x["label"] == "p2")
+        check("a unit with no change passes", p2["state"] == "passed", p2)
+        FAKE.queue.append({"proposed": None, "reason": "copyedit: a fix",
+                           "changes": [replace("Not in this unit", "x")]})
+        v = call(ws, "propose", id=iid)
+        p3 = next(x for x in v["walk"]["units"] if x["label"] == "p3")
+        check("a change whose original is not in the unit is flagged",
+              p3["state"] == "pending" and p3["form"].get("unapplied"), p3["form"])
+        raises(lambda: call(ws, "act", id=iid, label="p3", action="accept"),
+               "cannot be applied")
+        call(ws, "act", id=iid, label="p3", action="redo", blurbs=["wrong quote"])
+        check("a redo at the filters asks for changes only too",
+              "Return only what changes" in FAKE.sent[-1], FAKE.sent[-1])
+        call(ws, "act", id=iid, label="p3", action="accept")
+        v = call(ws, "advance", id=iid)
+        text = (root / "one.md").read_text()
+        check("leaving the filters lands the accepted changes",
+              v["instance"]["step"] == "lint" and "A tight paragraph!" in text, text)
+
+
+def test_filter_effort() -> None:
+    check("default effort is low", ch.filter_effort({}) == "low")
+    check("the setting is read",
+          ch.filter_effort({"engines": {"filter_effort": "Medium"}}) == "medium")
+    check("\"default\" sends no flag",
+          ch.filter_effort({"engines": {"filter_effort": "default"}}) is None)
+    try:
+        ch.filter_effort({"engines": {"filter_effort": "tiny"}})
+        raise AssertionError("an unknown effort must be an error")
+    except base.NotConfigured as err:
+        check("an unknown value is an error naming the setting",
+              "filter_effort" in str(err))
+    eng = ch.ClaudeHeadlessEngine("opus", binary="/bin/claude", effort="low")
+
+    def turn(step: str) -> base.Turn:
+        return base.Turn.of({"instance": {"id": "wi-x", "file": "one.md",
+                                          "engine_state": {}, "step": step},
+                             "standing": [], "essay": "", "turns": []})
+    check("a filter turn gets --effort; others do not",
+          eng.effort_for(turn("filters")) == "low"
+          and eng.effort_for(turn("lint")) == "low"
+          and eng.effort_for(turn("construction")) is None
+          and eng.effort_for(turn("letter")) is None)
+    argv = eng.command(workspace="/w", manuscript="MS", session_id="s",
+                       resume=True, effort="low")
+    plain = eng.command(workspace="/w", manuscript="MS", session_id="s",
+                        resume=True)
+    i = argv.index("--effort")
+    check("the command carries --effort low only when asked",
+          argv[i + 1] == "low" and "--effort" not in plain
+          and len(argv) == len(plain) + 2)
+
+
+def main() -> None:
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for t in tests:
+        print(t.__name__)
+        t()
+    print(f"{PASSED} checks passed")
+
+
+if __name__ == "__main__":
+    main()
