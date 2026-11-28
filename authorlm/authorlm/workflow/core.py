@@ -41,10 +41,17 @@ from ..db import Database, ko_fields, loads, now_iso
 KINDS = ("new", "refine", "re-review")
 STEPS = ("start", "letter", "construction", "wrapup", "filters", "lint", "done")
 # `discuss`: the author talks with the engine about a unit (its plan, its
-# text, a wrap-up item, a filter unit) without asking for a new proposal;
-# the engine answers in words and the unit's form does not change until
-# the author presses Redo (workflow_page.discuss_unit).
-ACTIONS = ("accept", "reject", "redo", "edit", "reply", "start", "discuss")
+# text, a wrap-up item, a filter unit). The engine decides: when his
+# message asks for a change to the proposal, or for a new one, the reply
+# carries the revised form, which replaces the waiting one; when it only
+# asks a question, the reply is words and the form stays (owner,
+# 2026-11-28: "can we suggest a form if the discussion point I make
+# indicates I'm asking for a new form or changes to the proposed form?";
+# workflow_page.discuss_unit). `restore`: the author goes back to the
+# proposal a discussion replaced; no model call, and both forms stay on
+# the record (workflow_page.restore_form).
+ACTIONS = ("accept", "reject", "redo", "edit", "reply", "start", "discuss",
+           "restore")
 UNITS = ("paragraph", "section")
 MODES = ("beats", "apply-findings")
 LISTS = ("reference", "voice", "aware")
@@ -75,7 +82,7 @@ DEFAULT_FILTER_UNIT = "section"
 # Steps whose unit is the filter unit; the rest use the construction unit.
 FILTER_PHASE = ("filters", "lint")
 # Actions that need no model call: the model sees them in the next turn.
-LOCAL_ACTIONS = ("accept", "reject")
+LOCAL_ACTIONS = ("accept", "reject", "restore")
 
 
 # ------------------------------------------------------------ the manuscript

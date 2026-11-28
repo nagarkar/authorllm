@@ -325,6 +325,23 @@ def test_discuss_from_the_cli() -> None:
               and f"--- the engine ---\n{last['reply']}\n--- end ---" in out, out)
         check("an unknown unit exits 1",
               "no unit 'p9'" in cli_exit(ws, "discuss", iid, "p9", "--text", "x"))
+        # A change request: the revised form is printed, and --back restores.
+        old = call(ws, "instance", id=iid)["walk"]["units"][0]["form"]["proposed"]
+        FAKE.queue.append({"text": "I have revised the proposal.",
+                           "proposed": "A plainer second."})
+        out = cli(ws, "discuss", iid, "p1", "--text", "Make it plainer.", "--wait")
+        check("a revised proposal is printed, with the way back",
+              "it revised the proposal" in out
+              and "--- revised (p1) ---\nA plainer second.\n--- end ---" in out
+              and f"authorlm workflow unit {iid} p1 --back" in out, out)
+        out = cli(ws, "unit", iid, "p1", "--back", "--dry-run")
+        check("--back --dry-run names the previous proposal",
+              f"--- previous (p1) ---\n{old}\n--- end ---" in out, out)
+        cli(ws, "unit", iid, "p1", "--back")
+        check("--back restores it",
+              call(ws, "instance", id=iid)["walk"]["units"][0]["form"]["proposed"] == old)
+        check("--back with nothing to go back to exits 1",
+              "no earlier proposal" in cli_exit(ws, "unit", iid, "p1", "--back"))
     # The CLI and the page write the same records.
     worlds = []
     for by_cli in (False, True):

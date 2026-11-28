@@ -9,8 +9,9 @@ form once he rules N. These checks pin:
   a form while N waits (no unit pending twice);
 - ruled, N+1's draft is its form at once; still drafting, `propose` waits
   for it and never proposes N+1 a second time (page and CLI);
-- a redo or a discussion of N, or a principle recorded, discards it, and
-  it is drafted again only once N settles; a reason that flags a
+- a redo of N, a discussion of N that revises its form or flags a
+  principle, or a principle recorded, discards it (a plain question keeps
+  it), and it is drafted again only once N settles; a reason that flags a
   principle (Q24) drafts nothing ahead;
 - the draft runs in a session of its own: the instance's session is
   never in two turns at once, and its ref is never the draft's;
@@ -67,6 +68,10 @@ class SessionEngine:
         self.overlaps: list[str] = []
         self.gates: dict[str, threading.Event] = {}
         self.reasons: dict[str, str] = {}
+        # A discussion of these labels revises the form; talk_reasons are
+        # a words-only reply's reason (a principle flagged there).
+        self.revise: set[str] = set()
+        self.talk_reasons: dict[str, str] = {}
         self.n = 0
 
     @property
@@ -108,7 +113,13 @@ class SessionEngine:
         out = {"usage": usage, "requests": [], "suggested_blurbs": [],
                "text": "", "proposed": "", "reason": ""}
         if kind == "The":
-            return {**out, "text": f"about {label}: fine as it is"}
+            if label in self.revise:
+                # A change request: the reply carries a revised form.
+                return {**out, "text": f"I have revised the proposal for {label}.",
+                        "reason": f"copyedit: {label} as asked",
+                        "proposed": f"Paragraph {label[1:]} revised."}
+            return {**out, "text": f"about {label}: fine as it is",
+                    "reason": self.talk_reasons.get(label, "")}
         n = label[1:]
         word = "redone" if kind == "Redo" else "drafted"
         return {**out, "proposed": f"Paragraph {n} {word}.",
@@ -274,21 +285,48 @@ def test_discarded_on_redo_discussion_principle() -> None:
         settle(ws, iid)
         page(ws, "discuss", id=iid, label="p1", text="Why this change?")
         settle(ws, iid)
-        check("a discussion of p1 discards the draft of p2, and none is made "
-              "while p1 is unsettled",
+        check("a plain question about p1 keeps the draft of p2",
+              _ahead_state(ws, iid) == [("p2", "done")]
+              and call(ws, "instance", id=iid)["ahead"]["label"] == "p2"
+              and len(ENGINE.sends("p2")) == 1, _ahead_state(ws, iid))
+        ENGINE.talk_reasons["p1"] = "a principle: no semicolons in this essay"
+        page(ws, "discuss", id=iid, label="p1", text="No semicolons, ever.")
+        settle(ws, iid)
+        check("a discussion that flags a principle discards it, and none is "
+              "made while p1 is unsettled",
               _ahead_state(ws, iid) == [("p2", "discarded")]
               and call(ws, "instance", id=iid)["ahead"] is None, _ahead_state(ws, iid))
         why = next(j for j in all_jobs(ws, iid) if j["method"] == "ahead")["error"]
-        check("the discarded draft says why", "discuss on p1" in why, why)
+        check("the discarded draft says why",
+              "discuss on p1 flagged a principle" in why, why)
         page(ws, "act", id=iid, label="p1", action="redo", blurbs=["too much"])
         settle(ws, iid)
         check("p1's redo settles it: p2 is drafted again after it",
               _ahead_state(ws, iid) == [("p2", "discarded"), ("p2", "done")]
               and len(ENGINE.sends("p2")) == 2, _ahead_state(ws, iid))
+        ENGINE.revise.add("p1")
+        page(ws, "discuss", id=iid, label="p1", text="Make it plainer.")
+        settle(ws, iid)
+        v = call(ws, "instance", id=iid)
+        why = [j for j in all_jobs(ws, iid) if j["method"] == "ahead"][1]["error"]
+        check("a discussion that revises p1's form discards the draft, and "
+              "p2 is drafted again on the new form",
+              [s for _l, s in _ahead_state(ws, iid)] == ["discarded", "discarded", "done"]
+              and "discuss on p1 revised its form" in why
+              and units(v)["p1"]["form"]["proposed"] == "Paragraph 1 revised.",
+              (_ahead_state(ws, iid), why))
+        ENGINE.revise.discard("p1")
+        page(ws, "act", id=iid, label="p1", action="restore")
+        settle(ws, iid)
+        check("back to the previous proposal keeps the draft",
+              [s for _l, s in _ahead_state(ws, iid)] == ["discarded", "discarded", "done"]
+              and units(call(ws, "instance", id=iid))["p1"]["form"]["proposed"]
+              == "Paragraph 1 redone.")
         page(ws, "act", id=iid, label="p1", action="redo", blurbs=["still"])
         settle(ws, iid)
         check("a redo discards the draft and drafts it again on the new form",
-              [s for _l, s in _ahead_state(ws, iid)] == ["discarded", "discarded", "done"])
+              [s for _l, s in _ahead_state(ws, iid)]
+              == ["discarded", "discarded", "discarded", "done"])
         page(ws, "principle", id=iid, words="never a semicolon")
         settle(ws, iid)
         check("a principle recorded discards the draft; none until p1 settles",

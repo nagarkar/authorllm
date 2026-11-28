@@ -63,9 +63,12 @@ interface Instance {
 // A change of a form (workflow/edits.py): replace, insert, cut or move.
 interface Change { kind: "replace" | "insert" | "cut" | "move"; original: string; where: string; quote: string; text: string; }
 interface Placement { where: string; quote: string; supersedes: string[]; }
-interface Form { seq: number; reason: string; proposed: string; text: string; engine: string; model: string; changes?: Change[]; placement?: Placement | null; mechanical?: boolean; unapplied?: string; }
+interface Form { seq: number; reason: string; proposed: string; text: string; engine: string; model: string; changes?: Change[]; placement?: Placement | null; mechanical?: boolean; unapplied?: string;
+  // A discussion's revised form keeps the one it replaced (`previous`); a
+  // form put back by "Back to the previous proposal" names it (`restored`).
+  previous?: { seq: number; reason: string; proposed: string } | null; restored?: number | null; }
 // One exchange of a discussion: the author's words and the engine's reply.
-interface Said { seq: number; author: string; reply: string; at: string; earlier?: boolean; }
+interface Said { seq: number; author: string; reply: string; at: string; earlier?: boolean; revised?: boolean; }
 interface Unit {
   label: string; kind: string; n?: number; beat?: number; before: string; state: string; text?: string; form?: Form; turns?: number; thread?: Said[];
   anchor?: { where: string; quote: string }; placement?: Placement | null; applied?: Change[]; parent?: string; children?: string[]; unapplied?: string;
@@ -475,8 +478,9 @@ function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, plac
   return <div className="wf-discuss">
     {items.map(d => <div key={d.seq} className={`wf-turn${d.earlier ? " muted" : ""}`}>
       {d.earlier && <span className="muted">(about an earlier letter) </span>}
-      {d.author && <p><b>You:</b> {d.author}</p>}{d.reply && <p className="wf-said"><b>Editor:</b> {d.reply}</p>}</div>)}
-    {ours && <div className="wf-turn wf-pending">
+      {d.author && <p><b>You:</b> {d.author}</p>}{d.reply && <p className="wf-said"><b>Editor:</b> {d.reply}</p>}
+      {d.revised && <p className="muted wf-revised">This reply revised the proposal above.</p>}</div>)}
+    {ours &&<div className="wf-turn wf-pending">
       <p><b>You:</b> {said}</p>
       {ours.state === "running"
         ? <p className="muted wf-thinking"><b>Editor:</b> thinking… {clock(elapsed)}{ours.progress?.requests ? ` · ${ours.progress.requests} read request${ours.progress.requests === 1 ? "" : "s"}` : ""}</p>
@@ -636,6 +640,11 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
           <button className="pill" disabled={busy} onClick={() => setMode("redo")}>{kept ? "Merge or redo…" : "Redo…"}</button>
           <button className="pill" disabled={busy} onClick={() => { setText(form?.proposed || unit.before); setMode("edit"); }}>Edit…</button>
         </>}
+        {/* The form came from a discussion: the one it replaced is one
+            click away, and going back is recorded (workflow_page.restore_form). */}
+        {form?.previous && ["pending", "passed", "open"].includes(unit.state) && <button className="pill" disabled={busy}
+          title={`Restore the proposal this discussion replaced${form.previous.reason ? ` (${form.previous.reason})` : ""}`}
+          onClick={() => void run("act", { label: unit.label, action: "restore" })}>Back to the previous proposal</button>}
         {unit.state === "open" && kept && <>
           <button className="pill on" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "keep" })}>Keep it</button>
           <button className="pill" disabled={busy} onClick={() => void run("propose", { label: unit.label })}>Ask the engine</button>
@@ -646,8 +655,9 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {resolved && unit.state !== "passed" && <button className="pill" disabled={busy} onClick={() => void run("reopen", { label: unit.label })}>Reopen</button>}
       </div>}
       {/* Talk with the engine about this unit (owner, 2026-11-27: "there is
-          no way to interact with the engine as I did here in the chat"):
-          the proposal stays as it is until Redo with this discussion. */}
+          no way to interact with the engine as I did here in the chat"). A
+          change request comes back as a revised proposal in place of this
+          one (owner, 2026-11-28); a question leaves it as it is. */}
       <Discussion items={thread} job={job} busy={busy} run={run}
         mine={j => j.method === "discuss" && j.params?.label === unit.label}
         send={text => run("discuss", { label: unit.label, text })}
@@ -657,7 +667,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {!mode && canRedo && fresh.length > 0 && <div className="devedit-actions">
           <button className="pill" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "redo", blurbs: [], free: "", with_discussion: true })}>
             Redo with this discussion</button>
-          <span className="muted">The proposal changes only when you redo.</span>
+          <span className="muted">Ask for a change and the engine revises the proposal; a question leaves it as it is.</span>
         </div>}
       </Discussion>
     </div>

@@ -29,9 +29,12 @@ itself, not a clip of it), between `--- … ---` marker lines.
 
 `discuss` talks with the engine about one unit (or, with the label
 `letter`, about the letter), as the page's reply box under the unit does
-(`discuss`, `letter_reply`): the reply is printed verbatim, the unit's
-proposal does not change, and `unit <label> --redo --with-discussion`
-hands the thread to the redo. `walk --label` shows a unit's thread.
+(`discuss`, `letter_reply`): the reply is printed verbatim. When the
+author's message asks for a change, the engine's reply carries a revised
+proposal that replaces the waiting one (printed too), and `unit <label>
+--back` goes back to the one it replaced; a question leaves the proposal
+as it is, and `unit <label> --redo --with-discussion` hands the thread to
+a redo. `walk --label` shows a unit's thread.
 """
 
 from __future__ import annotations
@@ -194,7 +197,8 @@ def _unit_lines(u: dict) -> list[str]:
     if form.get("text") and not form.get("proposed"):
         lines += _block(f"the engine's note ({u['label']})", form["text"])
     for d in u.get("thread") or []:
-        lines.append(f"discussion #{d['seq']}:")
+        lines.append(f"discussion #{d['seq']}"
+                     + (" (revised the proposal):" if d.get("revised") else ":"))
         lines += _block(f"the author ({u['label']})", d["author"])
         lines += _block(f"the engine ({u['label']})", d["reply"])
     return lines
@@ -521,6 +525,15 @@ def _preview(db, manuscript: dict, inst: dict, method: str,
                           "move": f"would record the author's move of {label} "
                                   f"({params.get('where')} {params.get('quote', '')})".rstrip()}[action])
             lines += _block(f"original ({label})", unit.get("before", ""))
+        elif action == "restore":
+            prev = (unit.get("form") or {}).get("previous")
+            if not prev or state not in page.REVISABLE:
+                raise ValueError(f"{label} has no earlier proposal to go back "
+                                 "to (its form did not come from a discussion)")
+            lines.append(f"would go back to {label}'s previous proposal "
+                         f"(#{prev.get('seq')}); the discussion's form stays "
+                         "on the record")
+            lines += _block(f"previous ({label})", prev.get("proposed") or "")
         elif action == "reopen":
             if state not in page.RESOLVED:
                 raise ValueError(f"{label} is not ruled yet; nothing to reopen")
@@ -575,8 +588,9 @@ def _preview(db, manuscript: dict, inst: dict, method: str,
         step = page._step_for(inst, label)
         page._check_label_step(inst, step)
         page._unit(db, manuscript, inst, step, label)
-        lines.append(f"would ask the engine about {label} (its proposal "
-                     "stays as it is):")
+        lines.append(f"would ask the engine about {label} (a change request "
+                     "gets a revised proposal in its place; a question, "
+                     "words only):")
         lines += _block("the author", params.get("text", ""))
     elif method == "letter_reply":
         if inst["step"] not in core.LETTER_STEPS:
@@ -607,6 +621,8 @@ def _unit_params(args) -> dict:
         raise ValueError("--with-discussion goes with --redo")
     if args.accept:
         return {"label": label, "action": "accept"}
+    if args.back:
+        return {"label": label, "action": "restore"}
     if args.reject:
         return {"label": label, "action": "reject"}
     if args.keep:
@@ -700,6 +716,7 @@ def _after_discuss(args, t: Target, job: dict | None) -> None:
     to wait for. A failed turn exits 1 naming Retry."""
     view = t.view()
     iid, label = t.iid, args.label
+    unit = None
     if label == LETTER:
         thread = [{"seq": d["seq"], "author": d["author"], "reply": d["reply"]}
                   for d in view["letter"]["discussion"]]
@@ -715,10 +732,17 @@ def _after_discuss(args, t: Target, job: dict | None) -> None:
                  f"it runs on after this command (authorlm workflow job {iid} "
                  f"--wait, then authorlm workflow walk {iid} --label {label})"]
     elif job and job["state"] == "done" and last:
-        lines = [f"{iid}  {label}: the engine's reply (#{last['seq']}); the "
-                 "proposal is unchanged"]
+        revised = bool(last.get("revised"))
+        lines = [f"{iid}  {label}: the engine's reply (#{last['seq']}); "
+                 + ("it revised the proposal, which replaces the one waiting"
+                    if revised else "the proposal is unchanged")]
         lines += _block("the engine", last["reply"])
-        if label != LETTER:
+        if revised:
+            form = (unit or {}).get("form") or {}
+            lines += _block(f"revised ({label})", form.get("proposed") or "")
+            lines.append(f"  back to the previous proposal: authorlm workflow "
+                         f"unit {iid} {label} --back")
+        elif label != LETTER:
             lines.append(f"  redo with it: authorlm workflow unit {iid} {label} "
                          "--redo --with-discussion")
     else:
@@ -795,7 +819,8 @@ def add_leaves(leaf, instance) -> None:
     dry(q)
     q = leaf("unit", "rule a unit's form (or one change of it, p3:c2) with "
                      "the author's verdict: --accept "
-                     "the proposal, --reject it (keeps the original), --keep, "
+                     "the proposal, --reject it (keeps the original), --back "
+                     "to the proposal a discussion replaced, --keep, "
                      "--cut or --move the unit himself, --redo "
                      "with --blurb and --note (the author's words; a model "
                      "turn), or --edit/--edit-file the author's text (a "
@@ -809,6 +834,9 @@ def add_leaves(leaf, instance) -> None:
     g.add_argument("--accept", action="store_true", help="accept the proposal")
     g.add_argument("--reject", action="store_true",
                    help="reject it: the original stays")
+    g.add_argument("--back", action="store_true",
+                   help="back to the previous proposal: the form a "
+                        "discussion replaced (no model call)")
     g.add_argument("--redo", action="store_true",
                    help="ask again, with --blurb and/or --note")
     g.add_argument("--keep", action="store_true",
@@ -874,9 +902,12 @@ def add_leaves(leaf, instance) -> None:
                         "a paragraph or section, a wrap-up item, a filter "
                         "unit) or, with the label `letter`, about the letter: "
                         "the author's message goes to the engine and its "
-                        "reply is printed verbatim. The proposal does not "
-                        "change; `unit <label> --redo --with-discussion` "
-                        "hands the thread to the redo. Recorded on the "
+                        "reply is printed verbatim. A change request gets "
+                        "a revised proposal in place of the waiting one "
+                        "(`unit <label> --back` restores the old one); a "
+                        "question, words only (`unit <label> --redo "
+                        "--with-discussion` hands the thread to a redo). "
+                        "Recorded on the "
                         "instance, so every later turn sees it." + billed,
              "authorlm workflow discuss wi-123 b1:plan --text 'why does the "
              "objection come second?' --wait")
