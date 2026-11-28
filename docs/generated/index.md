@@ -1776,6 +1776,12 @@ The page's word diff (`web/audiobook/src/wordDiff.ts`), run under node.
 
 The per-essay editing workflow's record (authorlm/workflow/): the step gates, carry-over between instances, engine and unit switches with their reasons, the turns recorded from an engine, blurbs, usage totals, the standing context's stable order, the protected register, no file special-cased, and the CLI.
 
+## `tests.test_workflow_ahead`
+
+`authorlm/tests/test_workflow_ahead.py`
+
+The filters draft the next section ahead (issue #563).
+
 ## `tests.test_workflow_changes`
 
 `authorlm/tests/test_workflow_changes.py`

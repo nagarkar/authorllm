@@ -113,6 +113,9 @@ interface View {
   turns: { seq: number; step: string; unit_label: string; action: string; reason: string }[];
   landing: Landing; landed?: LandResult | null;
   job: Job | null; failed_attempts: Job[];
+  // The next filter section, drafted ahead while this one is reviewed
+  // (workflow_page.draft_ahead); never a job card, never a second form.
+  ahead?: { label: string; after: string; state: "drafting" | "ready"; elapsed: number; id: string } | null;
   summaries?: { total: number; stale: string[]; missing: string[] };
   abandoned: { reason: string; at: string; step: string; successor: string | null } | null;
   restarted_from: { id: string; reason: string } | null;
@@ -1128,7 +1131,8 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
       Accepted at the wrap-up but not found in the essay, so not placed: {(v.unplaced || []).map(u => `${u.label} (“${u.text}”)`).join("; ")}.</div>}
     {oneAtATime && <div className="card muted wf-progress">
       {ruledTops} of {tops.length} {w.unit}s ruled.
-      {working && <> <b>Working {w.next || "the next " + w.unit}…</b></>}</div>}
+      {working && <> <b>Working {w.next || "the next " + w.unit}…</b></>}
+      {!working && pendingNow && v.ahead && <> {v.ahead.label} {v.ahead.state === "ready" ? "is drafted and shows as soon as you rule." : "is being drafted meanwhile."}</>}</div>}
     {units.map(u => <UnitForm key={u.label} unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
       manuscript={manuscript} busy={busy} run={runWalk} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id} />)}
     {(w.end || (w.next && !units.some(u => u.state === "pending")) || (w.mode === "beats" && !w.concluded)) && <div className="card devedit-actions">
@@ -1300,6 +1304,14 @@ export function Workflows({ transport, manuscript, route, onRoute }: {
     const t = window.setInterval(() => { void loadView(); }, 2000);
     return () => { window.clearInterval(t); void loadOv(); };
   }, [jobRunning, loadView, loadOv]);
+  // While the next filter section is drafted ahead, look now and then, so
+  // the progress line says when it is ready.
+  const drafting = !jobRunning && view?.ahead?.state === "drafting";
+  useEffect(() => {
+    if (!drafting) return;
+    const t = window.setInterval(() => { void loadView(); }, 3000);
+    return () => window.clearInterval(t);
+  }, [drafting, loadView]);
 
   // Back to the place on the page once the instance is there; then keep it.
   const restored = useRef("");

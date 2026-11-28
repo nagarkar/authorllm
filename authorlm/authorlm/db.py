@@ -851,13 +851,16 @@ CREATE TABLE IF NOT EXISTS workflow_jobs (
     instance_id TEXT NOT NULL,
     method TEXT NOT NULL,         -- the page method: recommend, letter, ...
     params TEXT NOT NULL DEFAULT '{{}}',   -- JSON: what Retry sends again
-    state TEXT NOT NULL,          -- running | done | failed | dismissed
+    state TEXT NOT NULL,          -- running | done | failed | dismissed;
+                                  -- a draft ahead also adopted | discarded
     error TEXT NOT NULL DEFAULT '',
     progress TEXT NOT NULL DEFAULT '{{}}', -- JSON: requests so far, last, ...
     owner TEXT NOT NULL DEFAULT '',        -- "<pid>:<token>" of the server
                                   -- process running it
     started_at TEXT NOT NULL,
-    finished_at TEXT
+    finished_at TEXT,
+    result TEXT NOT NULL DEFAULT '{{}}'    -- JSON: a draft ahead's reply and
+                                  -- what it was drafted on (jobs.AHEAD)
 );
 CREATE INDEX IF NOT EXISTS idx_workflow_jobs_instance
     ON workflow_jobs (instance_id, started_at);
@@ -1112,6 +1115,10 @@ class Database:
                 "NOT NULL DEFAULT '{}'")
         if "comment_id" in self._columns("doc_threads"):
             self._migrate_thread_origins()
+        if "result" not in self._columns("workflow_jobs"):
+            self.conn.execute(
+                "ALTER TABLE workflow_jobs ADD COLUMN result TEXT "
+                "NOT NULL DEFAULT '{}'")
         if "law_id" not in self._columns("workflow_decisions"):
             self.conn.execute(
                 "ALTER TABLE workflow_decisions ADD COLUMN law_id TEXT "

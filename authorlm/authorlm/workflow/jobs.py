@@ -23,6 +23,17 @@ the turn) is marked failed when next read, "interrupted".
 
 The CLI and tests call the page's methods synchronously; only the page
 asks for a job (`workflow_page.dispatch(..., background=True)`).
+
+**A draft ahead** (method `AHEAD`, `workflow_page.draft_ahead`): at the
+filters, while the author reviews one section, the next is drafted in a
+job of its own kind. It does not hold the instance (`running` and
+`current` leave it out, so the author's own actions and turns go on), it
+is never shown as the page's job card, and there is at most one live per
+instance (`ahead`). It ends `done` with its reply in `result`, waiting to
+be adopted (`adopted`: recorded as the section's turn) or `discarded`
+(its reason in `error`); a draft discarded while it runs runs to its end,
+and what it returns is dropped (`_finish` writes only over a running
+row).
 """
 
 from __future__ import annotations
@@ -37,6 +48,9 @@ from typing import Any, Callable
 from ..db import Database, ko_fields, loads, now_iso
 
 OWNER = f"{os.getpid()}:{uuid.uuid4().hex[:8]}"
+AHEAD = "ahead"
+# A draft ahead's live states: drafting, then waiting to be adopted.
+AHEAD_LIVE = ("running", "done")
 _LIVE: dict[str, threading.Thread] = {}
 _LOCK = threading.Lock()
 
@@ -103,14 +117,59 @@ def jobs(db: Database, instance_id: str) -> list[dict]:
     return [_view(r) for r in rows]
 
 
+def turns(db: Database, instance_id: str) -> list[dict]:
+    """The instance's jobs, drafts ahead left out."""
+    return [j for j in jobs(db, instance_id) if j["method"] != AHEAD]
+
+
 def running(db: Database, instance_id: str) -> dict | None:
-    return next((j for j in jobs(db, instance_id) if j["state"] == "running"), None)
+    """The job that holds the instance (never a draft ahead)."""
+    return next((j for j in turns(db, instance_id) if j["state"] == "running"), None)
+
+
+def ahead(db: Database, instance_id: str) -> dict | None:
+    """The instance's draft ahead still drafting or waiting to be
+    adopted, or None."""
+    return next((j for j in reversed(jobs(db, instance_id))
+                 if j["method"] == AHEAD and j["state"] in AHEAD_LIVE), None)
+
+
+def result(db: Database, job_id: str) -> dict:
+    row = db.one("SELECT result FROM workflow_jobs WHERE id = ?", (job_id,))
+    return loads(row["result"], {}) if row else {}
+
+
+def discard(db: Database, instance_id: str, why: str) -> dict | None:
+    """Discard the instance's draft ahead (drafting or done), saying why;
+    the draft discarded, or None."""
+    job = ahead(db, instance_id)
+    if job is None:
+        return None
+    with db.transaction():
+        row = db.one("SELECT state FROM workflow_jobs WHERE id = ?", (job["id"],))
+        if row is None or row["state"] not in AHEAD_LIVE:
+            return None
+        db.update("workflow_jobs", job["id"], {
+            "state": "discarded", "error": why,
+            "finished_at": job["finished_at"] or now_iso()})
+    return job
+
+
+def claim(db: Database, job_id: str) -> bool:
+    """Mark a done draft ahead adopted; False when it is no longer done
+    (another caller adopted or discarded it first). Called inside the
+    transaction that records its turn."""
+    row = db.one("SELECT state FROM workflow_jobs WHERE id = ?", (job_id,))
+    if row is None or row["state"] != "done":
+        return False
+    db.update("workflow_jobs", job_id, {"state": "adopted"})
+    return True
 
 
 def current(db: Database, instance_id: str) -> dict | None:
     """What the page shows: the running job, else the latest attempt when
-    it failed and is not dismissed."""
-    all_ = jobs(db, instance_id)
+    it failed and is not dismissed (never a draft ahead)."""
+    all_ = turns(db, instance_id)
     run = next((j for j in all_ if j["state"] == "running"), None)
     if run:
         return run
@@ -136,12 +195,20 @@ def start(workspace: str | None, instance_id: str, method: str,
           params: dict[str, Any], work: Callable[[Database], Any],
           open_db: Callable[[str | None], Database]) -> dict:
     """Record a running job and run `work(db)` on a thread. Raises
-    ValueError when a job is already running on the instance."""
+    ValueError when a job is already running on the instance (for a draft
+    ahead: when another draft ahead is live). A draft ahead's `work`
+    returns its `result`."""
     with _LOCK:
         db = open_db(workspace)
-        run = running(db, instance_id)
-        if run:
-            raise ValueError(busy_message(run))
+        if method == AHEAD:
+            live = ahead(db, instance_id)
+            if live:
+                raise ValueError(f"a draft ahead is {live['state']} on this "
+                                 "instance")
+        else:
+            run = running(db, instance_id)
+            if run:
+                raise ValueError(busy_message(run))
         row = {**ko_fields("wj"), "instance_id": instance_id, "method": method,
                "params": json.dumps(params, ensure_ascii=False),
                "state": "running", "error": "", "progress": "{}",
@@ -170,19 +237,30 @@ def _run(workspace: str | None, job_id: str, work: Callable[[Database], Any],
 
     base.set_progress(hook)
     try:
-        work(db)
+        out = work(db)
     except BaseException as err:  # noqa: BLE001 — every failure is recorded
         detail = str(err) if isinstance(err, (ValueError, LookupError)) or \
             type(err).__module__.startswith("authorlm") else \
             f"{type(err).__name__}: {err}"
-        db.update("workflow_jobs", job_id, {"state": "failed", "error": detail,
-                                            "finished_at": now_iso()})
+        _finish(db, job_id, {"state": "failed", "error": detail})
     else:
-        db.update("workflow_jobs", job_id, {"state": "done",
-                                            "finished_at": now_iso()})
+        done: dict[str, Any] = {"state": "done"}
+        if isinstance(out, dict):
+            done["result"] = json.dumps(out, ensure_ascii=False)
+        _finish(db, job_id, done)
     finally:
         base.set_progress(None)
         _LIVE.pop(job_id, None)
+
+
+def _finish(db: Database, job_id: str, changes: dict[str, Any]) -> None:
+    """End a running job; a job no longer running (a draft ahead discarded
+    while it ran) keeps its state, and what it returned is dropped."""
+    with db.transaction():
+        row = db.one("SELECT state FROM workflow_jobs WHERE id = ?", (job_id,))
+        if row is not None and row["state"] == "running":
+            db.update("workflow_jobs", job_id,
+                      {**changes, "finished_at": now_iso()})
 
 
 def wait(job_id: str, timeout: float | None = None) -> None:
