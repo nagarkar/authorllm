@@ -1068,7 +1068,36 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
   const w = v.walk!;
   const inst = v.instance;
   const newEssay = inst.kind === "new";
-  const units = w.units;
+  const all = w.units;
+  // The filters show one section at a time (owner, 2026-11-28: "Only show
+  // the section being processed at the time"): the pending unit, or a split
+  // with pending changes and those changes. Ruled and unworked sections are
+  // not shown. After a ruling the next section is asked for at once ("Once I
+  // accept a section edits on the page, we should automatically do the next
+  // one"); only a ruling made on this page triggers it, never a page load.
+  const oneAtATime = inst.step === "filters" && w.mode !== "beats";
+  const pendingNow = all.some(u => u.state === "pending");
+  const stateOf = (l: string) => all.find(x => x.label === l)?.state;
+  const units = oneAtATime
+    ? all.filter(u => u.state === "pending"
+        || (u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending")))
+    : all;
+  const tops = all.filter(u => !u.parent);
+  const ruledTops = tops.filter(u => u.state !== "open" && u.state !== "pending"
+    && !(u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))).length;
+  const working = v.job?.state === "running";
+  const autoNext = useRef(false);
+  const runWalk = async (m: string, p: Record<string, unknown>) => {
+    const ok = await run(m, p);
+    if (ok && oneAtATime && m === "act" && ["accept", "reject", "edit", "keep", "cut"].includes(String(p.action)))
+      autoNext.current = true;
+    return ok;
+  };
+  useEffect(() => {
+    if (!oneAtATime || !autoNext.current || busy || working || pendingNow || !w.next) return;
+    autoNext.current = false;
+    void run("propose", {});
+  }, [oneAtATime, busy, working, pendingNow, w.next, run]);
   return <>
     <div className="card muted">
       {w.mode === "beats" ? `Beat by beat: each beat's plan, then its new text ${inst.unit === "section" ? "whole" : "paragraph by paragraph"}, inserted; the old text stays until you rule what each beat supersedes.`
@@ -1093,8 +1122,11 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
     </div>}
     {inst.step === "filters" && (v.unplaced || []).length > 0 && <div className="card muted">
       Accepted at the wrap-up but not found in the essay, so not placed: {(v.unplaced || []).map(u => `${u.label} (“${u.text}”)`).join("; ")}.</div>}
+    {oneAtATime && <div className="card muted wf-progress">
+      {ruledTops} of {tops.length} {w.unit}s ruled.
+      {working && <> <b>Working {w.next || "the next " + w.unit}…</b></>}</div>}
     {units.map(u => <UnitForm key={u.label} unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
-      manuscript={manuscript} busy={busy} run={run} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id} />)}
+      manuscript={manuscript} busy={busy} run={runWalk} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id} />)}
     {(w.end || (w.next && !units.some(u => u.state === "pending")) || (w.mode === "beats" && !w.concluded)) && <div className="card devedit-actions">
       {w.next && !units.some(u => u.state === "pending") &&
         <button className="pill on" disabled={busy} onClick={() => void run("propose", {})}>{busy ? "Asking…" : `Work ${w.next}`}</button>}
