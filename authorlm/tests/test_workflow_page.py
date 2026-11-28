@@ -1329,10 +1329,11 @@ def test_walk_choice_controls() -> None:
 def test_discuss_a_unit() -> None:
     """The owner, 2026-11-27: "there is no way to interact with the engine
     as I did here in the chat. We need to build that in." A beat's plan, a
-    paragraph, a wrap-up item and a filter unit can each be discussed: the
-    engine answers in words, the thread is on the record and in the later
-    turns, the proposal changes only on Redo, and "Redo with this
-    discussion" hands the thread to the redo."""
+    paragraph, a wrap-up item and a filter unit can each be discussed: a
+    question gets words, the thread is on the record and in the later
+    turns, the proposal stays, and "Redo with this discussion" hands the
+    thread to the redo. (A change request revises the form:
+    test_discussion_revises_the_form.)"""
     with world() as (ws, _root):
         iid = call(ws, "start", essay="three", kind="new", brief="a new essay")["id"]
         call(ws, "advance", id=iid)
@@ -1362,37 +1363,19 @@ def test_discuss_a_unit() -> None:
         check("the thread is recorded on the instance as a discuss turn",
               turns[-1]["action"] == "discuss" and turns[-1]["unit_label"] == "b1:plan"
               and turns[-1]["proposed"] == "")
-        # A reply that proposes text anyway keeps it in words, never as a form.
-        real = FakeEngine.send
-
-        def proposing(self, ctx, message):
-            out = real(self, ctx, message)
-            if message.startswith("The author is discussing"):
-                out = {**out, "text": "Yes.", "proposed": "Objection, then example."}
-            return out
-        FakeEngine.send = proposing
-        try:
-            v = call(ws, "discuss", id=iid, label="b1:plan", text="Then rewrite it?")
-        finally:
-            FakeEngine.send = real
-        u = v["walk"]["units"][0]
-        check("a proposal in a discussion reply is words, not a new form",
-              u["form"] == before["form"] and u["thread"][-1]["reply"]
-              == "Yes.\n\nWhat I would propose on Redo:\n\nObjection, then example.",
-              u)
         v = call(ws, "act", id=iid, label="b1:plan", action="redo",
                  with_discussion=True)
         check("Redo with this discussion folds the thread into the redo",
               FAKE.sent[-1].startswith("Redo b1:plan.")
               and "his word stands" in FAKE.sent[-1]
-              and "The author: Should the objection come before the example?" in FAKE.sent[-1]
-              and "The author: Then rewrite it?" in FAKE.sent[-1], FAKE.sent[-1])
+              and "The author: Should the objection come before the example?"
+              in FAKE.sent[-1], FAKE.sent[-1])
         check("the later turns see the discussion in the session",
               any(t["action"] == "discuss" for t in FAKE.contexts[-1]["turns"]))
         u = v["walk"]["units"][0]
         check("the redo is a new form; the thread stays",
               u["state"] == "pending" and u["form"]["proposed"] == "A shorter second."
-              and len(u["thread"]) == 2)
+              and len(u["thread"]) == 1)
         raises(lambda: call(ws, "act", id=iid, label="b1:plan", action="redo",
                             with_discussion=True), "no discussion since")
         v = call(ws, "act", id=iid, label="b1:plan", action="accept")
@@ -1424,6 +1407,155 @@ def test_discuss_a_unit() -> None:
         check("a filter unit is discussed; its thread is its own, not construction's",
               [d["author"] for d in u["thread"]] == ["Keep the comma?"]
               and u["state"] == "pending", u)
+
+
+def _units(v: dict) -> dict:
+    return {u["label"]: u for u in v["walk"]["units"]}
+
+
+def _items(v: dict) -> dict:
+    return {u["label"]: u for u in v["wrapup"]["items"]}
+
+
+def test_discussion_revises_the_form() -> None:
+    """The owner, 2026-11-28: "can we suggest a form if the discussion
+    point I make indicates I'm asking for a new form or changes to the
+    proposed form?" The engine decides: a change request comes back with
+    a revised form, in the shape the unit's step uses, and it replaces the
+    waiting form; a question is words only; "Back to the previous
+    proposal" restores the replaced form, recorded; nothing is lost. A
+    beat's plan, a paragraph, wrap-up items and a filter unit each."""
+    with world() as (ws, _root):
+        iid = call(ws, "start", essay="three", kind="new", brief="a new essay")["id"]
+        call(ws, "advance", id=iid)
+        call(ws, "accept_letter", id=iid)
+        call(ws, "advance", id=iid)
+        old = call(ws, "propose", id=iid)
+        old = call(ws, "instance", id=iid)["walk"]["units"][0]["form"]
+        FAKE.queue.append({"text": "I have revised the proposal: the objection first.",
+                           "reason": "objection first, as he asks",
+                           "proposed": "Objection, then example."})
+        v = call(ws, "discuss", id=iid, label="b1:plan",
+                 text="Put the objection before the example.")
+        u = _units(v)["b1:plan"]
+        sent = FAKE.sent[-1]
+        check("the engine is told to decide, and the shape of a plan's form",
+              "Decide what his message is" in sent and "`placement`" in sent
+              and "only asks a question" in sent and "Section 1 states the problem." in sent,
+              sent)
+        check("a change request: the revised form replaces the waiting one",
+              u["state"] == "pending" and u["form"]["proposed"] == "Objection, then example."
+              and u["form"]["reason"] == "objection first, as he asks"
+              and u["form"]["previous"]["seq"] == old["seq"]
+              and u["form"]["previous"]["proposed"] == "Section 1 states the problem.", u)
+        check("the engine's words say which it did, marked in the thread",
+              u["thread"][-1]["reply"].startswith("I have revised the proposal")
+              and u["thread"][-1]["revised"] is True, u["thread"])
+        FAKE.queue.append({"text": "The proposal stands: the example needs the objection.",
+                           "reason": ""})
+        v = call(ws, "discuss", id=iid, label="b1:plan", text="Why the objection first?")
+        u2 = _units(v)["b1:plan"]
+        check("a question: words only, the form stays",
+              u2["form"] == u["form"] and u2["thread"][-1]["revised"] is False
+              and len(u2["thread"]) == 2, u2)
+        v = call(ws, "act", id=iid, label="b1:plan", action="restore")
+        u = _units(v)["b1:plan"]
+        check("back to the previous proposal restores the old form",
+              u["state"] == "pending" and u["form"]["proposed"] == "Section 1 states the problem."
+              and u["form"]["reason"] == old["reason"]
+              and u["form"]["restored"] == old["seq"] and "previous" not in u["form"], u)
+        from authorlm import api
+        from authorlm.workflow import core
+        db = api.open_db(ws)
+        m = api.get_manuscript(db, "MS")
+        turns = core.turns(db, core.get_instance(db, m, iid))
+        rev = next(t for t in turns if t["action"] == "discuss" and t["edits"].get("revises"))
+        back = turns[-1]
+        check("both forms stay on the record: the discussion's and the restore",
+              rev["proposed"] == "Objection, then example."
+              and rev["edits"]["revises"]["proposed"] == "Section 1 states the problem."
+              and back["action"] == "restore" and back["engine"] == ""
+              and back["edits"]["replaces"] == rev["seq"]
+              and back["edits"]["form"]["seq"] == old["seq"], back)
+        raises(lambda: call(ws, "act", id=iid, label="b1:plan", action="restore"),
+               "no earlier proposal")
+        v = call(ws, "act", id=iid, label="b1:plan", action="accept")
+        check("the restored form is ruled like any form",
+              _units(v)["b1:plan"]["state"] == "accepted")
+        # A ruled unit is not revised by a discussion: a proposal stays words.
+        FAKE.queue.append({"text": "Yes.", "proposed": "Something else."})
+        v = call(ws, "discuss", id=iid, label="b1:plan", text="Rewrite it?")
+        u = _units(v)["b1:plan"]
+        check("a ruled unit keeps its ruling; the proposal is in the words",
+              u["state"] == "accepted" and not u["thread"][-1]["revised"]
+              and "once it is reopened:\n\nSomething else." in u["thread"][-1]["reply"]
+              and "not waiting for a ruling" in FAKE.sent[-1], u)
+
+    with world() as (ws, _root):
+        iid = _to_construction(ws)
+        call(ws, "propose", id=iid)
+        FAKE.queue.append({"text": "I have revised the proposal.", "reason": "his word",
+                           "changes": [{"kind": "replace", "original": "The first",
+                                        "text": "The very first"}]})
+        v = call(ws, "discuss", id=iid, label="p1", text="Only change the opening.")
+        u = _units(v)["p1"]
+        check("a paragraph: the revised form comes as changes (CHANGES_HOW)",
+              "`changes`" in FAKE.sent[-1] and u["state"] == "pending"
+              and u["form"]["changes"][0]["text"] == "The very first"
+              and u["form"]["previous"]["proposed"] == "A tightened paragraph.", u)
+        v = call(ws, "act", id=iid, label="p1", action="restore")
+        check("back: the tightened paragraph waits again",
+              _units(v)["p1"]["form"]["proposed"] == "A tightened paragraph.")
+        FAKE.queue.append({"text": "I have revised the proposal.", "reason": "his word",
+                           "changes": [{"kind": "replace", "original": "The first",
+                                        "text": "The very first"}]})
+        v = call(ws, "discuss", id=iid, label="p1", text="Only change the opening.")
+        check("discussed again, the previous is the restored form",
+              _units(v)["p1"]["form"]["previous"]["proposed"] == "A tightened paragraph.")
+        v = call(ws, "act", id=iid, label="p1", action="accept")
+        check("accepted, the discussion's changes are in the working text",
+              "The very first paragraph." in v["walk"]["text"], v["walk"]["text"][:200])
+        call(ws, "skip", id=iid, reason="The rest is fine.")
+        call(ws, "wrapup", id=iid)
+        FAKE.queue.append({"text": "I have revised the proposal.", "reason": "1991, he says",
+                           "proposed": "In 1991"})
+        v = call(ws, "discuss", id=iid, label="w:placeholders:1", text="It was 1991.")
+        it = _items(v)["w:placeholders:1"]
+        check("a wrap-up item: the revised proposal replaces the wrap-up's",
+              "item's revised proposal" in FAKE.sent[-1]
+              and it["state"] == "pending" and it["form"]["proposed"] == "In 1991"
+              and it["form"]["previous"]["proposed"] == "In 1990", it)
+        v = call(ws, "act", id=iid, label="w:placeholders:1", action="restore")
+        check("back: the wrap-up's own proposal again",
+              _items(v)["w:placeholders:1"]["form"]["proposed"] == "In 1990")
+        FAKE.queue.append({"text": "I have revised the proposal.", "reason": "keep a line",
+                           "proposed": "A short story."})
+        v = call(ws, "discuss", id=iid, label="w:removed:1", text="Keep one line of it.")
+        check("an item with no proposal gets one",
+              _items(v)["w:removed:1"]["state"] == "pending")
+        v = call(ws, "act", id=iid, label="w:removed:1", action="restore")
+        check("and back, it is open as it was",
+              _items(v)["w:removed:1"]["state"] == "open", _items(v)["w:removed:1"])
+        call(ws, "act", id=iid, label="w:placeholders:1", action="accept")
+        call(ws, "act", id=iid, label="w:removed:1", action="reject")
+        call(ws, "advance", id=iid)
+        call(ws, "filters", id=iid, names=["copyedit"])
+        call(ws, "propose", id=iid)
+        before = _units(call(ws, "instance", id=iid))["p1"]["before"]
+        word = before.split()[0]
+        FAKE.queue.append({"text": "I have revised the proposal.",
+                           "reason": "copyedit: as he asks",
+                           "changes": [{"kind": "replace", "original": word,
+                                        "text": "XX"}]})
+        v = call(ws, "discuss", id=iid, label="p1", text="Change the first word.")
+        u = _units(v)["p1"]
+        check("a filter unit: changes only (FILTER_CHANGES_HOW), one merged form",
+              "Leave `proposed` null" in FAKE.sent[-1] and u["state"] == "pending"
+              and u["merged"] and u["form"]["proposed"].startswith("XX"), u)
+        v = call(ws, "act", id=iid, label="p1", action="restore")
+        check("back: the filter's own form again",
+              _units(v)["p1"]["form"]["proposed"] == "A tightened paragraph.",
+              _units(v)["p1"]["form"])
 
 
 def test_every_turn_sees_the_verdicts() -> None:
@@ -1551,6 +1683,11 @@ def test_discussion_and_listen_controls() -> None:
           and "authorlm.wf.discuss.\n//   <ms>.<instance>.<label>" in wf)
     check("discuss is a background model turn on the server's list",
           "discuss" in workflow_page.METHODS and "discuss" in workflow_page.MODEL_TURNS)
+    check("a form a discussion revised offers Back to the previous proposal",
+          "form?.previous &&" in form
+          and 'run("act", { label: unit.label, action: "restore" })' in form
+          and ">Back to the previous proposal</button>" in form
+          and "d.revised &&" in box)
 
 
 def main() -> None:

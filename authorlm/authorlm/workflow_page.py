@@ -70,10 +70,15 @@ brief it started with, the next one reads the new brief. Usage totals per
 instance, essay and month (Q7).
 
 The author can talk with the engine at any unit, as under the letter
-(`discuss`, `discuss_unit`): the engine answers in words, the exchange is a
-`discuss` turn at the unit's step and label (so every later turn sees it),
-and the unit's form does not change until a redo, which can carry the
-discussion since the form (`act` with `with_discussion`). Every model turn
+(`discuss`, `discuss_unit`); the exchange is a `discuss` turn at the
+unit's step and label (so every later turn sees it). The engine decides
+what the message is: a change request (or a request for a new proposal)
+gets the revised form in the same reply, in the shape the unit's step
+uses, and it replaces the waiting form; a question gets words only, and
+the form stays. "Back to the previous proposal" (`act` restore,
+`restore_form`) puts the replaced form back, recorded as its own turn.
+A redo can still carry the discussion since the form (`act` with
+`with_discussion`). Every model turn
 from the letter step to the filters ends with the letter's findings as the
 author now rules them (`core.letter_state`).
 
@@ -211,17 +216,36 @@ def _label(unit: str, n: int) -> str:
 # ----------------------------------------------------------- unit state
 
 def _by_label(turns: list[dict], step: str) -> dict[str, list[dict]]:
-    """Each unit's turns at `step`, in order. The discussion of a unit
-    (`discuss` turns) is not part of its form's history: talking about a
-    proposal never changes it (`threads` holds the discussion)."""
+    """Each unit's turns at `step`, in order. A discussion that only
+    talked (a `discuss` turn with no form) is not part of its form's
+    history (`threads` holds the discussion); one that revised the form
+    is (`revises`)."""
     out: dict[str, list[dict]] = {}
     for t in turns:
-        if t["step"] == step and t["unit_label"] and t["action"] != DISCUSS:
+        if t["step"] == step and t["unit_label"] and (
+                t["action"] != DISCUSS or revises(t)):
             out.setdefault(t["unit_label"], []).append(t)
     return out
 
 
 DISCUSS = "discuss"
+RESTORE = "restore"
+
+
+def revises(turn: dict) -> dict | None:
+    """The form a discussion turn replaced, when the turn carried a
+    revised form (`discuss_unit`); else None."""
+    if turn.get("action") != DISCUSS:
+        return None
+    return (turn.get("edits") or {}).get("revises") or None
+
+
+def unsettles(turn: dict) -> bool:
+    """Whether a discussion turn changed what a draft ahead was made on:
+    it revised the form, or its reason flags a principle (Q24, as a
+    form's reason does). A plain question does not."""
+    return turn.get("action") == DISCUSS and bool(
+        revises(turn) or PRINCIPLE_FLAG.search(turn.get("reason") or ""))
 
 
 def threads(turns: list[dict]) -> dict[tuple[str, str], list[dict]]:
@@ -232,7 +256,8 @@ def threads(turns: list[dict]) -> dict[tuple[str, str], list[dict]]:
         if t["action"] == DISCUSS and t["unit_label"]:
             out.setdefault((t["step"], t["unit_label"]), []).append(
                 {"seq": t["seq"], "author": t["author_text"],
-                 "reply": t["reply"], "at": t["created_at"]})
+                 "reply": t["reply"], "at": t["created_at"],
+                 "revised": bool(revises(t))})
     return out
 
 
@@ -241,8 +266,14 @@ def _since_form(db: Database, inst: dict, step: str, label: str) -> list[dict]:
     this discussion folds in)."""
     turns = core.turns(db, inst)
     hist = _by_label(turns, step).get(label, [])
-    last = max((t["seq"] for t in hist if t["engine"]), default=0)
+    last = max((t["seq"] for t in hist if _is_form(t)), default=0)
     return [d for d in threads(turns).get((step, label), []) if d["seq"] > last]
+
+
+def _is_form(turn: dict) -> bool:
+    """A turn that sets the unit's form: a model turn, or the author's
+    going back to the form a discussion replaced (`restore`)."""
+    return bool(turn["engine"]) or turn["action"] == RESTORE
 
 
 def _turn_changes(turn: dict | None) -> list[dict]:
@@ -327,15 +358,32 @@ def unit_state(history: list[dict], before: str = "",
     whole unit; a beat's new text is an insert at its anchor).
     """
     base = (default or {}).get("changes") or base or WHOLE_UNIT
-    model_turns = [t for t in history if t["engine"]]
+    model_turns = [t for t in history if _is_form(t)]
     form = model_turns[-1] if model_turns else None
     out: dict[str, Any] = {}
-    if form:
+    if form and form["action"] == RESTORE:
+        # The form a discussion replaced, put back: its own record, kept
+        # on the restore turn (`restore_form`).
+        old = (form.get("edits") or {}).get("form") or {}
+        out["form"] = {"seq": form["seq"], "reason": old.get("reason", ""),
+                       "proposed": old.get("proposed", ""),
+                       "text": old.get("text", ""),
+                       "engine": old.get("engine", ""), "model": old.get("model", ""),
+                       "changes": _form_changes(
+                           {"edits": {"changes": old.get("changes") or []},
+                            "proposed": old.get("proposed", "")}, base),
+                       "placement": old.get("placement"),
+                       "restored": old.get("seq")}
+    elif form:
         out["form"] = {"seq": form["seq"], "reason": form["reason"],
                        "proposed": form["proposed"], "text": form["reply"],
                        "engine": form["engine"], "model": form["model"],
                        "changes": _form_changes(form, base),
                        "placement": (form.get("edits") or {}).get("placement")}
+        if revises(form):
+            # A discussion's revised form: the one it replaced is one
+            # click away ("Back to the previous proposal").
+            out["form"]["previous"] = revises(form)
     elif default:
         out["form"] = {"seq": default.get("seq", 0), "reason": default.get("reason", ""),
                        "proposed": _display_text(base, before), "text": "",
@@ -366,9 +414,12 @@ def unit_state(history: list[dict], before: str = "",
         out.update(state="edited", applied=applied,
                    text=(last["author_text"] if not _turn_changes(last)
                          else _display_text(applied, before)))
-    elif last["engine"] and changes:
+    elif last["action"] == RESTORE and not changes and (
+            (last.get("edits") or {}).get("form") or {}).get("state") == "open":
+        out.update(state="open", text=before)
+    elif _is_form(last) and changes:
         out.update(state="pending", text=before)
-    elif last["engine"]:
+    elif _is_form(last):
         out.update(state="passed", text=before)
     else:
         out.update(state="open", text=before)
@@ -1538,21 +1589,71 @@ def _thread_text(discussion: list[dict]) -> str:
                         for d in discussion)
 
 
-def _discuss_message(label: str, unit: dict, text: str) -> str:
+# The states in which a discussion may revise a unit's form: a form waits
+# for the author, or the unit passed (as a redo may follow either). A
+# wrap-up item with no proposal is open and may get one. A ruled unit is
+# reopened first.
+REVISABLE = ("pending", "passed")
+
+
+def _revisable(step: str, unit: dict) -> bool:
+    return unit.get("state") in REVISABLE or (
+        step == "wrapup" and unit.get("state") == "open")
+
+
+def _form_shape(step: str, label: str) -> str:
+    """How a revised form is given at this unit: the shape its step's own
+    turns use (a filter turn's changes only, a beat plan with its
+    placement, a beat's text, a wrap-up item's text, or a unit's changes)."""
+    if step == "filters":
+        return FILTER_CHANGES_HOW
+    if step == "wrapup":
+        return (" Give the item's revised proposal in `proposed`: the text "
+                "that takes the item's place in the essay.")
+    m = _BEAT.match(label)
+    if m and m.group(2) == "plan":
+        return (" Give the revised plan in `proposed`, with `placement` as a "
+                "plan's is given (where its new text goes in, and the opening "
+                "words of each old paragraph it takes the place of).")
+    if m and (m.group(2) in ("section", "insert") or m.group(3)):
+        return " Give the beat's revised text in `proposed`."
+    return CHANGES_HOW
+
+
+def _discuss_message(label: str, unit: dict, text: str, step: str = "",
+                     revisable: bool = False) -> str:
     form = unit.get("form") or {}
-    pending = unit.get("state") == "pending"
+    waiting = unit.get("state") == "pending" or (revisable and bool(form))
     what = ("its plan" if label.endswith(":plan") else "this unit")
-    if pending:
+    if waiting:
         now = (f"The proposal waiting for him (your reason: "
-               f"{form.get('reason') or 'none given'}):\n\n{form.get('proposed', '')}")
+               f"{form.get('reason') or 'none given'}):\n\n"
+               f"{form.get('proposed') or '(no new text proposed)'}")
     else:
         now = (f"The unit is {unit.get('state')}; as it stands:\n\n"
                f"{unit.get('text') or unit.get('before') or '(empty)'}")
-    return (f"The author is discussing {label} with you ({what}). This is a "
-            "conversation, not a new proposal: answer him plainly in `text`, "
-            "as an editor would. If you would change the proposal, say how, "
-            "in words; leave `proposed` empty. The proposal changes only when "
-            "he presses Redo, which carries this discussion to you.\n\n"
+    principle = (" If what he says sets a principle that bears on the units "
+                 "after this one, say so in `reason`, naming it a principle.")
+    if revisable:
+        how = ("Decide what his message is. If it asks for a change to the "
+               "proposal, or for a new proposal, give the revised proposal in "
+               "this same reply, with your reason for it in `reason`."
+               + _form_shape(step, label)
+               + " It replaces the proposal waiting for him; he can go back "
+               "to the one it replaced with one click. If his message only "
+               "asks a question, answer it and propose nothing: `proposed` "
+               "empty, `changes` empty, `reason` empty unless it names a "
+               "principle." + principle + " Either way, answer him plainly in "
+               "`text`, as an editor would, and open it by saying which you "
+               "did: \"I have revised the proposal: ...\" or \"The proposal "
+               "stands: ...\".")
+    else:
+        how = ("The unit is not waiting for a ruling, so this is a "
+               "conversation, not a new proposal: answer him plainly in "
+               "`text`, as an editor would. If you would change it, say how, "
+               "in words; leave `proposed` and `changes` empty. It changes "
+               "only when he reopens it." + principle)
+    return (f"The author is discussing {label} with you ({what}). {how}\n\n"
             f"{now}\n\nHis message:\n\n{text}")
 
 
@@ -1714,10 +1815,11 @@ def propose(db: Database, manuscript: dict, inst: dict, label: str | None) -> di
 # turns recorded since its last reply.
 #
 # Discarded, and proposed afresh after N settles: when the author redoes
-# or discusses a unit, edits one with a bracket, records a principle or a
-# ruling, changes the brief, the filters or the unit, or anything else
-# but ruling N (`_keeps_ahead`); and at adoption when anything it was
-# drafted on changed (`_stale_ahead`). N+1 is not drafted ahead when N's
+# a unit, edits one with a bracket, records a principle or a ruling,
+# changes the brief, the filters or the unit, or anything else but ruling
+# N (`_keeps_ahead`); when a discussion revises a form or flags a
+# principle (`unsettles`; a plain question keeps the draft); and at
+# adoption when anything it was drafted on changed (`_stale_ahead`). N+1 is not drafted ahead when N's
 # reason flags a principle (Q24: the engine says so in its reason, and
 # the principle bears on the units after it).
 #
@@ -1729,13 +1831,15 @@ PRINCIPLE_FLAG = re.compile(r"\bprinciples?\b", re.I)
 AHEAD_POLL = 0.2
 # Discarded drafts say why, in the job's error.
 _KEEPS_AHEAD = READ_ONLY + ("propose", "job_dismiss", "land", "leave",
-                            "blurbs", "blurb_add", "blurb_hide")
+                            "blurbs", "blurb_add", "blurb_hide", "discuss")
 
 
 def _keeps_ahead(method: str, p: dict) -> bool:
     """Whether the author's call leaves a draft ahead standing: ruling a
-    unit (accept, reject, keep, cut, move, his own edit), asking for the
-    next one, and what changes nothing the draft was made on."""
+    unit (accept, reject, keep, cut, move, his own edit, back to the
+    previous proposal), asking for the next one, and what changes nothing
+    the draft was made on. A discussion is judged by its turn once it
+    ends (`_apply`, `unsettles`): a plain question keeps the draft."""
     if method in _KEEPS_AHEAD:
         return True
     return method == "act" and not is_background(method, p)
@@ -1785,7 +1889,8 @@ def draft_ahead(db: Database, manuscript: dict, inst: dict,
     # settles it (and then the next unit is drafted or proposed).
     turns = core.turns(db, inst)
     made = next((t["created_at"] for t in turns if t["seq"] == form.get("seq")), "")
-    if any(t["seq"] > form.get("seq", 0) and t["action"] in (DISCUSS, "reply")
+    if any(t["seq"] > form.get("seq", 0) and (t["action"] == "reply"
+                                              or unsettles(t))
            for t in turns) or any(
             d["kind"] in ("principle", "ruling") and d["created_at"] > made
             for d in core.decisions(db, inst)):
@@ -1835,7 +1940,7 @@ def _stale_ahead(db: Database, manuscript: dict, inst: dict,
         return "a principle or a ruling was recorded"
     for t in core.turns(db, inst):
         if t["seq"] > res.get("seq", 0) and (
-                t["action"] in ("redo", DISCUSS, "reply")
+                t["action"] in ("redo", "reply") or unsettles(t)
                 or (t["action"] == "edit" and t["engine"])):
             return f"the author's {t['action']} of {t['unit_label']} came first"
     walk = _walk(db, manuscript, inst, "filters")
@@ -1924,7 +2029,8 @@ def ahead_view(db: Database, inst: dict) -> dict | None:
             "elapsed": job["elapsed"], "id": job["id"]}
 
 
-ACTIONS = ("accept", "reject", "redo", "edit", "cut", "keep", "move")
+ACTIONS = ("accept", "reject", "redo", "edit", "cut", "keep", "move",
+           "restore")
 
 
 def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
@@ -1943,6 +2049,8 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
     if action not in ACTIONS:
         raise ValueError(f"action is one of {', '.join(ACTIONS)}")
     inst = core.ensure_base(db, manuscript, inst)
+    if action == RESTORE:
+        return restore_form(db, manuscript, inst, label)
     unit, walk = _unit(db, manuscript, inst, step, label)
     state = unit["state"]
     before = unit.get("before", "")
@@ -2040,32 +2148,94 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
 def discuss_unit(db: Database, manuscript: dict, inst: dict, label: str,
                  text: str) -> dict:
     """The author talks with the engine about one unit (a beat's plan, a
-    unit's text, a wrap-up item, a filter unit): a model turn whose reply
-    is words only, recorded as a `discuss` turn at the unit's step and
-    label. The unit's form does not change (`_by_label` leaves discussion
-    out): a proposal the engine would make in its reply is kept in the
-    reply's text, never as a form. Every later turn of the instance sees
-    the thread (it is in the session), and "Redo with this discussion"
-    hands it to the redo."""
+    unit's text, a wrap-up item, a filter unit), recorded as a `discuss`
+    turn at the unit's step and label. The engine decides what his
+    message is (owner, 2026-11-28: "can we suggest a form if the
+    discussion point I make indicates I'm asking for a new form or changes
+    to the proposed form?"):
+
+    - a change request, or a request for a new proposal: its reply carries
+      the revised form, in the shape the unit's step uses
+      (`_form_shape`), and the turn becomes the unit's form, replacing the
+      one waiting. The replaced form is kept whole on the turn
+      (`revises`), so "Back to the previous proposal" (`restore_form`)
+      can put it back;
+    - a question: words only, and the form stays (`_by_label` leaves the
+      turn out).
+
+    Only a unit whose form waits (or that passed, or a wrap-up item) is
+    revised this way; on a ruled unit a proposal in the reply stays in its
+    words. Every later turn sees the thread (it is in the session), and
+    "Redo with this discussion" still hands it to a redo."""
     text = (text or "").strip()
     if not text:
         raise ValueError("say something to discuss the unit")
     step = _step_for(inst, label)
     _check_label_step(inst, step)
     unit, _w = _unit(db, manuscript, inst, step, label)
+    revisable = _revisable(step, unit)
     reply, ref = core.ask(db, manuscript, inst, DISCUSS,
-                          _discuss_message(label, unit, text),
+                          _discuss_message(label, unit, text, step, revisable),
                           author_text=text, engine=_engine(inst),
                           context_extra=_context_extra(db, manuscript, inst))
     reply = dict(reply)
     proposed = (reply.get("proposed") or "").strip()
+    if revisable and (proposed or reply.get("changes")):
+        return core.record_turn(
+            db, inst, DISCUSS, author_text=text, unit_label=label, reply=reply,
+            session_ref=ref, unit_before=unit.get("before", ""),
+            edits={"changes": reply.get("changes") or [],
+                   "placement": reply.get("placement"),
+                   "revises": _form_record(db, inst, label, unit)})
     if proposed:
         reply["text"] = ((reply.get("text") or "").rstrip()
-                         + "\n\nWhat I would propose on Redo:\n\n" + proposed).strip()
-    reply["proposed"] = ""
-    reply["reason"] = ""
+                         + "\n\nWhat I would propose, once it is reopened:\n\n"
+                         + proposed).strip()
+    reply.update(proposed="", changes=[], placement=None)
     return core.record_turn(db, inst, DISCUSS, author_text=text,
                             unit_label=label, reply=reply, session_ref=ref)
+
+
+def _form_record(db: Database, inst: dict, label: str, unit: dict) -> dict:
+    """The unit's form as it stands, whole, to keep on the turn that
+    replaces it: the turn's own record when the form is a turn of this
+    unit (the restored form's record when it was restored), else the form
+    the page made (a wrap-up item's first proposal, a mechanical form)."""
+    form = unit.get("form") or {}
+    turn = next((t for t in core.turns(db, inst) if t["seq"] == form.get("seq")
+                 and t["unit_label"] == label), None)
+    if turn is not None and turn["action"] == RESTORE:
+        return dict((turn.get("edits") or {}).get("form") or {})
+    if turn is not None:
+        return {"seq": turn["seq"], "state": unit.get("state"),
+                "reason": turn["reason"], "proposed": turn["proposed"],
+                "text": turn["reply"], "engine": turn["engine"],
+                "model": turn["model"], "changes": _turn_changes(turn),
+                "placement": (turn.get("edits") or {}).get("placement")}
+    return {"seq": form.get("seq", 0), "state": unit.get("state"),
+            "reason": form.get("reason", ""), "proposed": form.get("proposed", ""),
+            "text": form.get("text", ""), "engine": form.get("engine", ""),
+            "model": form.get("model", ""), "changes": form.get("changes") or [],
+            "placement": form.get("placement")}
+
+
+def restore_form(db: Database, manuscript: dict, inst: dict, label: str) -> dict:
+    """"Back to the previous proposal": the form a discussion replaced is
+    the unit's form again. Recorded as a `restore` turn holding that form
+    whole and the seq of the one it sets aside; no model call, and both
+    forms stay on the record."""
+    step = _step_for(inst, label)
+    _check_label_step(inst, step)
+    unit, _w = _unit(db, manuscript, inst, step, label)
+    form = unit.get("form") or {}
+    prev = form.get("previous")
+    if not prev or unit["state"] not in REVISABLE:
+        raise ValueError(f"{label} has no earlier proposal to go back to "
+                         "(its form did not come from a discussion)")
+    return core.record_turn(db, inst, RESTORE,
+                            author_text="(back to the previous proposal)",
+                            unit_label=label, unit_before=unit.get("before", ""),
+                            edits={"form": prev, "replaces": form["seq"]})
 
 
 def reopen(db: Database, manuscript: dict, inst: dict, label: str) -> dict:
@@ -2731,8 +2901,16 @@ def _apply(db: Database, manuscript: dict, inst: dict, method: str,
             with_discussion=bool(p.get("with_discussion")),
             where=str(p.get("where") or ""), quote=str(p.get("quote") or ""))
     elif method == "discuss":
-        discuss_unit(db, manuscript, inst, str(p.get("label") or ""),
-                     str(p.get("text") or ""))
+        turn = discuss_unit(db, manuscript, inst, str(p.get("label") or ""),
+                            str(p.get("text") or ""))
+        if unsettles(turn):
+            # A revised form, or a principle, changes what the next
+            # unit's draft was made on; a plain question does not.
+            from .workflow import jobs
+            jobs.discard(db, inst["id"], "the author's discuss on "
+                         f"{turn['unit_label']} "
+                         + ("revised its form" if revises(turn)
+                            else "flagged a principle"))
     elif method == "reopen":
         reopen(db, manuscript, inst, str(p.get("label") or ""))
     elif method == "beat_done":

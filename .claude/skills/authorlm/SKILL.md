@@ -1005,8 +1005,9 @@ from the walk verbs below.
     claude-headless. While the author reviews a filter unit, the page
     drafts the next one ahead in a session of its own; once he rules,
     it is that unit's form at once (`walk` prints "drafted ahead: …").
-    A redo or discussion of the unit, or a principle recorded, discards
-    the draft. `propose` waits for a draft still running rather than
+    A redo of the unit, a discussion that revises its form or flags a
+    principle, or a principle recorded, discards the draft; a plain
+    question about the unit keeps it. `propose` waits for a draft still running rather than
     proposing the unit twice; the CLI drafts nothing ahead itself.
   - Beat by beat inserts: each beat's plan names where its new text goes
     in and the old paragraphs it supersedes; its text (`b<n>:insert`, or
@@ -1039,10 +1040,18 @@ from the walk verbs below.
     with the engine about one unit (a beat's plan, a paragraph or section,
     a wrap-up item, a filter unit), or about the letter with the label
     `letter`, as the page's reply box under each unit and under the
-    letter does. The reply is printed verbatim; the proposal does not
-    change. `unit <i> <label> --redo --with-discussion [--note TEXT]`
-    hands the unit's discussion since its last proposal to the redo (the
-    page's "Redo with this discussion"). `walk --label` shows the thread.
+    letter does. The reply is printed verbatim. The engine decides what
+    the message is: when it asks for a change to the waiting proposal
+    (or for a new one), the reply carries a revised form in the shape the
+    unit's step uses (at the filters, changes only), it replaces the
+    waiting form, and the CLI prints it; a question gets words only and
+    the form stays. A ruled unit is not revised this way (reopen it
+    first). `unit <i> <label> --back` (the page's "Back to the previous
+    proposal") restores the form the discussion replaced, with no model
+    call; both forms stay on the record. `unit <i> <label> --redo
+    --with-discussion [--note TEXT]` hands the unit's discussion since
+    its last form to a redo (the page's "Redo with this discussion").
+    `walk --label` shows the thread.
     Every turn (discussion, construction, the letter's) carries the
     author's current verdicts and tiers on the letter's findings.
   - `workflow job <i>` (read-only): the running job or the failed
@@ -1061,7 +1070,9 @@ from the walk verbs below.
   long); never pick a verdict or write a note for him. When he wants to
   talk a proposal over rather than rule it, send his words as they are:
   `discuss <i> <label> --text "<his words>" --wait`, and show him the
-  engine's reply verbatim; when he is ready, `unit <i> <label> --redo
+  engine's reply verbatim. If the reply revised the proposal, show him
+  the revised form verbatim too, and that `--back` restores the old one
+  on his word; otherwise, when he is ready, `unit <i> <label> --redo
   --with-discussion` (plus `--note` in his words if he adds direction).
   Then `propose <i> --wait` for the next unit and show it the same way. One driver at
   a time: if the page is open on the same instance, he works there or
