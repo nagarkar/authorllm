@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Transport } from "./transport";
 import { recall, remember } from "./remember";
 
@@ -8,6 +8,17 @@ import { recall, remember } from "./remember";
 // once. Counts per rule come first; the rare rules, ruled one by one, come
 // ahead of the bulk ones (owner's ask of 2026-11-25). A fix goes straight
 // into the text and the tab (pull, edit, guarded push); no form is made.
+//
+// One by one, each Apply writes the file at once (lint.apply with `hold`):
+// nothing waits in the browser. The tab's Doc push waits until the tab's
+// last one-by-one finding is ruled (applied, marked legitimate, a word
+// accepted; Skip is not a ruling), then runs once (lint.push); until then a
+// line says how many fixes the file is ahead of its tab, with "Push to the
+// Doc now". The owner (2026-11-28): "I think when the last fix is either
+// applied or rejected, um, then you can do a doc pull, push, or
+// reconciliation at that point. But I think we should save the changes I
+// make when I hit apply to individual lint findings, because I don't want
+// to lose that information if I reload the page."
 //
 // Apply writes the file and returns; the tab's Doc side runs on the server
 // in the background (lint_page._Road), so no button waits on another: each
@@ -25,14 +36,15 @@ import { recall, remember } from "./remember";
 //                 at, so it is worth a bookmark or a link.
 //   localStorage  per manuscript: the ticked tabs (shared with Filters and
 //                 lenses, the same saved ticks), the ticked rules, the place
-//                 in the one-by-one list (the finding's id), and the fixes
-//                 accepted but not yet applied: personal working state, of
-//                 no use in a shared link. The last run's tabs and rules are
+//                 in the one-by-one list (the finding's id): personal
+//                 working state, of no use in a shared link. The old queue
+//                 of accepted fixes (`.queued`) is only read, once, to offer
+//                 the fixes it still holds, then cleared. The last run's tabs and rules are
 //                 kept too, so a reload runs lint again and lands on the
 //                 same finding.
 // Embedded in a workflow's lint step (`scope`, the instance's essay), the
 // view lints that one file with every rule ticked by default; its ticked
-// rules, its place, its queued fixes and its last run are kept under the
+// rules, its place and its last run are kept under the
 // essay's own key (authorlm.wf.lint.<manuscript>.<file>) so the Filters
 // page's choices and the step's do not overwrite each other.
 //   not kept      each card's last outcome and the fixes applied since the
@@ -66,11 +78,12 @@ interface RunResult {
 interface Fix { id?: string; kind: "curl" | "dash" | "untrack" | "word" | "paragraph"; file: string; rule: string; word?: string; to?: string; old?: string; new?: string; line?: number }
 interface Segment { op: "equal" | "delete" | "insert"; text: string }
 interface Preview { count: number; files: Record<string, number>; pairs: { file: string; line: number; heading?: string; segments: Segment[] }[]; error?: string }
-interface TabOut { file: string; applied: string[]; accepted?: string[]; blocked: { id: string; reason: string }[]; doc?: string; restaged: number; warnings: string[]; message: string }
+interface Choice { kept: string; other: string; fix: Fix }
+interface TabOut { file: string; applied: string[]; accepted?: string[]; blocked: { id: string; reason: string; choice?: Choice }[]; doc?: string; restaged: number; warnings: string[]; message: string }
 interface Applied { batch: string; tabs: TabOut[]; applied: number; accepted?: number; blocked: number; error?: string }
 interface LogRow { id: string; file: string; rule: string; line: number; before_text: string; after_text: string; pushed: number; undone_at: string | null; created_at: string; segments: Segment[]; doc: string; reason: string }
 interface FixState { state: string; reason: string }
-interface SyncTab { state: string; reason: string; at: string; waiting: number; fixes: Record<string, FixState> }
+interface SyncTab { state: string; reason: string; at: string; waiting: number; fixes: Record<string, FixState>; ahead?: number }
 interface SyncStatus { tabs: Record<string, SyncTab>; busy: boolean }
 interface Batch { batch: string; at: string; changes: LogRow[] }
 interface TabInfo { file: string; title: string; checked_out: boolean; url: string | null; owner_edits?: string | null }
@@ -85,6 +98,7 @@ const short = (f: string) => f.replace(/\.md$/, "");
 const docWords = (t: SyncTab | undefined, fix?: FixState): { text: string; bad: boolean; again?: "push" | "retry" } => {
   const st = fix?.state || t?.state || "";
   const why = (fix?.state ? fix.reason : "") || t?.reason || "";
+  if (st === "pending") return { text: "in the file; its Doc tab gets it when the tab's last finding is ruled", bad: false };
   if (st === "queued") return { text: "Doc: queued", bad: false };
   if (st === "deferred") return { text: "Doc: waits for the tab's sync now running", bad: false };
   if (st === "syncing") return { text: "Doc: syncing…", bad: false };
@@ -95,6 +109,7 @@ const docWords = (t: SyncTab | undefined, fix?: FixState): { text: string; bad: 
   return { text: "", bad: false };
 };
 const rowWords = (r: LogRow) => r.doc === "in-doc" ? " · in the Doc" : r.doc === "queued" ? " · on its way to the Doc"
+  : r.doc === "pending" ? " · in the file, not yet in the Doc"
   : r.doc === "held" ? ` · not in the Doc: ${r.reason}` : r.doc === "withdrawn" ? ` · not applied (the file was put back): ${r.reason}` : "";
 
 // A changed paragraph as one line: what goes struck through, what comes
@@ -155,10 +170,16 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   const [pending, setPending] = useState<Record<string, boolean>>({});
   const [cards, setCards] = useState<Record<string, Applied>>({});
   const [gone, setGone] = useState<string[]>([]);
+  // The same list, for the check after a ruling (it runs before a render).
+  const goneRef = useRef<string[]>([]);
+  const hide = (ids: string[]) => { goneRef.current = [...new Set([...goneRef.current, ...ids])]; setGone(goneRef.current); };
+  const unhide = (ids: string[]) => { goneRef.current = goneRef.current.filter(i => !ids.includes(i)); setGone(goneRef.current); };
   const [sync, setSync] = useState<SyncStatus>({ tabs: {}, busy: false });
   const [error, setError] = useState("");
   const [pos, setPos] = useState<string>(() => recall(`${store}.pos`));
-  const [queued, setQueued] = useState<Fix[]>(() => readJSON(`${store}.queued`, [] as Fix[]));
+  // The old browser queue (before 2026-11-28 a one-by-one Apply only
+  // queued its fix here): offered once, then cleared.
+  const [legacy, setLegacy] = useState<Fix[]>(() => readJSON(`${store}.queued`, [] as Fix[]));
   const [preview, setPreview] = useState<{ key: string; label: string; fixes: Fix[]; out: Preview } | null>(null);
   const [draft, setDraft] = useState("");
   const [typed, setTyped] = useState("");
@@ -167,7 +188,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
 
   useEffect(() => { remember(`${store}.rules`, JSON.stringify(rules)); }, [store, rules]);
   useEffect(() => { remember(`${store}.pos`, pos); }, [store, pos]);
-  useEffect(() => { remember(`${store}.queued`, queued.length ? JSON.stringify(queued) : ""); }, [store, queued]);
+  useEffect(() => { remember(`${store}.queued`, legacy.length ? JSON.stringify(legacy) : ""); }, [store, legacy]);
 
   const loadLog = useCallback(async () => {
     try { const out = await transport.request<{ batches: Batch[] }>("lint.log", {}); setLog(out.batches || []); } catch { /* shown on use */ }
@@ -179,17 +200,18 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
 
   // quiet: the re-run after an Apply, which shows no "Linting…" and keeps
   // the fixes just applied out of the list.
-  const run = useCallback(async (files: string[], chosen: string[], quiet = false, reload = false) => {
-    if (!files.length) return;
+  const run = useCallback(async (files: string[], chosen: string[], quiet = false, reload = false): Promise<RunResult | null> => {
+    if (!files.length) return null;
     if (!quiet) { setPending(p => ({ ...p, run: true })); setError(""); }
     try {
       const out = await transport.request<RunResult>("lint.run", { files, rules: chosen });
-      if (out.error) { setError(out.error); return; }
+      if (out.error) { setError(out.error); return null; }
       setResult(out);
-      if (!quiet) setGone([]);
+      if (!quiet) { setGone([]); goneRef.current = []; }
       remember(`${store}.last`, JSON.stringify({ files, rules: chosen }));
       if (!reload) onRun?.();
-    } catch (err) { setError((err as Error).message); } finally { if (!quiet) setPending(p => ({ ...p, run: false })); }
+      return out;
+    } catch (err) { setError((err as Error).message); return null; } finally { if (!quiet) setPending(p => ({ ...p, run: false })); }
   }, [transport, store, onRun]);
 
   // A reload runs the last lint again (it is free and quick), so the list and
@@ -227,9 +249,9 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   const oneByOne = useMemo(() => groups.filter(g => g.act === "one").flatMap(g => g.findings).filter(narrowed),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [groups, filterRule, filterFile]);
-  const queuedIds = new Set(queued.map(q => q.id));
   const at = Math.max(0, oneByOne.findIndex(f => f.id === pos));
   const current = oneByOne[at];
+  const busyOne = !!current && !!pending[`one:${current.id}`];
   useEffect(() => { setDraft(current?.paragraph || ""); setTyped(""); }, [current?.id, current?.paragraph]);
 
   // A reload lands on the finding it left (its id is remembered).
@@ -241,7 +263,8 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   }, [result, pos, landed]);
 
   const step = (d: number) => { const next = oneByOne[Math.min(oneByOne.length - 1, Math.max(0, at + d))]; if (next) setPos(next.id); };
-  const queue = (fix: Fix) => { setQueued(q => [...q.filter(x => x.id !== fix.id), fix]); step(1); };
+  // The finding a ruling moves to: the next, or the one before at the end.
+  const moveOn = () => { const next = oneByOne[at + 1] || oneByOne[at - 1]; if (next) setPos(next.id); };
 
   // One request for one card or button (`key`): only it shows it running.
   const ask = async (key: string, method: string, params: Record<string, unknown>) => {
@@ -252,7 +275,25 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
       return out;
     } catch (err) { setError((err as Error).message); return null; } finally { setPending(p => ({ ...p, [key]: false })); }
   };
-  const relint = () => { if (result) void run(result.files, rules, true); };
+  // The quiet re-run after every apply or ruling: each finding's paragraph
+  // comes from the file as it is now, so an edit box never starts from the
+  // text before a fix.
+  const relint = () => result ? run(result.files, rules, true) : Promise.resolve(null);
+  const push = async (file: string) => {
+    if (await ask(`push:${file}`, "lint.push", { file })) void loadStatus();
+  };
+  // After a ruling: a tab waiting for the Doc whose last one-by-one finding
+  // is now ruled is pushed, once.
+  const pushIfDone = async (fresh: RunResult | null) => {
+    if (!fresh) return;
+    let st: SyncStatus;
+    try { st = await transport.request<SyncStatus>("lint.status", {}); } catch { return; }
+    setSync(st);
+    const left = new Set(fresh.groups.filter(g => g.act === "one").flatMap(g => g.findings)
+      .filter(f => !goneRef.current.includes(f.id)).map(f => f.file));
+    for (const [file, t] of Object.entries(st.tabs))
+      if (t.state === "pending" && fresh.files.includes(file) && !left.has(file)) await push(file);
+  };
   const showPreview = async (key: string, label: string, fixes: Fix[]) => {
     const out = await ask(`${key}:preview`, "lint.preview", { fixes }) as Preview | null;
     if (out) setPreview({ key, label, fixes, out });
@@ -261,26 +302,50 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   // from lint.status.
   const settled = (key: string, out: Applied) => {
     setCards(c => ({ ...c, [key]: out }));
-    const ids = out.tabs.flatMap(t => [...t.applied, ...(t.accepted || [])]);
-    setGone(g => [...new Set([...g, ...ids])]);
-    setQueued(q => q.filter(x => !ids.includes(x.id || "")));
-    void loadLog(); void loadStatus(); relint();
+    hide(out.tabs.flatMap(t => [...t.applied, ...(t.accepted || [])]));
+    void loadLog(); void loadStatus();
+    return relint();
   };
+  // Bulk: after its preview and confirm; its tab goes to the Doc at once.
   const apply = async (key: string, fixes: Fix[]) => {
     const out = await ask(key, "lint.apply", { fixes }) as Applied | null;
     if (!out) return;
     setPreview(p => p && p.key === key ? null : p);
-    settled(key, out);
+    void settled(key, out);
+  };
+  // One by one: into the file now; the Doc when the tab's last finding is
+  // ruled. Every applied fix keeps its own card with Undo.
+  const [applied, setApplied] = useState<string[]>([]);
+  const applyOne = async (fixes: Fix[], key = `one:${fixes[0].id}`) => {
+    const out = await ask(key, "lint.apply", { fixes, hold: true }) as Applied | null;
+    if (!out) return null;
+    if (out.applied > 0) { moveOn(); setApplied(a => [key, ...a.filter(k => k !== key)]); }
+    void pushIfDone(await settled(key, out));
+    return out;
   };
   const acceptWord = async (f: Finding) => {
-    if (await ask(`accept:${f.word}`, "lint.accept", { words: [f.word] })) { step(1); relint(); }
+    if (await ask(`accept:${f.word}`, "lint.accept", { words: [f.word] })) { moveOn(); void pushIfDone(await relint()); }
   };
   const legitimate = async (f: Finding) => {
-    if (await ask(`ignore:${f.id}`, "lint.ignore", { id: f.id, rule: f.rule, file: f.file, quote: f.quote })) { step(1); relint(); }
+    if (await ask(`ignore:${f.id}`, "lint.ignore", { id: f.id, rule: f.rule, file: f.file, quote: f.quote })) { moveOn(); void pushIfDone(await relint()); }
   };
-  const undo = async (batch: string) => {
+  // Undo puts the paragraphs back (the lint_changes log); a fix still
+  // waiting for the Doc waits with it, and its finding comes back.
+  const undo = async (batch: string, from?: string) => {
     const out = await ask(`undo:${batch}`, "lint.undo", { ids: [batch] }) as Applied | null;
-    if (out) settled(`undo:${batch}`, out);
+    if (!out) return;
+    const was = from ? cards[from] : undefined;
+    if (was) unhide(was.tabs.flatMap(t => t.applied));
+    void settled(`undo:${batch}`, out);
+  };
+  // The old queue: applied in one batch (two edits of one paragraph go in
+  // order there), or dropped; either way it is cleared.
+  const applyLegacy = async () => {
+    const out = await applyOne(legacy, "legacy");
+    if (!out) return;
+    setLegacy([]);
+    // Shown even when nothing landed: what did not, and why.
+    setApplied(a => ["legacy", ...a.filter(k => k !== "legacy")]);
   };
   const again = async (file: string) => {
     if (await ask(`again:${file}`, "lint.retry", { file })) { void loadStatus(); void loadLog(); }
@@ -309,12 +374,18 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
         {t.applied.length > 0 && !putBack && <span className="state done">{cardKey.startsWith("undo:") ? "undone in the file" : undone ? "applied, then undone" : "applied in the file"}</span>}
         {t.applied.length === 0 && ids.length > 0 && !putBack && <span className="state">accepted</span>}
         {where.text && <span className={where.bad ? "moved bad-note" : "muted"}> · {where.text}</span>}
-        {t.blocked.map(b => <div key={b.id} className="moved bad-note">Not applied: {b.reason}</div>)}
+        {t.blocked.map(b => <div key={b.id} className="moved bad-note">Not applied: {b.reason}
+          {b.choice && <div className="lint-choice">
+            <p className="muted">In the file now:</p><p className="lint-para">{b.choice.kept}</p>
+            <p className="muted">The other edit:</p><p className="lint-para">{b.choice.other}</p>
+            <div className="devedit-actions"><button className="btn take" disabled={!!pending[`one:${b.id}:choice`]}
+              onClick={() => void applyOne([{ ...b.choice!.fix, id: `${b.id}:choice` }])}>Use the other edit</button></div>
+          </div>}</div>)}
         {t.warnings.map((w, i) => <div key={i} className="moved">{w}</div>)}
         <span className="devedit-actions">
           {againButton(t.file, where.again)}
           {t.applied.length > 0 && !putBack && !undone && !cardKey.startsWith("undo:") &&
-            <button className="pill" disabled={!!pending[`undo:${out.batch}`]} onClick={() => void undo(out.batch)}>
+            <button className="pill" disabled={!!pending[`undo:${out.batch}`]} onClick={() => void undo(out.batch, cardKey)}>
               {pending[`undo:${out.batch}`] ? "Undoing…" : "Undo"}</button>}
         </span>
       </div>;
@@ -322,6 +393,9 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   };
   // Tabs not settled with the Doc, for the line at the top.
   const unsettled = Object.entries(sync.tabs).filter(([, t]) => ["queued", "syncing", "held", "withdrawn"].includes(t.state));
+  // Tabs whose file is ahead of the Doc by one-by-one fixes, waiting for
+  // the last ruling: never invisible.
+  const ahead = Object.entries(sync.tabs).filter(([, t]) => t.state === "pending" && (t.ahead || 0) > 0);
 
   // The fix a finding's main button makes (the "a" key).
   const primary = (f: Finding | undefined): Fix | null => {
@@ -347,7 +421,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
       if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); step(1); }
       else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); step(-1); }
       else if (e.key === "s") { e.preventDefault(); step(1); }
-      else if (e.key === "a") { const fix = primary(current); if (fix) { e.preventDefault(); queue(fix); } }
+      else if (e.key === "a") { const fix = primary(current); if (fix && !pending[`one:${fix.id}`]) { e.preventDefault(); void applyOne([fix]); } }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -382,7 +456,11 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
       <section className="card">
         <div className="card-head"><span>Lint</span><span className="badge">{scope ? short(scope) : `${ticked.length} tab${ticked.length === 1 ? "" : "s"}`}</span>
           <span className="badge">{rules.length} rules</span></div>
-        <p className="muted">Lint is deterministic and free: it runs on the server at once, calls no model and writes nothing. Fixes you apply go into the file at once and into its Doc tab in the background; no form is made.</p>
+        <p className="muted">Lint is deterministic and free: it runs on the server at once, calls no model and writes nothing. Fixes you apply go into the file at once; no form is made. A bulk fix goes to its Doc tab in the background; one-by-one fixes go to the tab together, once its last finding is ruled.</p>
+        {ahead.length > 0 && <div className="lint-sync lint-ahead">{ahead.map(([file, t]) =>
+          <div key={file} className="lint-tab-out"><span className="runs-name">{short(file)}</span>
+            <span className="muted"> · The file is {t.ahead} fix{t.ahead === 1 ? "" : "es"} ahead of its Doc tab.</span>{" "}
+            <button className="pill" disabled={!!pending[`push:${file}`]} onClick={() => void push(file)}>{pending[`push:${file}`] ? "Pushing…" : "Push to the Doc now"}</button></div>)}</div>}
         {unsettled.length > 0 && <div className="lint-sync">{unsettled.map(([file, t]) => {
           const w = docWords(t);
           return <div key={file} className="lint-tab-out"><span className="runs-name">{short(file)}</span>
@@ -426,23 +504,22 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
       </section>}
 
       {result && oneByOne.length > 0 && <section className="card lint-one">
-        <div className="card-head"><span>One by one</span><span className="badge">{at + 1} of {oneByOne.length}</span>
-          {queued.length > 0 && <span className="badge runs-dirty">{queued.length} accepted, not applied</span>}</div>
-        <p className="muted">Keys: j or ↓ next, k or ↑ previous, a apply, s skip. Accepted fixes wait below and go into each tab in one pull, edit and push.</p>
+        <div className="card-head"><span>One by one</span><span className="badge">{at + 1} of {oneByOne.length}</span></div>
+        <p className="muted">Keys: j or ↓ next, k or ↑ previous, a apply, s skip. Each Apply writes the file at once; the Doc tab gets them in one push when the tab's last finding is ruled.</p>
         {current && <div className="lint-finding">
           <div className="forms-file-head"><span className="state">{ruleName(current.rule)}</span>
             <span className="runs-name">{short(current.file)}{current.line ? `:${current.line}` : ""}</span>
-            {queuedIds.has(current.id) && <span className="state done">accepted</span>}</div>
+</div>
           <p>{current.message}</p>
           <Where f={current} />
           {current.rule === "spelling" ? <>
             <div className="devedit-actions">
-              {(current.suggestions || []).map(s => <button key={s} className="btn take" onClick={() => queue({ id: current.id, kind: "word", file: current.file, rule: "spelling", word: current.word, to: s })}>
+              {(current.suggestions || []).map(s => <button key={s} className="btn take" disabled={busyOne} onClick={() => void applyOne([{ id: current.id, kind: "word", file: current.file, rule: "spelling", word: current.word, to: s }])}>
                 {current.word} → {s}{current.uses && current.uses > 1 ? ` (${current.uses} uses)` : ""}</button>)}
             </div>
             <div className="devedit-actions">
               <input className="runs-find lint-typed" value={typed} placeholder="Type a correction" aria-label="Type a correction" onChange={e => setTyped(e.target.value)} />
-              <button className="btn" disabled={!typed.trim()} onClick={() => queue({ id: current.id, kind: "word", file: current.file, rule: "spelling", word: current.word, to: typed.trim() })}>Use it</button>
+              <button className="btn" disabled={!typed.trim() || busyOne} onClick={() => void applyOne([{ id: current.id, kind: "word", file: current.file, rule: "spelling", word: current.word, to: typed.trim() }])}>{busyOne ? "Applying…" : "Apply"}</button>
             </div>
             <div className="devedit-actions">
               <button className="btn" disabled={!!pending[`accept:${current.word}`]} onClick={() => void acceptWord(current)} title={`Adds it to ${result?.accepted_file}`}>Accept “{current.word}” for the book</button>
@@ -452,9 +529,9 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
             {current.paragraph != null && <textarea className="md-raw lint-text" value={draft} spellCheck={false}
               aria-label="The paragraph, to edit" onChange={e => setDraft(e.target.value)} />}
             <div className="devedit-actions">
-              {current.rule === "doubled-word" && current.suggested && <button className="btn take" onClick={() => queue({ id: current.id, kind: "paragraph", file: current.file, rule: current.rule, old: current.paragraph, new: current.suggested, line: current.line })}>Delete one</button>}
-              {current.paragraph != null && <button className="btn take" disabled={!draft.trim() || draft === current.paragraph}
-                onClick={() => queue({ id: current.id, kind: "paragraph", file: current.file, rule: current.rule, old: current.paragraph, new: draft, line: current.line })}>Apply my edit</button>}
+              {current.rule === "doubled-word" && current.suggested && <button className="btn take" disabled={busyOne} onClick={() => void applyOne([{ id: current.id, kind: "paragraph", file: current.file, rule: current.rule, old: current.paragraph, new: current.suggested, line: current.line }])}>Delete one</button>}
+              {current.paragraph != null && <button className="btn take" disabled={!draft.trim() || draft === current.paragraph || busyOne}
+                onClick={() => void applyOne([{ id: current.id, kind: "paragraph", file: current.file, rule: current.rule, old: current.paragraph, new: draft, line: current.line }])}>{busyOne ? "Applying…" : "Apply"}</button>}
               <button className="btn" disabled={!!pending[`ignore:${current.id}`]} onClick={() => void legitimate(current)}>{current.rule === "doubled-word" ? "Keep (meant)" : "Legitimate use"}</button>
               <button className="btn plain" onClick={() => step(1)}>Skip</button>
             </div>
@@ -466,13 +543,15 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
         </div>}
       </section>}
 
-      {queued.length > 0 && <div className="bar confirm runs-confirm lint-queued">
-        <span><strong>{queued.length} accepted fix{queued.length === 1 ? "" : "es"}</strong> in {new Set(queued.map(q => q.file)).size} tab(s): {queued.map(q => `${short(q.file)} ${q.kind === "word" ? `${q.word} → ${q.to}` : ruleName(q.rule)}`).join("; ")}.</span>
-        <button className="btn take" disabled={!!pending.queue} onClick={() => void apply("queue", queued)}>{pending.queue ? "Applying…" : "Apply them"}</button>
-        <button className="btn plain" onClick={() => setQueued([])}>Drop them</button>
+      {legacy.length > 0 && <div className="bar confirm runs-confirm lint-legacy">
+        <span><strong>{legacy.length} fix{legacy.length === 1 ? "" : "es"} you accepted earlier {legacy.length === 1 ? "was" : "were"} never applied</strong>: {legacy.map(q => `${short(q.file)} ${q.kind === "word" ? `${q.word} → ${q.to}` : ruleName(q.rule)}`).join("; ")}.</span>
+        <button className="btn take" disabled={!!pending.legacy} onClick={() => void applyLegacy()}>{pending.legacy ? "Applying…" : "Apply them now"}</button>
+        <button className="btn plain" disabled={!!pending.legacy} onClick={() => setLegacy([])}>Drop them</button>
       </div>}
-      {cards.queue && <section className="card"><div className="card-head"><span>Applied one by one</span>
-        <button className="pill runs-close" onClick={() => setCards(c => { const { queue: _q, ...rest } = c; return rest; })}>Close</button></div>{outcome("queue")}</section>}
+      {applied.length > 0 && <section className="card"><div className="card-head"><span>Applied one by one</span>
+        <span className="badge">{applied.length}</span>
+        <button className="pill runs-close" onClick={() => setApplied([])}>Close</button></div>
+        {applied.map(k => <div key={k}>{outcome(k)}</div>)}</section>}
 
       {result && bulkGroups.map(g => {
         const items = g.findings.filter(narrowed);
