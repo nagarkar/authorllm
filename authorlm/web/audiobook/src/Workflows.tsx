@@ -718,9 +718,12 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
     editText.replace(/\[\^[^\]\s]+\]:?|\[[^\]]*\]\([^)]*\)/g, ""));
   // Save sends the plain text: what the plain box holds, or the marked
   // text with its removed words dropped (formMarks.savedText).
-  const saveEdit = async () => {
+  // Two ways out of an edit with a bracket: send it back to the engine
+  // to answer the [notes], or keep the text exactly as written (`as_is`).
+  // With no bracket there is only "Keep my text".
+  const saveEdit = async (asIs = false) => {
     if (busy || !editText.trim()) return;
-    if (await run("act", { label: unit.label, action: "edit", text: editText })) endEdit();
+    if (await run("act", { label: unit.label, action: "edit", text: editText, ...(asIs ? { as_is: true } : {}) })) endEdit();
   };
   const visible = blurbs.filter(b => showHidden || !b.hidden);
   // The discussion since the form the author sees: what "Redo with this
@@ -821,10 +824,13 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {!inline && <textarea className="devedit-edit" autoFocus value={text} onChange={e => setText(e.target.value)}
           rows={Math.min(16, Math.max(4, Math.ceil(text.length / 70) + text.split("\n").length))} aria-label="Your text for this unit" />}
         <div className="muted">Tags: {tags.map(t => `[${t}: …]`).join(", ")}, or any [note] to the engine at that spot. {bracket
-          ? "This edit has a bracket: it goes back to the engine as a redo." : "No bracket: this is your text, kept as is."}</div>
+          ? "This text has a [bracket]. Keep it as written, or send it to the engine to answer the brackets (it keeps your text and changes only what they ask)."
+          : "No bracket: this is your text, kept as is."}</div>
         <div className="devedit-actions">
-          <button className="pill on" disabled={busy || !editText.trim()} onClick={() => void saveEdit()}>
-            {busy ? "…" : bracket ? "Send as redo" : "Keep my text"}</button>
+          <button className="pill on" disabled={busy || !editText.trim()} onClick={() => void saveEdit(bracket)}>
+            {busy ? "…" : "Keep my text"}</button>
+          {bracket && <button className="pill" disabled={busy || !editText.trim()} onClick={() => void saveEdit(false)}>
+            Send to the engine for the [notes]</button>}
           <button className="pill" onClick={endEdit}>Cancel</button>
         </div>
       </div>}

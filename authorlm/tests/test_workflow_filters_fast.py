@@ -236,6 +236,43 @@ def test_filter_effort() -> None:
           and len(argv) == len(plain) + 2)
 
 
+def test_edit_with_a_note_keeps_the_authors_text() -> None:
+    """An edit sent back to the engine for its [note] is answered with
+    changes to the author's text; the form is the author's text with them
+    in place, never the original with changes that do not fit. And
+    "Keep my text" (`as_is`) records an edit with a bracket, unsent."""
+    tl.reset_road()
+    with world() as (ws, root):
+        iid = to_filters(ws)
+        FAKE.queue.append({"proposed": None, "reason": "copyedit: a fix",
+                           "changes": [replace("A tightened", "A tight")]})
+        call(ws, "propose", id=iid)
+        mine = "My own words here, quite different. [Query: is this clear?]"
+        FAKE.queue.append({"proposed": None,
+                           "reason": "plain-reader: the query is answered",
+                           "changes": [{"kind": "cut", "original": " [Query: is this clear?]",
+                                        "where": "", "quote": "", "text": ""},
+                                       replace("quite different", "very different")]})
+        v = call(ws, "act", id=iid, label="p1", action="edit", text=mine)
+        p1 = next(x for x in v["walk"]["units"] if x["label"] == "p1")
+        check("the form is the author's text with the engine's changes on it",
+              p1["state"] == "pending"
+              and p1["form"]["proposed"] == "My own words here, very different."
+              and not p1["form"].get("unapplied"), p1["form"])
+        v = call(ws, "act", id=iid, label="p1", action="accept")
+        p1 = next(x for x in v["walk"]["units"] if x["label"] == "p1")
+        check("accepted, it is that text",
+              p1["text"] == "My own words here, very different.", p1)
+        FAKE.queue.append({"proposed": None, "reason": "", "changes": [replace("second", "2nd")]})
+        call(ws, "propose", id=iid)
+        sent = len(FAKE.sent)
+        keep = "The second one, kept. [Suggestion: Query: left on purpose]"
+        v = call(ws, "act", id=iid, label="p2", action="edit", text=keep, as_is=True)
+        p2 = next(x for x in v["walk"]["units"] if x["label"] == "p2")
+        check("Keep my text records a bracketed edit as written, no model turn",
+              p2["state"] == "edited" and p2["text"] == keep and len(FAKE.sent) == sent, p2)
+
+
 def main() -> None:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
