@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 from pathlib import Path
 from typing import Any
 
@@ -415,6 +416,18 @@ def _land(db: Database, manuscript: dict, inst: dict, *, dry_run: bool = False,
             db.insert("workflow_land_runs", _run_row(
                 inst, trigger, actor, pre, None, 0, False, result["note"]))
         return result
+    doubled = _doubled(pre or "", text) if landing else []
+    if doubled:
+        why = ("nothing was landed: the landing would leave twice over "
+               + "; ".join(doubled) + " (a unit placed over only part of its "
+               "text); settle it by hand, then land again")
+        for u in landing:
+            u.update(status="waiting", reason=why)
+        result["note"] = why
+        with db.transaction():
+            db.insert("workflow_land_runs", _run_row(
+                inst, trigger, actor, pre, None, 0, False, result["note"]))
+        return result
     pushed = {"pushed": False, "note": ""}
     if landing:
         _write(manuscript, rel, text)
@@ -441,6 +454,26 @@ def _land(db: Database, manuscript: dict, inst: dict, *, dry_run: bool = False,
     result.update(written=bool(landing), pushed=bool(pushed.get("pushed")),
                   note=note or "nothing new to land", url=pushed.get("url", ""))
     return result
+
+
+_HEAD = re.compile(r"^#{1,6} .+$", re.M)
+_NOTE = re.compile(r"^\[\^([^\]\s]+)\]:", re.M)
+
+
+def _doubled(before: str, after: str) -> list[str]:
+    """Headings and footnote definitions the landed text holds more often
+    than the file did: a landing that put a whole unit over part of its
+    old text leaves them twice (seen 2026-11-28). Checked before writing."""
+    out = []
+    for name, pat in (("the heading", _HEAD), ("the note", _NOTE)):
+        old = {}
+        for m in pat.findall(before):
+            old[m] = old.get(m, 0) + 1
+        new = {}
+        for m in pat.findall(after):
+            new[m] = new.get(m, 0) + 1
+        out += [f"{name} {k!r}" for k, n in new.items() if n > 1 and n > old.get(k, 0)]
+    return out
 
 
 def after_move(db: Database, manuscript: dict, before: dict, after: dict, *,
