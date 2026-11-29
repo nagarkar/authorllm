@@ -36,6 +36,18 @@ Decisions:
   is expendable is a reader's judgment, which a chat session makes. Why:
   the owner (2026-11-25): "in the UI, we don't have the chat session
   connected, so those warnings will be ignored and that's ok." (owner)
+- Every finding says where it is: its section heading, its line and its
+  paragraph, the quoted words marked on the page. The same view is the
+  Workflows page's lint step, scoped to the instance's essay. Why: the
+  owner (2026-11-28): "I ran lint and it gave me a list of errors, but it
+  doesn't tell me where the errors exist or any way to approve each one
+  or each change or take any action on each change." Enforced by:
+  tests/test_lint_page.py::findings_are_placed_and_omit_is_left_alone,
+  tests/test_workflow_page.py::test_lint_step_embeds_the_lint_view.
+- An `[Omit: all] … [/Omit]` region never reaches the book, so lint does
+  not read it and no fix here touches it (`export.published_text`, its
+  places kept so lines and offsets hold). Enforced by:
+  tests/test_book_lint_proof.py::OmitTests.
 - One tab, one road: every accepted fix for a tab is applied in one
   pull, edit, guarded push. On the page the file is written at the click
   and that road runs in the background (see "the Doc, in the
@@ -84,6 +96,7 @@ from urllib.parse import parse_qsl
 
 from . import api, changes, gdocs, proof, structure
 from .db import Database, ko_fields, now_iso
+from .export import published_text
 
 IGNORE_FILE = "_lint/ignored-findings.tsv"
 _IGNORE_HEADER = (
@@ -143,6 +156,20 @@ _PARA = re.compile(r"(?:\A|(?<=\n))[ \t]*\S[^\n]*(?:\n[ \t]*\S[^\n]*)*")
 
 def paragraph_spans(text: str) -> list[tuple[int, int]]:
     return [(m.start(), m.end()) for m in _PARA.finditer(text)]
+
+
+_HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
+
+
+def heading_at(text: str, line: int) -> str:
+    """The section heading over 1-based `line`: the nearest heading line
+    at or above it, without its marks; "" before the first heading."""
+    rows = text.split("\n")[:max(line, 0)]
+    for row in reversed(rows):
+        m = _HEADING.match(row)
+        if m:
+            return m.group(2).strip()
+    return ""
 
 
 def paragraph_at_line(text: str, line: int) -> tuple[int, int] | None:
@@ -268,7 +295,8 @@ def run(db: Database, manuscript: dict, files: list[str],
                                        include_self=False).findings
         found += changes._proof_findings(db, manuscript, rel, text, wanted,
                                          lexicon)
-        style, law = _quote_target(db, manuscript, rel, text)
+        style, law = _quote_target(db, manuscript, rel,
+                                   published_text(text, keep_places=True))
         if law:
             quote_laws[rel] = law
         for row in changes._rows(text, found, wanted):
@@ -318,6 +346,10 @@ def _actions(rule: str, row: dict, text: str, lexicon,
     span = paragraph_at_line(text, row.get("line") or 0)
     if span:
         out["paragraph"] = text[span[0]:span[1]]
+    # The place, for the page: the section the finding is in.
+    out["heading"] = heading_at(text, row.get("line") or 0)
+    # Counts and fixes read past `[Omit: all]` regions, as lint does.
+    text = published_text(text, keep_places=True)
     if rule == "spelling":
         word = row.get("ref") or ""
         out["word"] = word
@@ -472,6 +504,11 @@ def _map(edits: list[tuple[int, int, str]], at: int) -> int:
 def edits_for(fix: dict, text: str, db: Database, manuscript: dict,
               rel: str) -> list[tuple[int, int, str]]:
     kind = fix.get("kind")
+    if kind != "paragraph":
+        # A bulk or word fix leaves `[Omit: all]` regions as they are:
+        # they never reach the book, and lint does not read them. Same
+        # length, so the offsets hold in the file's own text.
+        text = published_text(text, keep_places=True)
     if kind == "curl":
         style, _law = _quote_target(db, manuscript, rel, text)
         return curl_edits(text, style)
@@ -549,6 +586,7 @@ def preview(db: Database, manuscript: dict, fixes: list[dict]) -> dict:
                 if len(pairs) >= PREVIEW_PAIRS:
                     break
                 pairs.append({"file": rel, "line": row["line"],
+                              "heading": heading_at(text, row["line"]),
                               "segments": word_diff(row["before"],
                                                     row["after"])})
     return {"count": total, "files": per_file, "pairs": pairs}

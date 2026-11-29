@@ -734,21 +734,9 @@ def _published_text(text: str) -> str:
     """The text with every `[Omit: all]` region removed: what reaches some
     output of the book. A region omitted from every output is the author's
     working note, not the manuscript, so a file it names opens nothing."""
-    from .export import _REGION_CLOSE, _REGION_OPEN
+    from .export import published_text
 
-    out, skipping = [], False
-    for line in text.splitlines():
-        if skipping:
-            if _REGION_CLOSE.match(line.strip()):
-                skipping = False
-            continue
-        m = _REGION_OPEN.match(line.strip())
-        if m and m["kind"].lower() == "omit" and "all" in [
-                n.strip().lower() for n in m["names"].split(",")]:
-            skipping = True
-            continue
-        out.append(line)
-    return "\n".join(out)
+    return published_text(text)
 
 
 def _resolve_ref(base: Path, name: str, here: Path) -> Path | None:

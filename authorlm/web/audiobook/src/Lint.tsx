@@ -30,6 +30,11 @@ import { recall, remember } from "./remember";
 //                 no use in a shared link. The last run's tabs and rules are
 //                 kept too, so a reload runs lint again and lands on the
 //                 same finding.
+// Embedded in a workflow's lint step (`scope`, the instance's essay), the
+// view lints that one file with every rule ticked by default; its ticked
+// rules, its place, its queued fixes and its last run are kept under the
+// essay's own key (authorlm.wf.lint.<manuscript>.<file>) so the Filters
+// page's choices and the step's do not overwrite each other.
 //   not kept      each card's last outcome and the fixes applied since the
 //                 last run (hidden from the list): results, not choices; a
 //                 reload's lint run reads the files, which hold the fixes,
@@ -49,7 +54,7 @@ const bulkKind = (r: string): "curl" | "dash" | "untrack" => r === "quote-style"
 
 interface Finding {
   id: string; rule: string; file: string; code: string; severity: string; quote: string; message: string; ref: string;
-  line?: number; paragraph?: string; word?: string; suggestions?: string[]; uses?: number; to?: string | null;
+  line?: number; paragraph?: string; heading?: string; word?: string; suggestions?: string[]; uses?: number; to?: string | null;
   suggested?: string; style?: string | null;
 }
 interface Group { rule: string; count: number; act: "one" | "bulk" | "count"; ignored: number; findings: Finding[]; note?: string }
@@ -60,7 +65,7 @@ interface RunResult {
 }
 interface Fix { id?: string; kind: "curl" | "dash" | "untrack" | "word" | "paragraph"; file: string; rule: string; word?: string; to?: string; old?: string; new?: string; line?: number }
 interface Segment { op: "equal" | "delete" | "insert"; text: string }
-interface Preview { count: number; files: Record<string, number>; pairs: { file: string; line: number; segments: Segment[] }[]; error?: string }
+interface Preview { count: number; files: Record<string, number>; pairs: { file: string; line: number; heading?: string; segments: Segment[] }[]; error?: string }
 interface TabOut { file: string; applied: string[]; accepted?: string[]; blocked: { id: string; reason: string }[]; doc?: string; restaged: number; warnings: string[]; message: string }
 interface Applied { batch: string; tabs: TabOut[]; applied: number; accepted?: number; blocked: number; error?: string }
 interface LogRow { id: string; file: string; rule: string; line: number; before_text: string; after_text: string; pushed: number; undone_at: string | null; created_at: string; segments: Segment[]; doc: string; reason: string }
@@ -103,12 +108,47 @@ function Diff({ segments }: { segments: Segment[] }) {
   })}</p>;
 }
 
-export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, onFilter }: {
+// The quoted words, found in the paragraph across its line breaks and
+// spacing: [before, the words, after], or null when they are not in it.
+const quoteIn = (paragraph: string, quote: string): [string, string, string] | null => {
+  // A cut quote is marked with "…" at either end (proof.py, lint.py).
+  const words = quote.replace(/^\s*…|…\s*$/g, "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  const esc = words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+  const m = new RegExp(esc).exec(paragraph);
+  return m ? [paragraph.slice(0, m.index), m[0], paragraph.slice(m.index + m[0].length)] : null;
+};
+
+// Where a finding is: its section and the paragraph, the quoted words
+// marked (the owner's report of 2026-11-28: lint "doesn't tell me where
+// the errors exist").
+function Where({ f }: { f: Pick<Finding, "file" | "rule" | "ref" | "line" | "heading" | "paragraph" | "quote" | "word"> }) {
+  let hit = f.paragraph ? quoteIn(f.paragraph, f.quote) : null;
+  // A misspelt word or a doubled pair is quoted with its sentence: mark
+  // the words themselves.
+  const words = f.word || (f.rule === "doubled-word" ? f.ref : "");
+  const inner = hit && words ? quoteIn(hit[1], words) : null;
+  if (hit && inner) hit = [hit[0] + inner[0], inner[1], inner[2] + hit[2]];
+  return <div className="lint-where">
+    <div className="muted lint-place">{f.heading ? <>In <strong>{f.heading}</strong></> : "Before the first heading"}
+      {f.line ? ` · line ${f.line}` : ""}</div>
+    {f.paragraph ? <p className="lint-para">{hit ? <>{hit[0]}<mark>{hit[1]}</mark>{hit[2]}</> : f.paragraph}</p>
+      : <p className="lint-quote">«{f.quote}»</p>}
+    {f.paragraph && !hit && f.quote && <p className="lint-quote">«{f.quote}»</p>}
+  </div>;
+}
+
+export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, onFilter, scope, onRun }: {
   transport: Transport; manuscript: string; tabs: TabInfo[]; ticked: string[]; setTicked: (v: string[]) => void;
   filter: string; onFilter: (f: string) => void;
+  // One essay only (a workflow's lint step): no tab picker, its own keys.
+  scope?: string;
+  // Called after each run the author starts, and each re-run after a fix
+  // or an ignore (not the re-run a reload makes): the workflow records it.
+  onRun?: () => void;
 }) {
-  const store = `authorlm.runs.${manuscript}.lint`;
-  const [rules, setRules] = useState<string[]>(() => readJSON(`${store}.rules`, PROOF));
+  const store = scope ? `authorlm.wf.lint.${manuscript}.${scope}` : `authorlm.runs.${manuscript}.lint`;
+  const [rules, setRules] = useState<string[]>(() => readJSON(`${store}.rules`, scope ? [...PROOF, ...STYLE] : PROOF));
   const [result, setResult] = useState<RunResult | null>(null);
   // What is running, per card or button (key → true): one card's Apply
   // never disables another's. "run" is the Run lint button alone.
@@ -139,7 +179,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
 
   // quiet: the re-run after an Apply, which shows no "Linting…" and keeps
   // the fixes just applied out of the list.
-  const run = useCallback(async (files: string[], chosen: string[], quiet = false) => {
+  const run = useCallback(async (files: string[], chosen: string[], quiet = false, reload = false) => {
     if (!files.length) return;
     if (!quiet) { setPending(p => ({ ...p, run: true })); setError(""); }
     try {
@@ -148,17 +188,20 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
       setResult(out);
       if (!quiet) setGone([]);
       remember(`${store}.last`, JSON.stringify({ files, rules: chosen }));
+      if (!reload) onRun?.();
     } catch (err) { setError((err as Error).message); } finally { if (!quiet) setPending(p => ({ ...p, run: false })); }
-  }, [transport, store]);
+  }, [transport, store, onRun]);
 
   // A reload runs the last lint again (it is free and quick), so the list and
   // the place in it come back.
   useEffect(() => {
     const last = readJSON<{ files: string[]; rules: string[] } | null>(`${store}.last`, null);
-    if (last && last.files.length) void run(last.files, last.rules);
+    if (last && last.files.length) void run(scope ? [scope] : last.files, last.rules, false, true);
     void loadLog();
     void loadStatus();
-  }, [store, run, loadLog, loadStatus]);
+    // Once per page (and per essay): not again when `run` changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store]);
 
   // While a tab is on its way to the Doc its state is read every second;
   // when the last one lands, the log is read again (its rows' Doc state).
@@ -337,7 +380,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
     <div className="lint">
       {error && <div className="status bad">{error}</div>}
       <section className="card">
-        <div className="card-head"><span>Lint</span><span className="badge">{ticked.length} tab{ticked.length === 1 ? "" : "s"}</span>
+        <div className="card-head"><span>Lint</span><span className="badge">{scope ? short(scope) : `${ticked.length} tab${ticked.length === 1 ? "" : "s"}`}</span>
           <span className="badge">{rules.length} rules</span></div>
         <p className="muted">Lint is deterministic and free: it runs on the server at once, calls no model and writes nothing. Fixes you apply go into the file at once and into its Doc tab in the background; no form is made.</p>
         {unsettled.length > 0 && <div className="lint-sync">{unsettled.map(([file, t]) => {
@@ -346,7 +389,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
             <span className={w.bad ? "moved bad-note" : "muted"}> · {w.text}{t.waiting > 0 && !w.bad ? ` (${t.waiting} fix${t.waiting === 1 ? "" : "es"})` : ""}</span>
             {" "}{againButton(file, w.again)}</div>;
         })}</div>}
-        <div className="devedit-actions">
+        {!scope && <><div className="devedit-actions">
           <button className="pill" onClick={() => setTicked(tabs.map(t => t.file))}>All tabs</button>
           <button className="pill" onClick={() => setTicked([])}>None</button>
         </div>
@@ -355,12 +398,12 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
             <input type="checkbox" checked={ticked.includes(t.file)} onChange={() => ticks(ticked, setTicked, t.file)} />
             <span className="runs-tab-body"><span className="runs-name">{t.title}</span><span className="muted"> {t.file}{t.checked_out ? " · in the Doc (pulled first, pushed after)" : ""}</span>
               {t.owner_edits && <span className="moved bad-note">Not linted, no fix applied: {t.owner_edits}</span>}</span>
-          </label>))}</div>
+          </label>))}</div></>}
         {rulePicker("Proof rules", PROOF)}
         {rulePicker("Style checks", STYLE)}
         <div className="devedit-actions">
           <button className="btn take" disabled={!!pending.run || !ticked.length || !rules.length} onClick={() => void run(ticked, rules)}>
-            {pending.run ? "Linting…" : `Run lint on ${ticked.length} tab${ticked.length === 1 ? "" : "s"}`}</button>
+            {pending.run ? "Linting…" : scope ? (result ? "Run lint again" : "Run lint") : `Run lint on ${ticked.length} tab${ticked.length === 1 ? "" : "s"}`}</button>
         </div>
       </section>
 
@@ -372,11 +415,11 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
             onClick={() => onFilter(filterRule === g.rule ? "" : `${g.rule}${filterFile ? `:${filterFile}` : ""}`)}>
             {ruleName(g.rule)} · {g.count}{g.act === "bulk" ? " (bulk)" : ""}</button>)}
         </div>
-        <div className="lint-chips">
+        {!scope && <div className="lint-chips">
           <span className="muted">Tab:</span>
           <button className={`pill${!filterFile ? " on" : ""}`} onClick={() => onFilter(filterRule && filterRule !== "all" ? filterRule : "")}>Every linted tab</button>
           {result.files.map(f => <button key={f} className={`pill${filterFile === f ? " on" : ""}`} onClick={() => onFilter(`${filterRule || "all"}:${f}`)}>{short(f)}</button>)}
-        </div>
+        </div>}
         {groups.length === 0 && <p className="muted">Nothing found.</p>}
         {Object.entries(result.held ?? {}).map(([file, why]) => <p key={file} className="moved bad-note">{short(file)} not linted: {why}</p>)}
         {Object.keys(result.ignored).length > 0 && <p className="muted">Left out as legitimate uses: {Object.entries(result.ignored).map(([r, n]) => `${n} ${ruleName(r)}`).join(", ")} (listed in {result.ignore_file}; delete a line there to see one again).</p>}
@@ -391,8 +434,8 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
             <span className="runs-name">{short(current.file)}{current.line ? `:${current.line}` : ""}</span>
             {queuedIds.has(current.id) && <span className="state done">accepted</span>}</div>
           <p>{current.message}</p>
+          <Where f={current} />
           {current.rule === "spelling" ? <>
-            <p className="lint-quote">«{current.quote}»</p>
             <div className="devedit-actions">
               {(current.suggestions || []).map(s => <button key={s} className="btn take" onClick={() => queue({ id: current.id, kind: "word", file: current.file, rule: "spelling", word: current.word, to: s })}>
                 {current.word} → {s}{current.uses && current.uses > 1 ? ` (${current.uses} uses)` : ""}</button>)}
@@ -408,7 +451,6 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
           </> : <>
             {current.paragraph != null && <textarea className="md-raw lint-text" value={draft} spellCheck={false}
               aria-label="The paragraph, to edit" onChange={e => setDraft(e.target.value)} />}
-            {current.paragraph == null && <p className="lint-quote">«{current.quote}»</p>}
             <div className="devedit-actions">
               {current.rule === "doubled-word" && current.suggested && <button className="btn take" onClick={() => queue({ id: current.id, kind: "paragraph", file: current.file, rule: current.rule, old: current.paragraph, new: current.suggested, line: current.line })}>Delete one</button>}
               {current.paragraph != null && <button className="btn take" disabled={!draft.trim() || draft === current.paragraph}
@@ -464,7 +506,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
           </>}
           {preview && preview.key.startsWith(`bulk:${g.rule}:`) && <div className="lint-preview">
             <p><strong>{preview.label}: {preview.out.count} change{preview.out.count === 1 ? "" : "s"}</strong> ({Object.entries(preview.out.files).map(([f, n]) => `${short(f)} ${n}`).join(", ")}). The first {preview.out.pairs.length} paragraphs:</p>
-            {preview.out.pairs.map((p, i) => <div key={i} className="lint-pair"><span className="muted">{short(p.file)}:{p.line}</span><Diff segments={p.segments} /></div>)}
+            {preview.out.pairs.map((p, i) => <div key={i} className="lint-pair"><span className="muted">{short(p.file)}:{p.line}{p.heading ? ` · ${p.heading}` : ""}</span><Diff segments={p.segments} /></div>)}
             <div className="devedit-actions"><button className="btn take" disabled={!!pending[preview.key] || !preview.out.count} onClick={() => void apply(preview.key, preview.fixes)}>{pending[preview.key] ? "Applying…" : `Apply ${preview.out.count}`}</button>
             <button className="btn plain" onClick={() => setPreview(null)}>Not now</button></div>
           </div>}

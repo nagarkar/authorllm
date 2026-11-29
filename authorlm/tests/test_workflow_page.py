@@ -743,6 +743,88 @@ def test_lint_and_checklist_defaults() -> None:
         check("done after lint", call(ws, "advance", id=nxt)["instance"]["step"] == "done")
 
 
+def test_lint_reads_the_file_once_everything_landed() -> None:
+    """The owner, 2026-11-28: the lint step "doesn't tell me where the
+    errors exist or any way to approve each one". The step embeds the Lint
+    view, whose fixes go into the file; so once nothing is waiting to land
+    the instance's lint record reads the file too, and agrees with it."""
+    from unittest import mock
+
+    from authorlm import lint_page
+    from authorlm.workflow import landing
+
+    with world() as (ws, root):
+        iid = call(ws, "start", essay="preface", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="Straight to the filters.", to="filters")
+        call(ws, "filters", id=iid, names=[])
+        call(ws, "advance", id=iid)
+        file = call(ws, "instance", id=iid)["instance"]["file"]
+        path = root / file
+        # A fix made in the Lint view lands in the file: the re-run sees it.
+        path.write_text(path.read_text() + "\n\nWhat the miller wanted was a "
+                        "shorter road.\n")
+        v = call(ws, "lint", id=iid)
+        codes = [f["code"] for f in v["lint"]["findings"]]
+        check("with nothing waiting to land, lint reads the file itself",
+              v["lint"]["source"] == "file" and "what-opener" in codes, v["lint"])
+        opener = next(f for f in v["lint"]["findings"] if f["code"] == "what-opener")
+        check("and the finding names its line in the file",
+              opener.get("line") == path.read_text().split("\n").index(
+                  "What the miller wanted was a shorter road.") + 1, opener)
+        # An Omit region never reaches the book: lint passes over it.
+        path.write_text(path.read_text().replace(
+            "What the miller", "[Omit: all]\nWhat the miller") + "[/Omit]\n")
+        v = call(ws, "lint", id=iid)
+        check("a finding inside [Omit: all] … [/Omit] is not reported",
+              "what-opener" not in [f["code"] for f in v["lint"]["findings"]],
+              v["lint"])
+        path.write_text(path.read_text().replace("[Omit: all]\n", "").replace(
+            "[/Omit]\n", ""))
+        # "Legitimate use" on the Lint view (its ref is empty for a style check).
+        lint_page.ignore(root, lint_page.finding_id("what-opener", file, opener),
+                         "what-opener", file, opener["quote"])
+        v = call(ws, "lint", id=iid)
+        check("a finding marked a legitimate use on the Lint view is left out "
+              "of the record and counted",
+              "what-opener" not in [f["code"] for f in v["lint"]["findings"]]
+              and v["lint"]["ignored"] == 1, v["lint"])
+        waiting = {"landed": 0, "waiting": 1, "left": 0, "needs_owner": [],
+                   "last": None, "file_changed": False}
+        with mock.patch.object(landing, "status", lambda *a, **k: waiting):
+            v = call(ws, "lint", id=iid)
+        check("while a ruled unit waits to land, lint reads the working text",
+              v["lint"]["source"] == "working", v["lint"])
+        check("the gate stays satisfied once lint has run", v["gate"] is None, v["gate"])
+
+
+def test_lint_step_embeds_the_lint_view() -> None:
+    """The lint step on the page (Workflows.tsx) is the Filters page's Lint
+    view (Lint.tsx) scoped to the essay, over the runs transport App.tsx
+    hands it; each finding shows its section and paragraph with the quoted
+    words marked, and its actions."""
+    src = Path(__file__).resolve().parent.parent / "web" / "audiobook" / "src"
+    wf = (src / "Workflows.tsx").read_text(encoding="utf-8")
+    lint = (src / "Lint.tsx").read_text(encoding="utf-8")
+    app = (src / "App.tsx").read_text(encoding="utf-8")
+    check("the lint step mounts the Lint view on the instance's file",
+          'import { Lint } from "./Lint"' in wf
+          and "<Lint transport={lintTransport}" in wf and "scope={file}" in wf)
+    check("and records each run on the instance (the gate)",
+          "onRun={record}" in wf and 'transport.request("lint", { id: v.instance.id })' in wf)
+    check("App.tsx hands Workflows the runs transport",
+          "lintTransport={runsTransport}" in app)
+    check("a finding shows its section and paragraph, the words marked",
+          "<Where f={current} />" in lint and "<mark>" in lint
+          and "f.heading" in lint)
+    check("its actions are the Lint view's own",
+          all(w in lint for w in ("Legitimate use", "Apply my edit",
+                                  "Accept “{current.word}” for the book",
+                                  "Apply on ${short(f)}")))
+    check("the scoped view keeps its choices under the essay's own key",
+          "authorlm.wf.lint.${manuscript}.${scope}" in lint
+          and "authorlm.wf.lintFilter.${manuscript}.${file}" in wf)
+
+
 def test_estimate() -> None:
     from authorlm.engines import openai_api
     with world() as (ws, _root):

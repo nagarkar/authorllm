@@ -93,6 +93,38 @@ _REGION_OPEN = re.compile(
 _REGION_CLOSE = re.compile(r"^\[/(?P<kind>Omit|Only)\]\s*$", re.IGNORECASE)
 
 
+def published_text(text: str, keep_places: bool = False) -> str:
+    """The text without its `[Omit: all]` regions (markers included): what
+    reaches some output of the book. Such a region is the author's working
+    note, never the manuscript, so the dev edit's file references and the
+    lint pass over it. With `keep_places` each omitted character but the
+    line breaks becomes a space instead: same length, same lines, so a
+    finding's line and an edit's offsets hold in the text as written (the
+    way `proof.masked` blanks code). Regions nested inside are skipped with
+    it; a region left open runs to the end."""
+    out: list[str] = []
+    depth = 0
+    for line in text.split("\n"):
+        bare = line.strip()
+        if depth:
+            if _REGION_OPEN.match(bare):
+                depth += 1
+            elif _REGION_CLOSE.match(bare):
+                depth -= 1
+            if keep_places:
+                out.append(" " * len(line))
+            continue
+        m = _REGION_OPEN.match(bare)
+        if m and m["kind"].lower() == "omit" and ALL_OUTPUTS in {
+                n.strip().lower() for n in re.split(r"[,\s]+", m["names"])}:
+            depth = 1
+            if keep_places:
+                out.append(" " * len(line))
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 # The full-line casting tag (docs/audiobook-pipeline-design.md §5.3):
 # `[Voice: key | stability=0.6 | speed=0.95]`. Plain text on every road
 # exactly like [Omit:] — it goes to the Doc tabs so the pull round trip

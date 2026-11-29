@@ -56,8 +56,12 @@ What the page shows for an instance, by step:
   While the author reviews a unit, the next is drafted ahead in a
   session of its own and becomes its form once he rules
   (`draft_ahead`, `adopt_ahead`).
-- lint: `authorlm book lint`'s rules over the working text, run and
-  recorded on the instance; then advance.
+- lint: `authorlm book lint`'s rules, run and recorded on the instance;
+  then advance. Over the file itself once nothing is waiting to land,
+  else over the working text (`lint_source`). The page shows the Lint view
+  (lint_page.py) on the essay: its findings in place and its actions, its
+  fixes straight into the file, so the next run sees them; findings marked
+  a legitimate use there stay out of the record.
 
 Every walk works the working text (the file with the record's rulings
 applied), and advancing goes by `page_gate`: the walk at its end, the
@@ -100,6 +104,7 @@ import json
 import re
 import tomllib
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from . import api
@@ -2542,19 +2547,49 @@ def _lint_text(db: Database, manuscript: dict, file: str, text: str) -> dict:
     return {"findings": findings, "counts": counts}
 
 
+def lint_source(db: Database, manuscript: dict, inst: dict) -> tuple[str, str]:
+    """(text, "file" | "working") that the lint step lints. The file itself
+    when nothing of the instance is waiting to land (every unit landed or
+    left, none needing the author): the essay has landed in full, and the
+    Lint view's fixes go into the file, so a re-run must see them. Else
+    the working text, every ruling so far applied."""
+    from .workflow import landing
+
+    st = landing.status(db, manuscript, inst)
+    now = core.file_text(manuscript, inst["file"])
+    if now is not None and not st["waiting"] and not st["needs_owner"]:
+        return now, "file"
+    return working_text(db, manuscript, inst), "working"
+
+
 def run_lint(db: Database, manuscript: dict, inst: dict) -> dict:
     """Lint the essay as it now stands and record the run on the instance
-    (the lint step's gate wants one)."""
+    (the lint step's gate wants one). Findings the author marked a
+    legitimate use on the Lint view (its ignore list) are left out and
+    counted, as that view leaves them out."""
+    from . import docs, lint_page
+
     if inst["step"] != "lint":
         raise ValueError(f"the instance is at {inst['step']}, not lint")
-    board = _lint_text(db, manuscript, inst["file"],
-                       working_text(db, manuscript, inst))
+    text, source = lint_source(db, manuscript, inst)
+    board = _lint_text(db, manuscript, inst["file"], text)
+    skip = lint_page.ignored(Path(manuscript["path"]))
+    try:
+        rel = docs._resolve_relpath(manuscript, inst["file"])
+    except Exception:  # noqa: BLE001 — a new essay is not on disk yet
+        rel = inst["file"]
+    found = [f for f in board["findings"] if lint_page.finding_id(
+        lint_page._page_rule(f), rel, f) not in skip]
+    counts: dict[str, int] = {}
+    for f in found:
+        counts[f["severity"]] = counts.get(f["severity"], 0) + 1
     keep = [{k: f.get(k) for k in ("severity", "code", "message", "quote", "line")}
-            for f in board["findings"][:200]]
+            for f in found[:200]]
     return core.record_turn(db, inst, "accept", unit_label=LINT_LABEL,
                             author_text=json.dumps(
-                                {"counts": board["counts"], "findings": keep,
-                                 "total": len(board["findings"])},
+                                {"counts": counts, "findings": keep,
+                                 "total": len(found), "source": source,
+                                 "ignored": len(board["findings"]) - len(found)},
                                 ensure_ascii=False))
 
 

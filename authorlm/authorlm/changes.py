@@ -861,10 +861,13 @@ def _proof_findings(db: Database, manuscript: dict, relpath: str,
     """The proof findings for one file: its quote-style law and banned
     words are read from the style laws that govern THAT file."""
     from . import proof, styles
+    from .export import published_text
 
     wanted = [r for r in rules if r in proof.RULES]
     if not wanted:
         return []
+    # An `[Omit: all]` region never reaches the book: not proofed.
+    text = published_text(text, keep_places=True)
     statements = [law["statement"] for law in styles.effective_style(
         db, manuscript["id"], relpath)]
     return proof.proof_text(text, lexicon=lexicon, rules=wanted,
@@ -888,11 +891,12 @@ def _finding_row(f) -> dict:
     return row
 
 
-def _dash_rows(text: str, found: list) -> dict[int, int]:
-    """{index in `found`: line in the file} for the em-dash findings,
-    which lint.py places by paragraph only: the line of the paragraph
-    that holds the sentence's opening words. The session that judges
-    the dash needs the place."""
+def _unit_lines(text: str, found: list) -> dict[int, int]:
+    """{index in `found`: line in the file} for every finding lint.py
+    places by paragraph only (the em-dash and style checks): the line of
+    the paragraph that holds the quoted words' opening, else the
+    paragraph's first line. A reader, and the session that judges an
+    em-dash, needs the place."""
     starts, line = [], 1
     for block in re.split(r"(\n\s*\n)", text):
         if block.strip():
@@ -901,18 +905,22 @@ def _dash_rows(text: str, found: list) -> dict[int, int]:
         line += block.count("\n")
     out: dict[int, int] = {}
     for k, f in enumerate(found):
-        if f.code not in ("em-dash", "em-dash-stack") or f.unit > len(starts):
+        if f.line or not f.unit or f.unit > len(starts):
             continue
         first, unit = starts[f.unit - 1]
         opening = " ".join(f.quote.split())[:24]
         out[k] = first + next(
             (n for n, row in enumerate(unit.splitlines())
-             if opening in " ".join(row.split())), 0)
+             if opening and opening in " ".join(row.split())), 0)
     return out
 
 
 def _rows(text: str, found: list, rules: list[str]) -> list[dict]:
-    lines = _dash_rows(text, found)
+    from .export import published_text
+
+    # lint.py numbered its paragraphs in the text with `[Omit: all]`
+    # regions blanked (critic.lint_draft): count them the same way.
+    lines = _unit_lines(published_text(text, keep_places=True), found)
     rows = []
     for k, f in enumerate(found):
         if f.code not in rules:

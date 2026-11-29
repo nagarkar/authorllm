@@ -731,6 +731,45 @@ def a_stopped_sync_is_shown_and_kept(root: Path) -> None:
           status)
 
 
+def findings_are_placed_and_omit_is_left_alone(root: Path) -> None:
+    """Each finding names where it is (its section and paragraph; the
+    owner, 2026-11-28: lint "doesn't tell me where the errors exist"), and
+    an `[Omit: all]` region, which never reaches the book, is neither
+    linted nor touched by a bulk fix."""
+    print("place and omit:")
+    ws, db, manuscript, ms = _plain(root, "omit-ws")
+    note = ("[Omit: all]\n\nWorking 'notes' with recieve and the the "
+            "\"names\".\n\n[/Omit]\n\n")
+    (ms / "a.md").write_text(A.replace("# Alpha\n\n", "# Alpha\n\n" + note)
+                             .replace("He said", "## Second part\n\nHe said"))
+    got = _lint(ws, "run", files=["a.md"],
+                rules=["spelling", "doubled-word", "quote-style"])
+    groups = {g["rule"]: g for g in got["groups"]}
+    spell = groups["spelling"]["findings"]
+    check("nothing inside the Omit region is reported",
+          len(spell) == 1 and spell[0]["paragraph"].startswith("A recieve")
+          and len(groups["doubled-word"]["findings"]) == 1
+          and "Working" not in groups["doubled-word"]["findings"][0]["paragraph"],
+          got["groups"])
+    check("a finding carries its section heading, its line and paragraph",
+          spell[0]["heading"] == "Second part" and spell[0]["line"]
+          and "recieve" in spell[0]["paragraph"], spell[0])
+    check("a finding before the second heading is under the first",
+          groups["doubled-word"]["findings"][0]["heading"] == "Alpha",
+          groups["doubled-word"]["findings"][0])
+    pre = _lint(ws, "preview", fixes=[{"kind": "curl", "file": "a.md"}])
+    check("the preview names each changed paragraph's section",
+          all("heading" in p for p in pre["pairs"]), pre)
+    _lint(ws, "apply", fixes=[{"id": "q", "kind": "curl", "file": "a.md",
+                               "rule": "quote-style"},
+                              {"id": "w", "kind": "word", "file": "a.md",
+                               "word": "recieve", "to": "receive",
+                               "rule": "spelling"}])
+    text = (ms / "a.md").read_text()
+    check("a bulk or word fix leaves the Omit region as written",
+          note in text and "‘grey’" in text and "A receive" in text, text)
+
+
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="lint-page-"))
     lint_page.SYNC_WINDOW = 0.0   # no window to wait out; batching proved
@@ -739,7 +778,8 @@ def main() -> None:
                a_guard_applies_nothing_for_the_tab,
                a_fix_inside_a_pending_form_is_restaged,
                apply_returns_before_the_doc, same_tab_fixes_are_serialized,
-               a_stopped_sync_is_shown_and_kept):
+               a_stopped_sync_is_shown_and_kept,
+               findings_are_placed_and_omit_is_left_alone):
         fn(root)
     print(f"OK — {PASSED} Lint view checks")
 
