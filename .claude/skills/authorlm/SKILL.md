@@ -1313,7 +1313,19 @@ this book: …").
   shows "not applied, the file is as it was: <why>" with Try again, and
   one Google cannot be reached for shows "not in the Doc: <why>" with the
   change kept in the file and Push again; the page's tabs and log show
-  each state, `lint.status`), never a form. It does NOT extend to a
+  each state, `lint.status`), never a form. One-by-one fixes are written
+  into the file at the click too, but their tab waits: when its last
+  one-by-one finding is ruled (applied, legitimate, word accepted; Skip
+  is not a ruling) the page pushes it once (`lint.push`), and until then
+  it says "The file is N fix(es) ahead of its Doc tab" with "Push to the
+  Doc now". His words (2026-11-28): "I think when the last fix is either
+  applied or rejected, um, then you can do a doc pull, push, or
+  reconciliation at that point. But I think we should save the changes I
+  make when I hit apply to individual lint findings, because I don't want
+  to lose that information if I reload the page." So a file with lint
+  fixes can be ahead of its tab by design: check `lint.status` (or the
+  page's line) before reading the gap as a stray edit, and never pull
+  over it. It does NOT extend to a
   session: a word change a session finds is still a form. Where it lives:
   https://<tailnet name>/#<manuscript>/runs:lint (`lint_page.py`). Bulk:
   quote marks to the style law's style, tracking tags out of links, a

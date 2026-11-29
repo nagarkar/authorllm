@@ -817,7 +817,7 @@ def test_lint_step_embeds_the_lint_view() -> None:
           "<Where f={current} />" in lint and "<mark>" in lint
           and "f.heading" in lint)
     check("its actions are the Lint view's own",
-          all(w in lint for w in ("Legitimate use", "Apply my edit",
+          all(w in lint for w in ("Legitimate use", "\"Applying…\" : \"Apply\"",
                                   "Accept “{current.word}” for the book",
                                   "Apply on ${short(f)}")))
     check("the scoped view keeps its choices under the essay's own key",

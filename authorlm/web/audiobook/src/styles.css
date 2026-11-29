@@ -258,7 +258,7 @@ html.typing textarea:focus{resize:none;scroll-margin-top:0}
    buttons (owner, 2026-11-28: the accepted-fixes bar "is overlaid on top
    ... preventing me from scrolling down to the apply my edits button"):
    pinned bars scroll with the page and the player hides. */
-html.typing .bar.confirm,html.typing .lint-queued.bar.confirm{position:static}
+html.typing .bar.confirm,html.typing .lint-legacy.bar.confirm{position:static}
 html.typing footer.player,html.typing .wb-footer{display:none}
 .page-volume{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:14px}.page-volume input{flex:1 1 auto;accent-color:var(--band-ink)}
 /* Header drop-downs keep a modest width and cut long names short; the
@@ -370,7 +370,7 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .lint-batch{border-top:1px solid var(--line);padding:8px 0}
 .lint-batch summary{cursor:pointer}
 .lint .bar.confirm.runs-confirm{flex-wrap:wrap}
-.lint-queued.bar.confirm{position:sticky;bottom:8px;top:auto;z-index:5}
+.lint-legacy.bar.confirm{position:sticky;bottom:8px;top:auto;z-index:5}
 .lint .btn{white-space:normal;text-align:left;max-width:100%}
 
 /* Style laws (StyleLaws.tsx): a manuscript's laws by level. */

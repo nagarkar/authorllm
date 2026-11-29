@@ -56,6 +56,34 @@ Decisions:
   a push the guard stops, and NOTHING is applied to that tab (the file is
   put back as it was). Enforced by:
   tests/test_lint_page.py::a_guard_applies_nothing_for_the_tab.
+- One by one, each Apply ("Apply", a spelling's word, "Delete one")
+  writes the file and the `lint_changes` log at once, and nothing waits
+  in the browser. The tab's Doc side waits until the tab's last
+  one-by-one finding is ruled (applied, marked legitimate, or its word
+  accepted; Skip is not a ruling), then the page sends one `push`, the
+  same guarded road. Until then the page says how many fixes the file is
+  ahead of its tab, with "Push to the Doc now". Before the first such
+  write the tab is read three ways: edits only the Doc has are pulled
+  first; a tab changed on both sides stops it with nothing written.
+  Undo is per applied fix, from the log. Bulk fixes keep their preview
+  and confirm and go to the Doc at once. Why: the owner (2026-11-28),
+  after applying six fixes that only sat in a queue: "I think when the
+  last fix is either applied or rejected, um, then you can do a doc
+  pull, push, or reconciliation at that point. But I think we should
+  save the changes I make when I hit apply to individual lint findings,
+  because I don't want to lose that information if I reload the page."
+  Enforced by:
+  tests/test_lint_page.py::one_by_one_writes_now_and_pushes_once,
+  tests/test_lint_page.py::doc_edits_come_down_before_the_first_write.
+- A paragraph edit lands on the paragraph as it is now: when its old
+  text is not in the file as given, it is matched with quote marks, dash
+  forms and spacing folded (a whole paragraph only), and the new text
+  gets the house quote marks and dash. Two edits of one paragraph in one
+  apply go in order; made on the same text, the later one is kept;
+  otherwise the second comes back with both texts for the author to
+  choose. Why: the owner's queued paragraph edits failed after a bulk
+  quote-style fix on the same paragraphs (2026-11-28). Enforced by:
+  tests/test_lint_page.py::paragraph_edits_survive_bulk_fixes.
 - A pending form in the tab: the push cannot go while forms are out, so
   the forms are withdrawn and restaged with the fix carried into their
   old and new texts (the skill's stale-form road: decline, merge, fix,
