@@ -546,6 +546,13 @@ def _walk_over(text: str, unit: str, mode: str, hist: dict,
             u["children"] = [c["label"] for c in kids]
             units += [u] + kids
             continue
+        if merge and u["state"] == "edited":
+            # At the filters the author edits the whole unit (the form is
+            # the unit with every change in place), so the edit replaces
+            # the whole unit, never only the span one change touched: that
+            # put the whole section in place of one paragraph, heading and
+            # notes twice over.
+            u["applied"] = [{**WHOLE_UNIT[0], "text": (u.get("text") or "").strip("\n")}]
         out = _apply_unit(out, u, cursor)
         units.append(u)
     pending = [u["label"] for u in units if u["state"] == "pending"]

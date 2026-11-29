@@ -273,6 +273,42 @@ def test_edit_with_a_note_keeps_the_authors_text() -> None:
               p2["state"] == "edited" and p2["text"] == keep and len(FAKE.sent) == sent, p2)
 
 
+def test_an_edit_replaces_the_whole_section_when_it_lands() -> None:
+    """A filter form with one change, then the author's edit of the whole
+    section: landing puts the author's section in place of the section,
+    never in place of the one span the change touched (seen 2026-11-28:
+    the heading and notes doubled, an old sentence left behind)."""
+    tl.reset_road()
+    with world() as (ws, root):
+        iid = call(ws, "start", essay="two", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="No letter this time.", to="filters")
+        call(ws, "filters", id=iid, names=["copyedit"])
+        FAKE.queue.append({"proposed": None, "reason": "copyedit: a fix",
+                           "changes": [replace("In A.", "In A!")]})
+        v = call(ws, "propose", id=iid)
+        first = next(u for u in v["walk"]["units"] if u["state"] == "pending")
+        mine = first["before"].replace("In A.", "My own A, rewritten.")
+        call(ws, "act", id=iid, label=first["label"], action="edit", text=mine)
+        while not call(ws, "instance", id=iid)["walk"]["end"]:
+            FAKE.queue.append({"proposed": None, "reason": "", "changes": []})
+            call(ws, "propose", id=iid)
+        call(ws, "advance", id=iid)
+        text = (root / "two.md").read_text()
+        check("the edited section stands once, in place of the old",
+              text.count("## A") == 1 and "My own A, rewritten." in text
+              and "In A." not in text and text.count("## B") == 1
+              and "In B." in text, text)
+
+
+def test_landing_guard_against_doubled_headings_and_notes() -> None:
+    from authorlm.workflow.landing import _doubled
+    check("a landing that would double a heading or a note is caught",
+          _doubled("## A\n\nx\n\n[^1]: n", "## A\n\nx\n\n## A\n\ny\n\n[^1]: n\n\n[^1]: n")
+          == ["the heading '## A'", "the note '1'"])
+    check("one the file already held twice is not blamed on the landing",
+          _doubled("## A\n\n## A", "## A\n\n## A") == [])
+
+
 def main() -> None:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
