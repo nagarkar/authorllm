@@ -72,6 +72,10 @@ def main() -> None:
           "with the toolbar", r["afterFocus"] <= 4, r)
     check("the keyboard opening still refits the box",
           r["afterKeyboard"] > r["afterFocus"] and r["afterKeyboard"] <= r["afterFocus"] + 2 and r["height"] == "224px", r)
+    css = (SRC.parent / "styles.css").read_text()
+    check("while typing, pinned bars scroll with the page and the player hides",
+          "html.typing .bar.confirm,html.typing .lint-queued.bar.confirm{position:static}" in css
+          and "html.typing footer.player" in css)
     print(f"{PASSED} checks passed")
 
 
