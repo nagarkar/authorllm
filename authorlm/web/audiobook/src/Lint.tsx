@@ -176,6 +176,12 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   const unhide = (ids: string[]) => { goneRef.current = goneRef.current.filter(i => !ids.includes(i)); setGone(goneRef.current); };
   const [sync, setSync] = useState<SyncStatus>({ tabs: {}, busy: false });
   const [error, setError] = useState("");
+  // Why the last one-by-one Apply did not land, shown under that finding's
+  // own buttons: the page-level error sits at the top of the view, out of
+  // sight on a phone, and an Apply that failed looked like a dead button
+  // (owner, 2026-11-28: "I'm not able to apply this form").
+  const lastError = useRef("");
+  const [oneWhy, setOneWhy] = useState<{ id: string; text: string } | null>(null);
   const [pos, setPos] = useState<string>(() => recall(`${store}.pos`));
   // The old browser queue (before 2026-11-28 a one-by-one Apply only
   // queued its fix here): offered once, then cleared.
@@ -268,12 +274,12 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
 
   // One request for one card or button (`key`): only it shows it running.
   const ask = async (key: string, method: string, params: Record<string, unknown>) => {
-    setPending(p => ({ ...p, [key]: true })); setError("");
+    setPending(p => ({ ...p, [key]: true })); setError(""); lastError.current = "";
     try {
       const out = await transport.request<Record<string, unknown> & { error?: string }>(method, params);
-      if (out.error) { setError(String(out.error)); return null; }
+      if (out.error) { lastError.current = String(out.error); setError(lastError.current); return null; }
       return out;
-    } catch (err) { setError((err as Error).message); return null; } finally { setPending(p => ({ ...p, [key]: false })); }
+    } catch (err) { lastError.current = (err as Error).message; setError(lastError.current); return null; } finally { setPending(p => ({ ...p, [key]: false })); }
   };
   // The quiet re-run after every apply or ruling: each finding's paragraph
   // comes from the file as it is now, so an edit box never starts from the
@@ -317,8 +323,15 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   // ruled. Every applied fix keeps its own card with Undo.
   const [applied, setApplied] = useState<string[]>([]);
   const applyOne = async (fixes: Fix[], key = `one:${fixes[0].id}`) => {
+    const id = fixes[0].id ?? "";
+    setOneWhy(null);
     const out = await ask(key, "lint.apply", { fixes, hold: true }) as Applied | null;
-    if (!out) return null;
+    if (!out) {
+      setOneWhy({ id, text: `Not applied: ${lastError.current || "the server did not answer; try again"}` });
+      return null;
+    }
+    const blocked = out.tabs.flatMap(t => t.blocked.map(b => b.reason));
+    if (out.applied === 0 && blocked.length) setOneWhy({ id, text: `Not applied: ${blocked.join("; ")}` });
     if (out.applied > 0) { moveOn(); setApplied(a => [key, ...a.filter(k => k !== key)]); }
     void pushIfDone(await settled(key, out));
     return out;
@@ -536,6 +549,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
               <button className="btn plain" onClick={() => step(1)}>Skip</button>
             </div>
           </>}
+          {oneWhy && oneWhy.id === current.id && <div className="status bad" role="alert">{oneWhy.text}</div>}
           <div className="devedit-actions">
             <button className="pill" disabled={at === 0} onClick={() => step(-1)}>Previous</button>
             <button className="pill" disabled={at >= oneByOne.length - 1} onClick={() => step(1)}>Next</button>

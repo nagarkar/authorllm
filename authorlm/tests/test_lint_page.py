@@ -185,12 +185,10 @@ def the_fixes_are_mechanical(_root: Path) -> None:
     check("an inline edit takes the paragraph nearest the finding's line",
           edits == [(len("One.\n\nTwo two.\n\nThree.\n\n"),
                      len(para) - 1, "Two.")], edits)
-    try:
-        lint_page.paragraph_edits(para, "Three.", "A.\n\nB.")
-        split = False
-    except ValueError:
-        split = True
-    check("an inline edit cannot split a paragraph in two", split)
+    split = lint_page.paragraph_edits(para, "Three.", "A.\n\nB.")
+    check("an inline edit may split a paragraph in two",
+          lint_page.apply_edits(para, split)
+          == "One.\n\nTwo two.\n\nA.\n\nB.\n\nTwo two.\n", split)
 
 
 # ------------------------------------------------------------------ run
@@ -811,6 +809,34 @@ def one_by_one_writes_now_and_pushes_once(root: Path) -> None:
           and "Psy" not in tab, (pushes.files, tab))
 
 
+def a_split_paragraph_lands_pushes_and_undoes(root: Path) -> None:
+    """A one-by-one edit that splits its paragraph in two is written,
+    pushed to the tab, and put back whole by Undo (owner, 2026-11-28:
+    "I'm not able to apply this form")."""
+    print("a split paragraph:")
+    ws, db, manuscript, ms, fake = _linked_two(root, "split-ws")
+    out = _lint(ws, "apply", fake, hold=True, fixes=[
+        {"id": "sp", "kind": "paragraph", "file": "two.md", "line": 5,
+         "rule": "long-sentence", "old": "Psi closes the second tab.",
+         "new": "Psi closes.\n\nThe second tab ends."}])
+    text = (ms / "two.md").read_text()
+    check("the split is written to the file as two paragraphs",
+          out["applied"] == 1
+          and "Psi closes.\n\nThe second tab ends.\n" in text, (out, text))
+    _lint(ws, "push", fake, file="two.md")
+    assert lint_page.settle()
+    tab = fake.tab_text("two.md")
+    check("and pushed to the tab",
+          "Psi closes." in tab and "The second tab ends." in tab
+          and "Psi closes the second tab." not in tab, tab)
+    batch = next(b["batch"] for b in _lint(ws, "log", fake)["batches"]
+                 if "The second tab ends." in b["changes"][0]["after_text"])
+    undone = _lint(ws, "undo", fake, ids=[batch])
+    check("Undo puts the one paragraph back",
+          undone["applied"] == 1 and (ms / "two.md").read_text() == TWO,
+          (undone, (ms / "two.md").read_text()))
+
+
 def doc_edits_come_down_before_the_first_write(root: Path) -> None:
     print("the Doc first, before a one-by-one write:")
     ws, db, manuscript, ms, fake = _linked_two(root, "first-ws")
@@ -978,6 +1004,7 @@ def main() -> None:
                apply_returns_before_the_doc, same_tab_fixes_are_serialized,
                a_stopped_sync_is_shown_and_kept,
                one_by_one_writes_now_and_pushes_once,
+               a_split_paragraph_lands_pushes_and_undoes,
                doc_edits_come_down_before_the_first_write,
                paragraph_edits_survive_bulk_fixes,
                findings_are_placed_and_omit_is_left_alone):
