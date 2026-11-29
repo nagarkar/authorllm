@@ -118,7 +118,7 @@ def _lint(ws: Path, method: str, fake=None, settle: bool = True,
         out = runs_page.dispatch(f"lint.{method}",
                                  {"manuscript": "book", **params},
                                  workspace=str(ws))
-        if settle and method in ("apply", "undo", "retry"):
+        if settle and method in ("apply", "undo", "retry", "push"):
             assert lint_page.settle(), "the road to the Doc did not settle"
             status = runs_page.dispatch("lint.status", {"manuscript": "book"},
                                         workspace=str(ws))
@@ -731,6 +731,204 @@ def a_stopped_sync_is_shown_and_kept(root: Path) -> None:
           status)
 
 
+class _CountedPush:
+    """gdocs.push_doc, counted per file; the real push runs."""
+
+    def __init__(self):
+        self.files: list[str] = []
+        self.real = lint_page.gdocs.push_doc
+
+    def __call__(self, db, manuscript, rel, *a, **k):
+        self.files.append(rel)
+        return self.real(db, manuscript, rel, *a, **k)
+
+
+def one_by_one_writes_now_and_pushes_once(root: Path) -> None:
+    """The owner (2026-11-28): "I think when the last fix is either
+    applied or rejected, um, then you can do a doc pull, push, or
+    reconciliation at that point. But I think we should save the changes
+    I make when I hit apply to individual lint findings, because I don't
+    want to lose that information if I reload the page." """
+    print("one by one, the Doc at the end:")
+    ws, db, manuscript, ms, fake = _linked_two(root, "held-ws")
+    pushes = _CountedPush()
+    with mock.patch.object(lint_page.gdocs, "push_doc", pushes):
+        first = _lint(ws, "apply", fake, hold=True,
+                      fixes=[_word("a", "solo.md", "Alpha", "Alfa")])
+        check("a one-by-one apply writes the file at once, with no queue "
+              "on the page to apply later",
+              first["applied"] == 1 and first["tabs"][0]["doc"] == "pending"
+              and "Alfa stays" in (ms / "solo.md").read_text(), first)
+        check("and is logged in the workspace, waiting for the Doc",
+              [r["doc"] for b in _lint(ws, "log", fake)["batches"]
+               for r in b["changes"]] == ["pending"])
+        second = _lint(ws, "apply", fake, hold=True,
+                       fixes=[_word("d", "solo.md", "Delta", "Deltas")])
+        check("no push while findings are still to rule; the tab says how "
+              "far the file is ahead",
+              pushes.files == [] and "Alfa" not in fake.tab_text("solo.md")
+              and second["states"]["solo.md"] == "pending"
+              and second["status"]["tabs"]["solo.md"]["ahead"] == 2,
+              (pushes.files, second["status"]))
+        later = _lint(ws, "status", fake)
+        check("a fresh read (a reload) still shows the file ahead",
+              later["tabs"]["solo.md"]["ahead"] == 2
+              and not later["busy"], later)
+        pushed = _lint(ws, "push", fake, file="solo.md")
+        assert lint_page.settle()
+        status = _lint(ws, "status", fake)
+    tab = fake.tab_text("solo.md")
+    check("the last ruling's push sends both fixes in exactly one push",
+          pushes.files == ["solo.md"] and "Alfa stays" in tab
+          and "Deltas closes" in tab
+          and status["tabs"]["solo.md"]["state"] == "in-doc"
+          and status["tabs"]["solo.md"]["ahead"] == 0, (pushed, status))
+    check("and every row is pushed",
+          all(r["pushed"] == 1 for r in db.all(
+              "SELECT pushed FROM lint_changes")))
+
+    # Undo of a fix still waiting for the Doc waits with it.
+    pushes = _CountedPush()
+    with mock.patch.object(lint_page.gdocs, "push_doc", pushes):
+        _lint(ws, "apply", fake, hold=True,
+              fixes=[_word("g", "two.md", "Omega", "Omegas")])
+        _lint(ws, "apply", fake, hold=True,
+              fixes=[_word("p", "two.md", "Psi", "Psy")])
+        batch = next(b["batch"] for b in _lint(ws, "log", fake)["batches"]
+                     if "Psy" in b["changes"][0]["after_text"])
+        undone = _lint(ws, "undo", fake, ids=[batch])
+        text = (ms / "two.md").read_text()
+        check("Undo of one applied fix puts its paragraph back at once, "
+              "and the tab still waits",
+              undone["applied"] == 1 and "Psi closes" in text
+              and "Omegas opens" in text and pushes.files == []
+              and undone["status"]["tabs"]["two.md"]["ahead"] == 1, undone)
+        _lint(ws, "push", fake, file="two.md")
+        assert lint_page.settle()
+    tab = fake.tab_text("two.md")
+    check("then one push takes the file as it stands",
+          pushes.files == ["two.md"] and "Omegas opens" in tab
+          and "Psy" not in tab, (pushes.files, tab))
+
+
+def doc_edits_come_down_before_the_first_write(root: Path) -> None:
+    print("the Doc first, before a one-by-one write:")
+    ws, db, manuscript, ms, fake = _linked_two(root, "first-ws")
+    fake.edit("tab-2", "Delta closes", "Delta, typed in the Doc, closes")
+    pushes = _CountedPush()
+    with mock.patch.object(lint_page.gdocs, "push_doc", pushes):
+        out = _lint(ws, "apply", fake, hold=True,
+                    fixes=[_word("a", "solo.md", "Alpha", "Alfa")])
+    text = (ms / "solo.md").read_text()
+    check("edits only the Doc has are pulled before the fix is written; "
+          "nothing is pushed",
+          out["applied"] == 1 and "typed in the Doc" in text
+          and "Alfa stays" in text and pushes.files == []
+          and any("pulled first" in w for w in out["tabs"][0]["warnings"]),
+          out)
+    before = (ms / "two.md").read_text().replace("Psi closes",
+                                                 "Psi, locally, closes")
+    (ms / "two.md").write_text(before)
+    fake.edit("tab-3", "Omega opens", "Omega, in the Doc, opens")
+    out = _lint(ws, "apply", fake, hold=True,
+                fixes=[_word("o", "two.md", "Omega", "Omegas")])
+    check("changed in the file and in its tab: the apply stops, says why, "
+          "and writes nothing",
+          out["applied"] == 0 and "both changed" in _why(out, "o")
+          and (ms / "two.md").read_text() == before
+          and "Omega, in the Doc, opens" in fake.tab_text("two.md"), out)
+
+
+def paragraph_edits_survive_bulk_fixes(root: Path) -> None:
+    """The owner's live case (2026-11-28): paragraph edits queued from one
+    lint run, quote-style then applied in bulk on the same paragraphs,
+    and the edits failed ("the words are no longer in the file as lint
+    found them"; "overlaps another fix in this batch")."""
+    print("paragraph edits after a bulk fix:")
+    ws, db, manuscript, ms = _plain(root, "tolerant-ws")
+    seen = 'He said "yes" -- and then "no" to the the plan.'
+    other = 'She said "maybe" to the the end.'
+    (ms / "c.md").write_text(f"# Gamma\n\n{seen}\n\n{other}\n")
+    _lint(ws, "apply", fixes=[
+        {"id": "q", "kind": "curl", "file": "c.md", "rule": "quote-style"},
+        {"id": "d", "kind": "dash", "file": "c.md", "rule": "dash-form"}])
+    now = (ms / "c.md").read_text()
+    assert "“yes”" in now and "--" not in now, now
+    out = _lint(ws, "apply", fixes=[
+        {"id": "p", "kind": "paragraph", "file": "c.md", "line": 3,
+         "rule": "doubled-word", "old": seen,
+         "new": 'He said "yes" -- and then "no" to the plan.'}])
+    text = (ms / "c.md").read_text()
+    check("(a) an edit made on the paragraph before the bulk fix still "
+          "lands, matched with its quote marks and dashes folded",
+          out["applied"] == 1 and "to the plan." in text
+          and "the the plan" not in text, (out, text))
+    check("(a) and the author's new words get the house quote marks and "
+          "dash, as the bulk fixers would",
+          "“yes”" in text and "“no”" in text and '"' not in text
+          and "--" not in text, text)
+    stale = _lint(ws, "apply", fixes=[
+        {"id": "s", "kind": "paragraph", "file": "c.md", "line": 5,
+         "old": 'She said "maybe"', "new": "x"}])
+    check("(a) folded, only a whole paragraph matches: part of one is not "
+          "taken for it",
+          stale["applied"] == 0 and "run lint again" in _why(stale, "s")
+          and "She said “maybe”" in (ms / "c.md").read_text(), stale)
+
+    # (b) Two edits of one paragraph in one batch.
+    out = _lint(ws, "apply", fixes=[
+        {"id": "e1", "kind": "paragraph", "file": "c.md", "line": 5,
+         "rule": "doubled-word", "old": other,
+         "new": 'She said "maybe" to the end.'},
+        {"id": "e2", "kind": "paragraph", "file": "c.md", "line": 5,
+         "rule": "style", "old": other,
+         "new": 'She said "perhaps" to the end.'}])
+    text = (ms / "c.md").read_text()
+    check("(b) two edits made on the same paragraph as lint found it: both "
+          "count as applied and the later edit is kept",
+          sorted(out["tabs"][0]["applied"]) == ["e1", "e2"]
+          and "She said “perhaps” to the end." in text
+          and "maybe" not in text, (out, text))
+    first = "She said “perhaps” to the end."
+    out = _lint(ws, "apply", fixes=[
+        {"id": "f1", "kind": "paragraph", "file": "c.md", "line": 5,
+         "old": first, "new": "She said “perhaps” at the end."},
+        {"id": "f2", "kind": "paragraph", "file": "c.md", "line": 5,
+         "old": "She said “perhaps” at the end.",
+         "new": "She said “perhaps” at the very end."}])
+    check("(b) a second edit made on the text the first left is matched "
+          "there and applied in order",
+          sorted(out["tabs"][0]["applied"]) == ["f1", "f2"]
+          and "at the very end." in (ms / "c.md").read_text(), out)
+    out = _lint(ws, "apply", fixes=[
+        {"id": "g1", "kind": "paragraph", "file": "c.md", "line": 5,
+         "old": "She said", "new": "He said"},
+        {"id": "g2", "kind": "paragraph", "file": "c.md", "line": 5,
+         "old": "She said “perhaps” at the very end.",
+         "new": "She said “surely” at the very end."}])
+    blocked = out["tabs"][0]["blocked"]
+    check("(b) a second edit of the same paragraph from a different text is "
+          "not dropped: both texts come back, with the fix that keeps the "
+          "second",
+          out["tabs"][0]["applied"] == ["g1"] and len(blocked) == 1
+          and blocked[0]["id"] == "g2"
+          and blocked[0]["choice"]["other"]
+          == "She said “surely” at the very end."
+          and blocked[0]["choice"]["kept"] == "He said"
+          and blocked[0]["choice"]["fix"]["old"] == "He said", out)
+
+    # (c) After a fix, lint reads the file as it is now: an edit box
+    # never starts from the text before it.
+    (ms / "d.md").write_text("# Delta\n\nIt was 'grey' and the the sky.\n")
+    _lint(ws, "apply", fixes=[
+        {"id": "q2", "kind": "curl", "file": "d.md", "rule": "quote-style"}])
+    run = _lint(ws, "run", files=["d.md"], rules=["doubled-word"])
+    paras = [f["paragraph"] for g in run["groups"] for f in g["findings"]]
+    check("(c) the re-run after an apply gives each finding its paragraph "
+          "from the file as it is now",
+          paras == ["It was ‘grey’ and the the sky."], paras)
+
+
 def findings_are_placed_and_omit_is_left_alone(root: Path) -> None:
     """Each finding names where it is (its section and paragraph; the
     owner, 2026-11-28: lint "doesn't tell me where the errors exist"), and
@@ -779,6 +977,9 @@ def main() -> None:
                a_fix_inside_a_pending_form_is_restaged,
                apply_returns_before_the_doc, same_tab_fixes_are_serialized,
                a_stopped_sync_is_shown_and_kept,
+               one_by_one_writes_now_and_pushes_once,
+               doc_edits_come_down_before_the_first_write,
+               paragraph_edits_survive_bulk_fixes,
                findings_are_placed_and_omit_is_left_alone):
         fn(root)
     print(f"OK — {PASSED} Lint view checks")

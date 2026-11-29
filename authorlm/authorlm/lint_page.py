@@ -463,9 +463,39 @@ def word_edits(text: str, word: str, to: str,
             for m in pattern.finditer(prose)]
 
 
-def paragraph_edits(text: str, old: str, new: str,
-                    line: int = 0) -> list[tuple[int, int, str]]:
-    """One paragraph's text replaced: the use of `old` nearest `line`."""
+# A paragraph as lint saw it may have lost its exact form since: a bulk
+# fix curled its quote marks or set its dashes, or its spacing changed.
+# Matched under this folding, the edit still lands (the owner's live case
+# of 2026-11-28: paragraph edits queued, then quote-style applied on the
+# same paragraphs, and the edits failed "the words are no longer in the
+# file as lint found them").
+_FOLD = re.compile(r"(?P<dash>\s*(?:—|–|--|(?<=\s)-(?=\s))\s*)|(?P<ws>\s+)"
+                   r"|(?P<dq>[“”\"])|(?P<sq>[‘’'])|(?P<ch>.)", re.S)
+_FOLDED = {"dash": "—", "ws": " ", "dq": '"', "sq": "'"}
+
+
+def folded(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """`text` with quote marks straight, every dash form one dash and
+    spacing one space, and each folded character's span in `text`."""
+    chars, spans = [], []
+    for m in _FOLD.finditer(text):
+        kind = m.lastgroup or "ch"
+        chars.append(_FOLDED.get(kind, m.group(0)))
+        spans.append((m.start(), m.end()))
+    return "".join(chars), spans
+
+
+def same_paragraph(a: str, b: str) -> bool:
+    """The same words, quote marks, dash forms and spacing aside."""
+    return folded(a.strip())[0] == folded(b.strip())[0]
+
+
+def paragraph_edits(text: str, old: str, new: str, line: int = 0,
+                    house=None) -> list[tuple[int, int, str]]:
+    """One paragraph's text replaced: the use of `old` nearest `line`.
+    When `old` is not in the text as given, it is matched folded
+    (`folded`), and the new text then gets the house quote marks and
+    dashes (`house`, the bulk fixers' own transform)."""
     if not old.strip():
         raise ValueError("the paragraph to change is empty")
     if not new.strip():
@@ -473,13 +503,39 @@ def paragraph_edits(text: str, old: str, new: str,
                          "do it in the Doc")
     if re.search(r"\n\s*\n", new.strip()):
         raise ValueError("the new text is one paragraph (no blank line)")
-    hits = [m.start() for m in re.finditer(re.escape(old), text)]
-    if not hits:
-        return []
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
     want = starts[min(max(line, 1), len(starts)) - 1]
-    at = min(hits, key=lambda h: abs(h - want))
-    return [(at, at + len(old), new.strip())]
+    hits = [(m.start(), m.start() + len(old))
+            for m in re.finditer(re.escape(old), text)]
+    new = new.strip()
+    if not hits:
+        flat, spans = folded(text)
+        key = folded(old.strip())[0].strip()
+        if not key:
+            return []
+        at = flat.find(key)
+        # Folded, only a whole paragraph matches: a stale text that is a
+        # part of one (a mark since added at its end) is not the paragraph.
+        whole = set()
+        for p_lo, p_hi in paragraph_spans(text):
+            seg = text[p_lo:p_hi]
+            whole.add((p_lo + len(seg) - len(seg.lstrip()),
+                       p_hi - (len(seg) - len(seg.rstrip()))))
+        while at >= 0:
+            lo, hi = spans[at][0], spans[at + len(key) - 1][1]
+            while lo < hi and text[lo].isspace():
+                lo += 1
+            while hi > lo and text[hi - 1].isspace():
+                hi -= 1
+            if (lo, hi) in whole or (lo, hi) == (0, len(text)):
+                hits.append((lo, hi))
+            at = flat.find(key, at + 1)
+        if not hits:
+            return []
+        if house:
+            new = house(new)
+    lo, hi = min(hits, key=lambda h: abs(h[0] - want))
+    return [(lo, hi, new)]
 
 
 def apply_edits(text: str, edits: list[tuple[int, int, str]]) -> str:
@@ -527,8 +583,21 @@ def edits_for(fix: dict, text: str, db: Database, manuscript: dict,
     if kind == "paragraph":
         return paragraph_edits(text, str(fix.get("old") or ""),
                                str(fix.get("new") or ""),
-                               int(fix.get("line") or 0))
+                               int(fix.get("line") or 0),
+                               house=house_forms(db, manuscript, rel, text))
     raise ValueError(f"a fix is one of {', '.join(FIX_KINDS)}, not {kind!r}")
+
+
+def house_forms(db: Database, manuscript: dict, rel: str, file_text: str):
+    """The file's quote marks and dash form, as a function on any text:
+    what the quote-style and dash-form bulk fixes would do to it."""
+    style, _law = _quote_target(db, manuscript, rel, file_text)
+    law = _dash_target(db, manuscript, rel) or proof.dash_style(file_text)
+
+    def fix(t: str) -> str:
+        t = apply_edits(t, curl_edits(t, style))
+        return apply_edits(t, dash_edits(t, law))
+    return fix
 
 
 def string_transform(fix: dict, db: Database, manuscript: dict, rel: str,
@@ -653,6 +722,51 @@ def _collect(db: Database, manuscript: dict, config: dict) -> None:
                     episode=NO_EPISODE)
 
 
+def _doc_first(db: Database, manuscript: dict, rel: str, service,
+               docs_service, config: dict | None = None
+               ) -> tuple[str | None, str | None]:
+    """The tab's Doc side before this page writes its file: read three
+    ways; edits only the Doc has are pulled first (unless forms are out,
+    which the forms road carries). Returns (why nothing may be written,
+    or None; the warning to show, or None). Never writes over the Doc:
+    a tab changed on both sides, one holding an older text of the file,
+    or one that lost most of its words stops it."""
+    from . import forms_page
+
+    try:
+        view = gdocs.doc_three_way(db, manuscript, rel, service,
+                                   docs_service)
+    except Exception as err:  # noqa: BLE001 — Google's errors, said
+        return f"the tab could not be read: {err}", None
+    if view["state"] == "conflict":
+        return ("the file and its tab both changed since the last push; "
+                "settle that under Conflicts on Merge forms first"), None
+    if view["state"] != "doc_ahead" or _forms(db, manuscript, rel):
+        return None, None
+    version = forms_page.older_version_of(db, manuscript, rel,
+                                          view["doc"], view["local"])
+    if version is not None:
+        return (f"the tab holds an older text of the file (version "
+                f"{version}); pulling it would undo what the file "
+                f"gained since. Run 'authorlm doc diff {rel}'"), None
+    # A tab that lost most of the file's words is never pulled from here:
+    # an emptied or half-pasted tab would empty the file (seen in the
+    # sandbox check of 2026-11-25).
+    doc_words = len((view.get("doc") or "").split())
+    local_words = len((view.get("local") or "").split())
+    if local_words and doc_words < local_words // 2:
+        return (f"the tab holds far less than the file ({doc_words} "
+                f"words against {local_words}); nothing was pulled. "
+                f"Look at it with 'authorlm doc diff {rel}'"), None
+    report = gdocs.pull_doc(db, manuscript, rel, service=service,
+                            docs_service=docs_service)
+    if rel in report.get("conflicts", []) or rel in report.get(
+            "missing", []):
+        return "the pull did not come down cleanly", None
+    _collect(db, manuscript, config or {})
+    return None, f"{rel} was edited in the Doc; that edit was pulled first"
+
+
 def apply_tab(db: Database, manuscript: dict, rel: str, fixes: list[dict],
               service, docs_service, config: dict | None = None,
               batch: str | None = None, label: str = "",
@@ -692,44 +806,15 @@ def apply_tab(db: Database, manuscript: dict, rel: str, fixes: list[dict],
             "sign-in now ('authorlm doc auth' in a terminal), so it cannot "
             "be pulled and pushed")
     if linked:
-        try:
-            view = gdocs.doc_three_way(db, manuscript, rel, service,
-                                       docs_service)
-        except Exception as err:  # noqa: BLE001 — Google's errors, said
-            return block_all(f"the tab could not be read: {err}")
-        if view["state"] == "conflict":
-            return block_all(
-                "the file and its tab both changed since the last push; "
-                "settle that under Conflicts on Merge forms first")
-        if view["state"] == "doc_ahead" and not _forms(db, manuscript, rel):
-            version = forms_page.older_version_of(db, manuscript, rel,
-                                                  view["doc"], view["local"])
-            if version is not None:
-                return block_all(
-                    f"the tab holds an older text of the file (version "
-                    f"{version}); pulling it would undo what the file "
-                    f"gained since. Run 'authorlm doc diff {rel}'")
-            # A tab that lost most of the file's words is never pulled
-            # from here: an emptied or half-pasted tab would empty the
-            # file (seen in the sandbox check of 2026-11-25).
-            doc_words = len((view.get("doc") or "").split())
-            local_words = len((view.get("local") or "").split())
-            if local_words and doc_words < local_words // 2:
-                return block_all(
-                    f"the tab holds far less than the file ({doc_words} "
-                    f"words against {local_words}); nothing was pulled. "
-                    f"Look at it with 'authorlm doc diff {rel}'")
-            report = gdocs.pull_doc(db, manuscript, rel, service=service,
-                                    docs_service=docs_service)
-            if rel in report.get("conflicts", []) or rel in report.get(
-                    "missing", []):
-                return block_all("the pull did not come down cleanly")
-            _collect(db, manuscript, config)
-            result["warnings"].append(
-                f"{rel} was edited in the Doc; that edit was pulled first")
+        reason, warning = _doc_first(db, manuscript, rel, service,
+                                     docs_service, config)
+        if reason:
+            return block_all(reason)
+        if warning:
+            result["warnings"].append(warning)
     before_all = path.read_text(encoding="utf-8")
 
-    taken, why, _ = _plan_again(fixes, before_all, db, manuscript, rel)
+    taken, why, plan = _plan_again(fixes, before_all, db, manuscript, rel)
     threads = _forms(db, manuscript, rel)
     restage: list[dict] | None = None
     if threads and taken:
@@ -799,7 +884,9 @@ def apply_tab(db: Database, manuscript: dict, rel: str, fixes: list[dict],
     # Every fix that is still in is applied; recompute on the file as it
     # stands at write time.
     kept = [k for k in range(len(fixes)) if k not in why]
-    result["blocked"] = [{"id": ids[k], "reason": r} for k, r in why.items()]
+    result["blocked"] = [{"id": ids[k], "reason": r, **(
+        {"choice": plan["choices"][k]} if k in plan["choices"] else {})}
+        for k, r in why.items()]
     if not kept:
         result["message"] = (f"{rel}: nothing applied" + (
             f". {result['blocked'][0]['reason']}" if result["blocked"] else ""))
@@ -822,12 +909,16 @@ def apply_tab(db: Database, manuscript: dict, rel: str, fixes: list[dict],
                              "carry the fix: " + merged.get("message", ""))
     text = path.read_text(encoding="utf-8")
     sub = [fixes[k] for k in kept]
-    sub_taken, sub_why, _ = _plan_again(sub, text, db, manuscript, rel)
+    sub_taken, sub_why, sub_plan = _plan_again(sub, text, db, manuscript,
+                                               rel)
     for j, reason in sub_why.items():
         k = kept[j]
-        result["blocked"].append({"id": ids[k], "reason": reason})
+        result["blocked"].append({"id": ids[k], "reason": reason, **(
+            {"choice": sub_plan["choices"][j]}
+            if j in sub_plan["choices"] else {})})
     edits = [(lo, hi, n) for lo, hi, n, _j in sub_taken]
-    applied_ks = sorted({kept[j] for *_x, j in sub_taken})
+    applied_ks = sorted({kept[j] for *_x, j in sub_taken}
+                        | {kept[j] for j in sub_plan["merged"]})
     new_text = apply_edits(text, edits)
     revisions: list[tuple[str, dict]] = []
     originals: list[tuple[str, dict]] = []
@@ -910,14 +1001,66 @@ def apply_tab(db: Database, manuscript: dict, rel: str, fixes: list[dict],
 
 
 def _plan_again(fixes, text, db, manuscript, rel):
+    """Each fix's edits on `text`, in order. Returns (taken: [(lo, hi,
+    new, fix index)], why: {fix index: reason not applied}, extra:
+    {"merged": fix indexes whose edit a later edit of the same paragraph
+    took over (applied), "choices": {fix index: the two texts, and the
+    fix that puts the later one in}}).
+
+    Two edits of one paragraph in one batch go in order: the second is
+    matched on the text the first left. When both were made on the same
+    paragraph as lint found it (their old texts fold the same), the later
+    edit is kept. When neither holds, the second is not dropped: it comes
+    back with both texts for the author to choose."""
     taken: list[tuple[int, int, str, int]] = []
     why: dict[int, str] = {}
+    merged: set[int] = set()
+    choices: dict[int, dict] = {}
     for k, fix in enumerate(fixes):
         try:
             edits = edits_for(fix, text, db, manuscript, rel)
         except (ValueError, KeyError) as err:
             why[k] = str(err)
             continue
+        para = fix.get("kind") == "paragraph"
+        if para:
+            prior = [n for n, t in enumerate(taken)
+                     if fixes[t[3]].get("kind") == "paragraph"
+                     and (any(lo < t[1] and t[0] < hi for lo, hi, _n in edits)
+                          or not edits)]
+            done = False
+            for n in prior:
+                lo, hi, first_new, first = taken[n]
+                old, new = str(fix.get("old") or ""), str(fix.get("new") or "")
+                if edits and same_paragraph(old, str(fixes[first].get("old")
+                                                     or "")):
+                    # The same paragraph edited twice: the later edit.
+                    taken[n] = (lo, hi, edits[0][2], k)
+                    merged.add(first)
+                    done = True
+                    break
+                inner = paragraph_edits(first_new, old, new, house=house_forms(
+                    db, manuscript, rel, text))
+                if inner:
+                    # Made on the text the first edit left.
+                    taken[n] = (lo, hi, apply_edits(first_new, inner), k)
+                    merged.add(first)
+                    done = True
+                    break
+                if edits:
+                    why[k] = ("another fix in this batch already edits this "
+                              "paragraph; choose which text to keep")
+                    choices[k] = {"kept": first_new, "other": new.strip(),
+                                  "fix": {"kind": "paragraph",
+                                          "file": fix.get("file"),
+                                          "rule": fix.get("rule"),
+                                          "line": fix.get("line"),
+                                          "old": first_new,
+                                          "new": new.strip()}}
+                    done = True
+                    break
+            if done:
+                continue
         if not edits:
             why[k] = ("nothing to change: the words are no longer in the "
                       "file as lint found them; run lint again")
@@ -927,7 +1070,7 @@ def _plan_again(fixes, text, db, manuscript, rel):
             why[k] = "overlaps another fix in this batch"
             continue
         taken += [(lo, hi, n, k) for lo, hi, n in edits]
-    return taken, why, None
+    return taken, why, {"merged": merged, "choices": choices}
 
 
 def _restage(db, manuscript, rel, revisions, service, docs_service,
@@ -1083,11 +1226,11 @@ class _Road:
 
     def accept_tab(self, db: Database, manuscript: dict, rel: str,
                    fixes: list[dict], batch: str, label: str,
-                   linked: bool) -> dict:
+                   linked: bool, hold: bool = False) -> dict:
         ids = [str(f["id"]) for f in fixes]
         tab = self.tab(rel)
         job = {"batch": batch, "label": label, "fixes": fixes,
-               "rows": [], "mode": "write"}
+               "rows": [], "mode": "write", "hold": hold}
         if not tab.lock.acquire(blocking=False):
             with self.guard:
                 tab.deferred.append(job)
@@ -1123,16 +1266,20 @@ class _Road:
         """The job's fixes into the file, now (the tab's lock held)."""
         fixes = job["fixes"]
         ids = [str(f["id"]) for f in fixes]
+        hold = bool(job.get("hold"))
         path = Path(manuscript["path"]) / rel
         text = path.read_text(encoding="utf-8")
-        taken, why, _ = _plan_again(fixes, text, db, manuscript, rel)
-        blocked = [{"id": ids[k], "reason": r} for k, r in why.items()]
+        taken, why, plan = _plan_again(fixes, text, db, manuscript, rel)
+        blocked = [{"id": ids[k], "reason": r, **(
+            {"choice": plan["choices"][k]} if k in plan["choices"] else {})}
+            for k, r in why.items()]
         for b in blocked:
             with self.guard:
                 tab.fixes[b["id"]] = {"state": "withdrawn",
                                       "reason": b["reason"]}
         edits = [(lo, hi, n) for lo, hi, n, _k in taken]
-        applied = [ids[k] for k in sorted({k for *_x, k in taken})]
+        applied = [ids[k] for k in sorted({k for *_x, k in taken}
+                                          | plan["merged"])]
         out: dict[str, Any] = {"applied": applied, "blocked": blocked,
                                "changes": [], "doc": "", "message": ""}
         if not applied:
@@ -1156,7 +1303,9 @@ class _Road:
                           line=row["line"], before_text=row["before"],
                           after_text=row["after"], pushed=0,
                           undone_at=None,
-                          metadata=_row_meta("queued" if linked else "none"),
+                          metadata=_row_meta(
+                              ("pending" if hold else "queued") if linked
+                              else "none"),
                           restaged=None)
             db.insert("lint_changes", fields)
             job["rows"].append(fields["id"])
@@ -1166,7 +1315,19 @@ class _Road:
                           {"undone_at": now_iso()})
         job["applied"] = applied
         out["changes"] = rows
-        if linked:
+        if linked and hold:
+            # One by one: in the file now, in the Doc when the tab's last
+            # one-by-one finding is ruled (`push`). A tab already on its
+            # way keeps going and takes this with it.
+            with self.guard:
+                tab.jobs.append(job)
+                going = tab.state == "queued"
+            self._say(tab, "queued" if going else "pending", "", applied)
+            out["doc"] = "queued" if going else "pending"
+            out["message"] = (f"{rel}: {len(applied)} fix(es), {len(rows)} "
+                              "paragraph(s) changed in the file; the tab "
+                              "follows when its last finding is ruled")
+        elif linked:
             with self.guard:
                 tab.jobs.append(job)
                 tab.due = time.monotonic() + SYNC_WINDOW
@@ -1418,7 +1579,7 @@ class _Road:
             "AND file = ? AND pushed = 0", (self.manuscript["id"], rel))
         for r in rows:
             meta = json.loads(r["metadata"] or "{}")
-            if meta.get("doc") not in ("queued", "held"):
+            if meta.get("doc") not in ("queued", "held", "pending"):
                 continue
             db.update("lint_changes", r["id"], {
                 "pushed": 1 if doc == "in-doc" else 0,
@@ -1452,6 +1613,25 @@ class _Road:
         self._kick()
         return {"file": rel, "state": tab.state}
 
+    def push(self, db: Database, rel: str) -> dict:
+        """Push to the Doc now: the tab's one-by-one fixes, held in the
+        file until its last finding is ruled, go in one read, edit and
+        guarded push (the same road as every other fix)."""
+        tab = self.tab(rel)
+        with self.guard:
+            if tab.state in ("queued", "syncing"):
+                return {"file": rel, "state": tab.state}
+            if tab.state != "pending" and not _pending(db, self.manuscript,
+                                                       rel):
+                return {"file": rel, "state": tab.state,
+                        "message": f"{rel}: nothing waits for the Doc"}
+            tab.state, tab.due, tab.at = "queued", time.monotonic(), now_iso()
+            for job in tab.jobs:
+                for i in job.get("applied") or []:
+                    tab.fixes[i] = {"state": "queued", "reason": ""}
+        self._kick()
+        return {"file": rel, "state": "queued"}
+
     def status(self, db: Database) -> dict:
         with self.guard:
             tabs = {rel: {"state": t.state, "reason": t.reason, "at": t.at,
@@ -1467,12 +1647,18 @@ class _Road:
                 "= ? AND pushed = 0 AND undone_at IS NULL",
                 (self.manuscript["id"],)):
             meta = json.loads(r["metadata"] or "{}")
-            if meta.get("doc") in ("queued", "held") and r["file"] not in tabs:
+            if meta.get("doc") == "pending" and r["file"] not in tabs:
+                tabs[r["file"]] = {"state": "pending", "reason": "", "at": "",
+                                   "waiting": 0, "fixes": {}}
+            elif meta.get("doc") in ("queued", "held") and r["file"] not in tabs:
                 tabs[r["file"]] = {
                     "state": "held", "at": "", "waiting": 0, "fixes": {},
                     "reason": meta.get("reason") or (
                         "the server restarted before this change reached "
                         "the Doc; it is in the file. Push again sends it")}
+        # How many one-by-one fixes the file is ahead of its tab.
+        for rel, t in tabs.items():
+            t["ahead"] = len(_pending(db, self.manuscript, rel))
         return {"tabs": tabs, "busy": busy}
 
     def flush(self) -> None:
@@ -1486,6 +1672,18 @@ class _Road:
     def idle(self) -> bool:
         with self.guard:
             return self.worker is None and not self.busy
+
+
+def _pending(db: Database, manuscript: dict, rel: str) -> list[str]:
+    """The one-by-one applies (batches) in the file and not yet in its
+    tab; undos, and applies undone, left out."""
+    rows = db.all(
+        "SELECT batch_id, rule, metadata FROM lint_changes WHERE "
+        "manuscript_id = ? AND file = ? AND pushed = 0 AND undone_at IS NULL",
+        (manuscript["id"], rel))
+    return sorted({r["batch_id"] for r in rows if r["rule"] != "undo"
+                   and json.loads(r["metadata"] or "{}").get("doc")
+                   == "pending"})
 
 
 _ROADS: dict[tuple, _Road] = {}
@@ -1519,12 +1717,18 @@ def settle(timeout: float = 60.0) -> bool:
 
 
 def accept(db: Database, manuscript: dict, fixes: list[dict], doc_road: _Road,
-           services, label: str = "") -> dict:
+           services, label: str = "", hold: bool = False) -> dict:
     """The page's Apply: every fix into its file now, logged, and each
     tab queued for the Doc (see the decisions above). Returns {batch,
     tabs: [{file, applied, accepted, blocked, changes, doc, message}],
     applied, blocked}. Blocked at once, nothing written: a file only the
-    owner edits, and a tab in the Doc while the server has no sign-in."""
+    owner edits, and a tab in the Doc while the server has no sign-in.
+
+    `hold` (a one-by-one ruling): the file is written now and the tab is
+    left for `push`, which the page sends when the tab's last one-by-one
+    finding is ruled. Before the first such write the tab is read three
+    ways (`_doc_first`): edits only the Doc has are pulled first, and a
+    tab changed on both sides stops it with nothing written."""
     by_file = _group(manuscript, fixes)
     batch = ko_fields("lb")["id"]
     links = gdocs.doc_status(db, manuscript)
@@ -1549,13 +1753,25 @@ def accept(db: Database, manuscript: dict, fixes: list[dict], doc_road: _Road,
                 reason = ("this tab is in the Google Doc and the server has "
                           "no Google sign-in now ('authorlm doc auth' in a "
                           "terminal), so it cannot be pulled and pushed")
+        if (reason is None and linked and hold
+                and doc_road.tab(rel).state not in ("pending", "queued",
+                                                    "syncing")
+                and not _pending(db, manuscript, rel)
+                and not _forms(db, manuscript, rel)):
+            # The first one-by-one write since the tab was last in step:
+            # the Doc's own edits come down first, or nothing is written.
+            config, service, docs_service = services()
+            reason, warning = _doc_first(db, manuscript, rel, service,
+                                         docs_service, config)
+            if warning:
+                out["warnings"].append(warning)
         if reason:
             out["blocked"] = [{"id": i, "reason": reason} for i in ids]
             out["message"] = f"{rel}: nothing applied. {reason}"
             tabs.append(out)
             continue
         out.update(doc_road.accept_tab(db, manuscript, rel, group, batch,
-                                       label, linked))
+                                       label, linked, hold))
         tabs.append(out)
     return {"batch": batch, "tabs": tabs,
             "applied": sum(len(t["applied"]) for t in tabs),
@@ -1632,7 +1848,8 @@ def undo(db: Database, manuscript: dict, ids: list[str], service,
 
 def dispatch(method: str, params: dict[str, Any], session) -> dict:
     """`lint.run`, `lint.preview`, `lint.apply`, `lint.accept`,
-    `lint.ignore`, `lint.log`, `lint.undo`, `lint.status`, `lint.retry`.
+    `lint.ignore`, `lint.log`, `lint.undo`, `lint.status`, `lint.retry`,
+    `lint.push`.
     Apply and undo write the file and return; the tab's pull and push run
     on the manuscript's road in the background (`status` says where each
     tab stands, `retry` sends a held tab again)."""
@@ -1646,7 +1863,8 @@ def dispatch(method: str, params: dict[str, Any], session) -> dict:
         return preview(db, manuscript, list(params.get("fixes") or []))
     if method == "apply":
         return accept(db, manuscript, list(params.get("fixes") or []),
-                      road(session), session._doc_services)
+                      road(session), session._doc_services,
+                      hold=bool(params.get("hold")))
     if method == "accept":
         return changes.lint_accept(db, manuscript,
                                    [str(w) for w in params.get("words") or []])
@@ -1658,12 +1876,23 @@ def dispatch(method: str, params: dict[str, Any], session) -> dict:
     if method == "log":
         return {"batches": log(db, manuscript)}
     if method == "undo":
-        fixes = _undo_fixes(db, manuscript,
-                            [str(i) for i in params.get("ids") or []])
+        ids = [str(i) for i in params.get("ids") or []]
+        fixes = _undo_fixes(db, manuscript, ids)
+        # Undoing a fix that waits for the Doc waits with it.
+        marks = ",".join("?" for _ in ids)
+        hold = any(json.loads(r["metadata"] or "{}").get("doc") == "pending"
+                   for r in db.all(
+                       f"SELECT metadata FROM lint_changes WHERE "
+                       f"manuscript_id = ? AND (id IN ({marks}) OR batch_id "
+                       f"IN ({marks}))", (manuscript["id"], *ids, *ids)))
         return accept(db, manuscript, fixes, road(session),
-                      session._doc_services, label="undo")
+                      session._doc_services, label="undo", hold=hold)
     if method == "status":
         return road(session).status(db)
+    if method == "push":
+        rel = changes.docs._resolve_relpath(manuscript,
+                                            str(params.get("file") or ""))
+        return road(session).push(db, rel)
     if method == "retry":
         rel = changes.docs._resolve_relpath(manuscript,
                                             str(params.get("file") or ""))
