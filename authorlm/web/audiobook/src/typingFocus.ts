@@ -8,14 +8,26 @@ const ROOM_BELOW = 64; // px kept under the box for Save / Cancel
 let active: HTMLTextAreaElement | null = null;
 let release = 0;
 
-function fit() {
+// Only a real change of the space above the keyboard (the keyboard opening
+// or closing) refits the box. The browser's own toolbar folding and
+// unfolding as the page scrolls also resizes the visual viewport; answering
+// that with a scroll folded the toolbar again, which resized it again, and
+// the page shook up and down without end (owner, 2026-11-28, on a long
+// paragraph in the lint step: "the page just vibrates up and down ... and
+// does not allow me to edit anything").
+const REFIT = 120; // px: a keyboard, not a toolbar
+let fitted = 0;
+
+function fit(force = false) {
   if (!active) return;
   const vv = window.visualViewport;
   const height = vv ? vv.height : window.innerHeight;
+  if (!force && Math.abs(height - fitted) < REFIT) return;
+  fitted = height;
   const top = vv ? vv.offsetTop : 0;
   active.style.height = `${Math.max(120, height - ROOM_BELOW - 12)}px`;
-  const r = active.getBoundingClientRect();
-  window.scrollBy(0, r.top - top - 6);
+  const off = active.getBoundingClientRect().top - top - 6;
+  if (Math.abs(off) > 8) window.scrollBy(0, off);
 }
 
 export function installTypingFocus() {
@@ -27,9 +39,9 @@ export function installTypingFocus() {
     if (active && active !== t) active.style.height = "";
     active = t;
     root.classList.add("typing");
-    fit();
+    fit(true);
     // iOS opens the keyboard after focus and scrolls on its own; settle after it.
-    window.setTimeout(fit, 350);
+    window.setTimeout(() => fit(true), 350);
   });
   document.addEventListener("focusout", e => {
     if (e.target !== active) return;
@@ -38,8 +50,9 @@ export function installTypingFocus() {
       if (document.activeElement === active) return;
       if (active) active.style.height = "";
       active = null;
+      fitted = 0;
       root.classList.remove("typing");
     }, 400);
   });
-  window.visualViewport?.addEventListener("resize", fit);
+  window.visualViewport?.addEventListener("resize", () => fit());
 }

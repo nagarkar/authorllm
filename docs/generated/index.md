@@ -1728,6 +1728,12 @@ toc.toml `summary`: one hidden sentence per essay stating what it argues.
 
 _No docstring._
 
+## `tests.test_typing_focus`
+
+`authorlm/tests/test_typing_focus.py`
+
+Phone typing (`web/audiobook/src/typingFocus.ts`), run under node with a fake browser.
+
 ## `tests.test_unchanged_since_push`
 
 `authorlm/tests/test_unchanged_since_push.py`
