@@ -5,6 +5,7 @@ import { recall, remember } from "./remember";
 import { diffWords } from "./wordDiff";
 import { EDIT_RULE, applyEdit, backspace, deleteRange, forwardDelete, hasReserved, insertAt, renderHtml, savedText, toMarked } from "./formMarks";
 import type { Edited } from "./formMarks";
+import { Lint } from "./Lint";
 
 // Mirrors workflow_page.dispatch (authorlm/workflow_page.py): the per-essay
 // editing workflow (docs/plans/filter-lens-consolidation.md §11.9). Each
@@ -53,6 +54,11 @@ import type { Edited } from "./formMarks";
 //   half-made text; a reload reopens the editor with it while the form is
 //   the same one, and Save or Cancel clears it;
 // - whether hidden blurbs are shown → localStorage per manuscript.
+// - at the lint step, the rule the Lint view is narrowed to →
+//   localStorage per manuscript and essay (`authorlm.wf.lintFilter.<ms>.
+//   <file>`): a place inside the step, not what the link names (the hash
+//   already names the essay, instance and step). The Lint view keeps its
+//   own choices under `authorlm.wf.lint.<ms>.<file>` (Lint.tsx).
 
 interface Usage { turns?: number; input?: number; cached?: number; output?: number; dollars?: number; est_subscription?: number; }
 interface InstRow { id: string; kind: string; number: number; step: string; engine: string; model: string; created: string; finished: string | null; abandoned?: boolean; }
@@ -90,7 +96,7 @@ interface Walk {
   reopen?: { label: string; finding: string; title: string; quote: string }[];
 }
 interface Estimate { engine: string; billed: boolean; model?: string; turns?: number; input_per_turn?: number; output_per_turn?: number; per_turn?: number | null; total?: number | null; why?: string; }
-interface LintRun { at: string; counts: Record<string, number>; total: number; findings: { severity: string; code: string; message: string; quote: string; line?: number | null }[]; }
+interface LintRun { at: string; counts: Record<string, number>; total: number; source?: "file" | "working"; ignored?: number; findings: { severity: string; code: string; message: string; quote: string; line?: number | null }[]; }
 interface Finding {
   item: string; verdict: string | null; reason: string | null; n?: number; title: string; where: string; what: string; why: string; direction: string; tier: string; text: string;
   edited: string[]; original: Record<string, string>;
@@ -1483,8 +1489,40 @@ function JobCard({ job, run, dismiss }: { job: Job; run: (m: string, p: Record<s
 
 // --------------------------------------------------------------- the page
 
-export function Workflows({ transport, manuscript, route, onRoute }: {
-  transport: Transport; manuscript: string; route: WorkflowRoute; onRoute: (r: WorkflowRoute) => void;
+// The lint step: the Filters page's Lint view over this essay alone (its
+// findings in place, its fixes into the file and the Doc, Legitimate use,
+// accepting a word), and the instance's own record of the last run, which
+// the gate wants. Each run the author makes in the view is recorded on the
+// instance (workflow `lint`), so the record and the view read the same file.
+function LintStep({ v, transport, lintTransport, manuscript, reload }: {
+  v: View; transport: Transport; lintTransport: Transport; manuscript: string; reload: () => Promise<void>;
+}) {
+  const file = v.instance.file;
+  const key = `authorlm.wf.lintFilter.${manuscript}.${file}`;
+  const [filter, setFilterState] = useState(() => recall(key));
+  const setFilter = (f: string) => { remember(key, f); setFilterState(f); };
+  const rec = v.lint ?? null;
+  const [err, setErr] = useState("");
+  const record = useCallback(async () => {
+    try { await transport.request("lint", { id: v.instance.id }); setErr(""); await reload(); }
+    catch (e) { setErr((e as Error).message); }
+  }, [transport, v.instance.id, reload]);
+  const waiting = (v.landing?.waiting || 0) + (v.landing?.needs_owner?.length || 0);
+  return <div className="card wf-lint">
+    {v.checklist && <p className="muted">Passes run: {v.instance.filters.join(", ") || "none"}.</p>}
+    {waiting > 0 && <p className="moved bad-note">{waiting} ruled unit(s) have not landed in the file yet. The instance's lint record reads the essay with them applied; the Lint view below reads the file, where its fixes go. Land them first for the two to agree.</p>}
+    {err && <div className="status bad">{err}</div>}
+    <p className="muted">{rec ? <>Recorded on this instance{rec.at ? ` (${new Date(rec.at).toLocaleString()})` : ""}: {rec.total ? `${rec.total} finding(s), ${Object.entries(rec.counts).map(([k, n]) => `${n} ${k}`).join(", ")}` : "clean"}
+      {rec.source === "file" ? ", from the file" : rec.source === "working" ? ", from the essay with this instance's rulings applied" : ""}
+      {rec.ignored ? `; ${rec.ignored} marked legitimate left out` : ""}. The step is done; Advance when you are.</>
+      : "Run lint below; the run is recorded on this instance, which is what the step waits for."}</p>
+    <Lint transport={lintTransport} manuscript={manuscript} tabs={[]} ticked={[file]} setTicked={() => undefined}
+      filter={filter} onFilter={setFilter} scope={file} onRun={record} />
+  </div>;
+}
+
+export function Workflows({ transport, lintTransport, manuscript, route, onRoute }: {
+  transport: Transport; lintTransport: Transport; manuscript: string; route: WorkflowRoute; onRoute: (r: WorkflowRoute) => void;
 }) {
   const [ov, setOv] = useState<Overview | null>(null);
   const [view, setView] = useState<View | null>(null);
@@ -1724,14 +1762,8 @@ export function Workflows({ transport, manuscript, route, onRoute }: {
         </>}
         {shownStep === "wrapup" && shownStep === inst.step && view.wrapup &&
           <WrapupStep v={view} run={run} busy={busy} manuscript={manuscript} showHidden={showHidden} setShowHidden={setShowHidden} />}
-        {shownStep === "lint" && inst.step === "lint" && <div className="card">
-          {view.checklist && <p className="muted">Passes run: {inst.filters.join(", ") || "none"}.</p>}
-          <p className="muted">The deterministic lint and proof checks over the essay as it now stands (<code>authorlm book lint</code>'s rules), with every ruling of this instance applied.</p>
-          <button className="pill on" disabled={busy} onClick={() => void run("lint", {})}>{busy ? "Linting…" : view.lint ? "Run lint again" : "Run lint"}</button>
-          {view.lint && <>
-            <p>{view.lint.total ? `${view.lint.total} finding(s): ${Object.entries(view.lint.counts).map(([k, n]) => `${n} ${k}`).join(", ")}` : "Clean."}</p>
-            <ul>{view.lint.findings.map((f, k) => <li key={k}><b>[{f.severity}] {f.code}</b>: {f.message}{f.quote ? <> — «{f.quote}»</> : null}</li>)}</ul>
-          </>}</div>}
+        {shownStep === "lint" && inst.step === "lint" &&
+          <LintStep key={inst.id} v={view} transport={transport} lintTransport={lintTransport} manuscript={manuscript} reload={loadView} />}
         {shownStep !== inst.step && !["start", "letter"].includes(shownStep) && <div className="card">
           <p className="muted">This step is behind the instance; its turns are on the record:</p>
           <ul>{view.turns.filter(t => t.step === shownStep).map(t => <li key={t.seq}>{t.unit_label || "—"} · {t.action}{t.reason ? ` · ${t.reason}` : ""}</li>)}</ul>

@@ -106,7 +106,9 @@ class ChapterTests(ProofBook):
         self.assertEqual([(f["severity"], f["quote"]) for f in opener],
                          [("error", "What the miller wanted was a shorter "
                                     "road.")])
-        self.assertNotIn("line", opener[0])
+        # A style finding is placed too, so a reader can find it (the
+        # owner, 2026-11-28: lint "doesn't tell me where the errors exist").
+        self.assertEqual(opener[0]["line"], 17)
         self.assertIn("[error] what-opener: ",
                       self.cli("book", "lint", "one.md", "-m", "book"))
 
@@ -137,6 +139,72 @@ class ChapterTests(ProofBook):
         changes.lint_book(self.db, self.manuscript)
         self.cli("book", "lint", "--all", "-m", "book")
         self.assertEqual(self.snapshot(), before)
+
+
+NAMES = ("Working files for this essay: recap-notes-one.md, the sermon "
+         "outline draft, the pastor's handout, the second recap draft, the "
+         "reading list for the series, the transcript of the third sermon, "
+         "the old opening and the questions the group asked that night")
+OMITTED = ("# One\n\n"
+           "[Omit: all]\n\n"
+           f"{NAMES}.\n\n"
+           "What teh names are for and why they are kept here at all.\n\n"
+           "[/Omit]\n\n"
+           "What the miller wanted was a shorter road.\n")
+
+
+class OmitTests(ProofBook):
+    """`[Omit: all] … [/Omit]` never reaches the book, so lint passes over
+    it: the owner's essay had an Omit block of working-document names that
+    gave four `overlap` errors, a long-sentence warning and a reading-grade
+    warning (2026-11-28)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.root / "one.md").write_text(OMITTED, encoding="utf-8")
+        # The same names stand in another chapter's working note.
+        (self.root / "two.md").write_text(
+            f"# Two\n\n[Omit: all]\n{NAMES}.\n[/Omit]\n\nThe second winter.\n",
+            encoding="utf-8")
+
+    def test_book_lint_skips_omit_regions(self):
+        board = self.proof()
+        codes = [f["code"] for f in board["findings"]]
+        for code in ("overlap", "long-sentence", "reading-grade", "spelling"):
+            self.assertNotIn(code, codes, board["findings"])
+        opener = [f for f in board["findings"] if f["code"] == "what-opener"]
+        self.assertEqual([f["quote"] for f in opener],
+                         ["What the miller wanted was a shorter road."])
+        self.assertEqual(opener[0]["line"], 11)
+
+    def test_the_whole_book_skips_them_too(self):
+        board = changes.lint_book(self.db, self.manuscript,
+                                  only=["spelling", "overlap"])
+        self.assertEqual(board["findings"], [])
+
+    def test_without_the_region_they_are_reported(self):
+        (self.root / "one.md").write_text(
+            OMITTED.replace("[Omit: all]\n\n", "").replace("[/Omit]\n\n", ""),
+            encoding="utf-8")
+        (self.root / "two.md").write_text(
+            f"# Two\n\n{NAMES}.\n\nThe second winter.\n", encoding="utf-8")
+        codes = [f["code"] for f in self.proof()["findings"]]
+        self.assertIn("spelling", codes)
+        self.assertIn("long-sentence", codes)
+        self.assertIn("overlap", codes)
+
+    def test_published_text_keeps_places(self):
+        from authorlm.export import published_text
+
+        text = "a\n[Omit: all]\nb\n[Only: audio]\nc\n[/Only]\nd\n[/Omit]\ne\n"
+        self.assertEqual(published_text(text), "a\ne\n")
+        kept = published_text(text, keep_places=True)
+        self.assertEqual(len(kept), len(text))
+        self.assertEqual(kept.split("\n")[0], "a")
+        self.assertEqual(kept.split("\n")[8], "e")
+        self.assertEqual(kept.count("\n"), text.count("\n"))
+        self.assertEqual(published_text("x\n[Omit: pdf]\ny\n[/Omit]\n"),
+                         "x\n[Omit: pdf]\ny\n[/Omit]\n")
 
 
 class EmDashTests(ProofBook):

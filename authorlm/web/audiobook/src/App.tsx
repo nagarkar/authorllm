@@ -367,7 +367,7 @@ export function App() {
       {mode === "forms" && <MergeForms key={ms} transport={formsTransport} manuscript={ms} tab={formsTab} onTabs={onFormsTabs} />}
       {mode === "style" && <StyleLaws key={ms} transport={styleTransport} manuscript={ms} level={styleLevel}
         onLevel={l => { setStyleLevel(l); window.scrollTo({top: 0}); }} />}
-      {mode === "workflows" && <Workflows key={ms} transport={workflowTransport} manuscript={ms} route={parseRoute(wfItem)}
+      {mode === "workflows" && <Workflows key={ms} transport={workflowTransport} lintTransport={runsTransport} manuscript={ms} route={parseRoute(wfItem)}
         onRoute={r => setWfItem(routeItem(r))} />}
       {mode === "runs" && <FiltersLenses key={ms} transport={runsTransport} manuscript={ms} open={runsItem} onOpen={setRunsItem} />}
       {mode === "chapters" && <JobStrip jobs={jobs} held={status.held || []} onForms={openForms} />}

@@ -1108,7 +1108,12 @@ from the walk verbs below.
   copyedit filter never touches them. At the lint step run `authorlm book
   lint <file> --fix`: the mechanical fixes (quote marks, dash form,
   tracking tags) go straight into the file and its tab and are listed;
-  spelling and footnotes stay findings for the author.
+  spelling and footnotes stay findings for the author. On the Workflows
+  page the lint step is the Lint view on that essay (each finding with
+  its section, line and paragraph, and its actions); send the author
+  there for the one-by-one findings. The step's record lints the file
+  once nothing waits to land, and leaves out what he marked a legitimate
+  use. Lint passes over `[Omit: all] … [/Omit]` regions everywhere.
 
 ## The book workflow and the register (`authorlm book`, `authorlm register`)
 
