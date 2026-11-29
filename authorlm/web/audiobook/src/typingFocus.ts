@@ -4,7 +4,10 @@
 // space but for room for the buttons under it. It stays there as the
 // keyboard opens and as the text grows; leaving the box restores the page.
 const NARROW = "(max-width: 820px)";
-const ROOM_BELOW = 64; // px kept under the box for Save / Cancel
+// px kept under the box for its buttons. 64 left the button row half under
+// the browser's own bar above the keyboard, and a tap on Apply never
+// reached the page (owner, 2026-11-28: "I'm not able to apply this form").
+const ROOM_BELOW = 132;
 let active: HTMLTextAreaElement | null = null;
 let release = 0;
 
