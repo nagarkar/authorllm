@@ -529,8 +529,9 @@ def paragraph_edits(text: str, old: str, new: str, line: int = 0,
     if not new.strip():
         raise ValueError("the new text is empty; to delete a paragraph, "
                          "do it in the Doc")
-    if re.search(r"\n\s*\n", new.strip()):
-        raise ValueError("the new text is one paragraph (no blank line)")
+    # The new text may be more than one paragraph: splitting a paragraph
+    # is an ordinary edit (owner, 2026-11-28, whose rewrite of a long
+    # paragraph would not apply: "I'm not able to apply this form").
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
     want = starts[min(max(line, 1), len(starts)) - 1]
     hits = [(m.start(), m.start() + len(old))
