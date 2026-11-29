@@ -300,6 +300,26 @@ WHOLE_UNIT = [{"kind": "replace", "original": "", "where": "", "quote": "",
                "text": ""}]
 
 
+def _on_authors_text(form: dict) -> dict:
+    """An edit sent back to the engine (it carried a [note]) is answered,
+    at the filters, with changes to the author's text, not to the unit's
+    original. The form is then the author's text with those changes in
+    place, as one whole-unit proposal; applied to the original, the
+    changes would not fit and the author's edit would vanish from the
+    form. A change that does not fit the author's text leaves the form
+    as it was, flagged as today."""
+    ch = _turn_changes(form)
+    text = form.get("author_text") or ""
+    if form.get("action") != "edit" or not form.get("engine") or not ch or not text.strip():
+        return form
+    try:
+        composed = edits.apply_all(text, ch, unit=text)[0].strip("\n")
+    except edits.NotApplied:
+        return form
+    return {**form, "proposed": composed,
+            "edits": {**(form.get("edits") or {}), "changes": []}}
+
+
 def _form_changes(turn: dict, base: list[dict]) -> list[dict]:
     """A model turn's changes: its own list (`changes`), else its
     `proposed` text as the unit's base change (the whole unit, for a unit
@@ -375,6 +395,7 @@ def unit_state(history: list[dict], before: str = "",
                        "placement": old.get("placement"),
                        "restored": old.get("seq")}
     elif form:
+        form = _on_authors_text(form)
         out["form"] = {"seq": form["seq"], "reason": form["reason"],
                        "proposed": form["proposed"], "text": form["reply"],
                        "engine": form["engine"], "model": form["model"],
@@ -2035,7 +2056,8 @@ ACTIONS = ("accept", "reject", "redo", "edit", "cut", "keep", "move",
 
 def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
         text: str = "", blurbs: list[str] | None = None, free: str = "",
-        with_discussion: bool = False, where: str = "", quote: str = "") -> dict:
+        with_discussion: bool = False, where: str = "", quote: str = "",
+        as_is: bool = False) -> dict:
     """The actions on a unit or one change of it (Q8a, Q11). Accept and
     reject, an edit with no bracket, and the author's own changes (cut the
     unit; keep it, as a reject; move it `where` before or after the
@@ -2136,7 +2158,10 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
     if action == "edit":
         if not text.strip():
             raise ValueError("an edit carries the author's text")
-        if core.needs_model("edit", text):
+        # `as_is`: the author's text is kept as written, brackets and all,
+        # with no model turn (a bracket the engine itself wrote, such as a
+        # [Suggestion: Query: …], must not force the edit back to it).
+        if not as_is and core.needs_model("edit", text):
             return _send(db, manuscript, inst, "edit",
                          _filters_message(step, _edit_message(label, text)),
                          author_text=text, unit_label=label, unit_before=before)
@@ -2725,8 +2750,8 @@ def is_background(method: str, p: dict) -> bool:
         return True
     if method == "act":
         action = p.get("action")
-        return action == "redo" or (action == "edit" and core.needs_model(
-            "edit", str(p.get("text") or "")))
+        return action == "redo" or (action == "edit" and not p.get("as_is")
+                                    and core.needs_model("edit", str(p.get("text") or "")))
     return False
 
 
@@ -2899,7 +2924,8 @@ def _apply(db: Database, manuscript: dict, inst: dict, method: str,
             str(p.get("action") or ""), text=str(p.get("text") or ""),
             blurbs=_blurb_list(p), free=str(p.get("free") or ""),
             with_discussion=bool(p.get("with_discussion")),
-            where=str(p.get("where") or ""), quote=str(p.get("quote") or ""))
+            where=str(p.get("where") or ""), quote=str(p.get("quote") or ""),
+            as_is=bool(p.get("as_is")))
     elif method == "discuss":
         turn = discuss_unit(db, manuscript, inst, str(p.get("label") or ""),
                             str(p.get("text") or ""))
