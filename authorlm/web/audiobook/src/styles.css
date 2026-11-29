@@ -254,6 +254,12 @@ a.pill{text-decoration:none;display:inline-flex;align-items:center}
 .listen-voice{display:block;margin:0 0 10px;font-size:14px}.listen-voice select{margin-left:6px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--ground);color:var(--ink);font:inherit}
 html.typing header{display:none}
 html.typing textarea:focus{resize:none;scroll-margin-top:0}
+/* While typing on a phone nothing pinned may sit over the box's own
+   buttons (owner, 2026-11-28: the accepted-fixes bar "is overlaid on top
+   ... preventing me from scrolling down to the apply my edits button"):
+   pinned bars scroll with the page and the player hides. */
+html.typing .bar.confirm,html.typing .lint-queued.bar.confirm{position:static}
+html.typing footer.player,html.typing .wb-footer{display:none}
 .page-volume{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:14px}.page-volume input{flex:1 1 auto;accent-color:var(--band-ink)}
 /* Header drop-downs keep a modest width and cut long names short; the
    phone's own picker shows the whole name when opened (2026-11-21). */
