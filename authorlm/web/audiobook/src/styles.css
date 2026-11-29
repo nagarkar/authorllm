@@ -344,6 +344,8 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 /* The Lint view of the Filters page (Lint.tsx). */
 .runs-views{margin:10px 12px 0}
 .lint .card{min-width:0}
+/* A long word (a file path in "Left out as legitimate uses … listed in <path>") wraps instead of widening the page on a phone (owner, 2026-11-28: "The app width has suddenly reduced on the phone"). */
+.lint p,.lint .bar span,.wf-lint p,.wf-lint .bar span{overflow-wrap:anywhere}
 .lint-rules{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}
 .lint-rules .runs-group-title{flex:1 1 100%;margin:4px 0 0}
 .lint-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
