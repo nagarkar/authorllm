@@ -243,6 +243,30 @@ def test_construction_drafts_ahead() -> None:
               == "adopted")
 
 
+def test_split_unit_drafts_ahead() -> None:
+    """A paragraph whose proposal splits into several changes drafts the
+    next paragraph ahead while its changes are ruled."""
+    from test_workflow_changes import change
+    with fresh_world() as (ws, _root):
+        iid = call(ws, "start", essay="one", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="No letter this time.", to="construction")
+        FAKE.queue.append({"changes": [change("replace", original="first", text="1st"),
+                                       change("insert", where="end", text="A close.")],
+                           "reason": "copyedit: two changes"})
+        page(ws, "propose", id=iid)
+        settle(ws, iid)
+        v = call(ws, "instance", id=iid)
+        u = units(v)
+        check("split: p1's changes wait and p2 is drafted ahead",
+              u["p1"]["state"] == "split" and u["p1:c1"]["state"] == "pending"
+              and (v["ahead"] or {}).get("label") == "p2"
+              and v["ahead"]["after"] == "p1", (u["p1"]["state"], v["ahead"]))
+        page(ws, "act", id=iid, label="p1:c1", action="accept")
+        v = page(ws, "act", id=iid, label="p1:c2", action="reject")
+        check("split: the last change ruled, p2 is pending at once",
+              units(v)["p2"]["state"] == "pending", units(v)["p2"])
+
+
 def test_still_drafting_when_ruled() -> None:
     with fresh_world() as (ws, _root):
         iid = to_filters(ws)
