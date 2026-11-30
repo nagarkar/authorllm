@@ -1968,13 +1968,21 @@ def draft_ahead(db: Database, manuscript: dict, inst: dict,
     if any(PRINCIPLE_FLAG.search(f.get("reason") or "") for f in forms):
         return None
     form = min(forms, key=lambda f: f.get("seq", 0))
-    # Not while the form waiting is unsettled: discussed, or a principle
-    # or ruling recorded since it came; its next form, or its ruling,
-    # settles it (and then the next unit is drafted or proposed).
+    # Not while a form waiting is unsettled: discussed, or a principle or
+    # ruling recorded since it came; its next form, or its ruling,
+    # settles it (and then the next unit is drafted or proposed). A
+    # discussion that revised a form is that form's next form, so it
+    # settles it (owner: "when I don't have any feedback on P2 or I
+    # accept P2 or I edit and accept P2, that means that you should be
+    # able to work on P3 without me having to say work on P3"); judged
+    # per unit, so one change of a split unit revised leaves its others
+    # as they were.
+    current = {u["label"]: (u.get("form") or {}).get("seq", 0) for u in pending}
     turns = core.turns(db, inst)
     made = next((t["created_at"] for t in turns if t["seq"] == form.get("seq")), "")
     if any(t["seq"] > form.get("seq", 0) and (t["action"] == "reply"
                                               or unsettles(t))
+           and current.get(t["unit_label"], 0) < t["seq"]
            for t in turns) or any(
             d["kind"] in ("principle", "ruling") and d["created_at"] > made
             for d in core.decisions(db, inst)):
