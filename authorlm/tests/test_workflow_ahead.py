@@ -219,6 +219,30 @@ def test_draft_ahead_becomes_the_next_form() -> None:
               ENGINE.overlaps)
 
 
+def test_construction_drafts_ahead() -> None:
+    """In construction the next paragraph is drafted ahead too, and a
+    ruling makes it the form at once, with no call to work it."""
+    with fresh_world() as (ws, _root):
+        iid = call(ws, "start", essay="one", kind="refine")["id"]
+        call(ws, "brief", id=iid, brief="Keep it plain for a listener.")
+        call(ws, "skip", id=iid, reason="No letter this time.", to="construction")
+        page(ws, "propose", id=iid)
+        settle(ws, iid)
+        v = call(ws, "instance", id=iid)
+        u = units(v)
+        check("construction: p1's form arrives and p2 is drafted ahead",
+              u["p1"]["state"] == "pending" and u["p2"]["state"] == "open"
+              and (v["ahead"] or {}).get("label") == "p2"
+              and v["ahead"]["state"] == "ready", v["ahead"])
+        v = page(ws, "act", id=iid, label="p1", action="accept")
+        u = units(v)
+        check("construction: p1 ruled, p2 is pending at once",
+              u["p2"]["state"] == "pending" and u["p2"].get("form"), u["p2"])
+        check("construction: the draft is adopted",
+              [j["state"] for j in all_jobs(ws, iid) if j["method"] == "ahead"][0]
+              == "adopted")
+
+
 def test_still_drafting_when_ruled() -> None:
     with fresh_world() as (ws, _root):
         iid = to_filters(ws)
