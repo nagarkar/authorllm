@@ -204,8 +204,11 @@ outstanding questions.
 | `audio voices/audition/cast set` | Free voice discovery with preview clips into an audition gallery (`--library` for the shared library); paid auditions on the book's own words (`--file F --paragraphs N-M`; states the cost, and `--live` spends it); write one row of `cast.md` |
 | `audio dictionary push [--dry-run \| --live]` | Shows the plan from `pronunciations.md` to the ElevenLabs dictionary named in `audiobook.toml`; `--live` applies it, append-only with replacement |
 | `audio say <term> [--say S,S] [--cast K] [--dictionary] [--settle] [--dry-run \| --live]` | The fast pronunciation loop from the terminal: the word's own sentence, in the voice that says it, with each respelling substituted inline as the alias rule would (no push); states the cost, and `--live` renders and plays the clips; `--settle --live` writes the row |
+| `audio serve [--port N] [--no-open]` | Serve the local review page (Browse / Audio / Dev edit / Merge / Filters / Style / Workflows) on loopback; `-m` is the manuscript it opens on. Same page hosts the Workflows tab (`#<ms>/workflows`) — see [Per-essay workflow](#per-essay-workflow) |
 | `workbench [--port N] [--no-open]` | Serve the pronunciation workbench on a local port and open it, like `triage-app`: every word in the table (or a new one from the book), every voice that says it, a respelling box, Regenerate and listen per voice (the respelling, the voice's default with no rule, or via the pushed dictionary), Save to `pronunciations.md`, Remove a row (and its one remote rule) when the default sounds better, Push to ElevenLabs, Export. Built from `web/workbench/` into `authorlm/workbench_dist/` |
 | `audiostation [--dry-run]` | Open the audiostation studio on the manuscript's `_audio/` folder: a built `.app` bundle if there is one, else the dev server (`AUDIOSTATION_APP` overrides) |
+| `workflow …` | Per-essay editing workflow (letter → construction → wrap-up → filters → lint): start an instance, drive walks, land rulings into the file and its Doc tab. See [Per-essay workflow](#per-essay-workflow) |
+| `version-store convert\|check [--vacuum]` | Convert an older workspace so each distinct file text is stored once (copies the DB first as `pre-version-store-<time>.db`); `check` re-reads every version against its checksum. New workspaces already use the store |)
 | `unregister <name>` | **Delete** a manuscript and all its data — clean slate for prototyping and hermetic tests (files on disk untouched) |
 | `extract [file…] [--native\|--full\|--section]` | Concept/edge extraction (docs/extraction-redesign.md): prints per-section payloads; `--native` makes the model calls. Incremental by default (sections changed since the last run). Subcommands: `screened`, `calibrate`, `backup`, `migrate`, `runs`. Lazy — `init` / `collect` / `write complete` never mine |
 | `summarize status\|show\|rebuild\|outline\|put` | Summary hierarchy (docs/summary-hierarchy-design.md): paragraph records, section summaries, essay summaries. `rebuild [file] [--level paragraph\|section\|essay] [--all]` brings dirty rows up to date on demand; nothing rebuilds on collect |
@@ -242,6 +245,84 @@ outstanding questions.
 | `guide` | Generate explained suggestions, or abstain |
 | `review N --accept/--reject/--modify/--defer [--explain]` | Review a suggestion; explanations seed candidate beliefs |
 | `status`, `log`, `history` | Inspect state, transitions, versions |
+
+## Per-essay workflow
+
+One essay, one kind (`new` | `refine` | `re-review`), one instance at a
+time: the record, the step gates, the engines and the landings live in
+`authorlm/workflow/` (`core`, `landing`, `edits`, `drive`, `promote`);
+the Workflows tab and CLI both write through the same calls
+(`workflow_page.py`, `workflow/drive.py`). Agent protocol (what to show
+the author, when to ask): `.claude/skills/authorlm/SKILL.md` §"The
+per-essay workflow".
+
+**Steps:** start → letter → construction → wrapup → filters → lint →
+done. Construction waits until every letter finding is accepted,
+rejected or deferred; filters wait for the wrap-up; lint waits until
+`filters <i> --set` chooses the passes. `skip <i> --reason "…"` (optionally
+`--to STEP`) moves past a gate and records the reason.
+
+```bash
+authorlm -m <ms> workflow start essay.md --kind refine --brief 'Tighten…'
+authorlm -m <ms> workflow status                 # each essay's latest instance
+authorlm -m <ms> workflow show wi-…              # or the essay path
+authorlm -m <ms> workflow walk wi-…              # unit states; one unit in full
+authorlm -m <ms> workflow propose wi-… --wait    # next form (blocks; billed)
+authorlm -m <ms> workflow unit wi-… p3 --accept  # or --reject / --redo / --edit
+authorlm -m <ms> workflow discuss wi-… p3 --text '…' --wait
+authorlm -m <ms> workflow advance wi-…           # lands when leaving a ruling step
+authorlm -m <ms> workflow land wi-… --dry-run    # Preview; then land without --dry-run
+authorlm -m <ms> audio serve -m <ms>             # Workflows tab: #<ms>/workflows
+```
+
+**Landing** (file + Doc tab via `gdocs.push_doc`, never a second push
+path): runs when `advance` / `skip` leaves construction, wrap-up or
+filters, and on demand (`workflow land`, Land on the page). Each unit
+lands on its **original text**, never a position; walks are cut from the
+instance's base text (the essay when construction began). A unit whose
+original is gone is `needs-owner` — edit the file, or `land --leave
+<label>`. Nothing writes while the tab has edits not in the file or forms
+pending; a stopped push puts the file back. `edits = "owner"` in
+`toc.toml` declines a landing; `register = "protected"` does not.
+
+**Construction change kinds** (`workflow/edits.py`): a proposal is
+replace / insert / cut / move forms (`p3:c1`, `p3:c2`, …). Beat-by-beat
+(`--kind new`, mode `beats`) inserts each beat and leaves the old text
+until leftovers (`b<n>:x<k>`) and unclaimed coverage (`beats:cover:p<k>`)
+are ruled. Filters walk section by section; a turn returns **changes
+only**, in a fresh engine session at `[engines] filter_effort` (default
+`low` on claude-headless). While you review one filter unit, the page
+drafts the next ahead.
+
+**Promote:** `workflow promote <i>` lists principles/rulings;
+`workflow promote <i> <wd-…> --aspect rhetoric [--statement '…']
+[--dry-run]` makes one a style law. Promote only the decision you name,
+with wording you approve — never several unasked.
+
+**Lint step:** the Workflows lint step is the Lint view on that essay
+(`lint_page.py`); mechanical fixes (`book lint --fix`) go into the
+file; the record lints once nothing waits to land, and skips
+`[Omit: all]…[/Omit]` regions. Quote marks, dash form, spelling and
+footnote anchors stay with `book lint`, not the copyedit filter.
+
+**Old roads.** `filter run` / `lens run` / `write start` and the Filters
+tab always print how to start or continue the workflow (they do not read
+the instance). `--skip-reason "…"` runs them anyway and records a skip on
+the open instance (or starts a refine/re-review); it does not advance the
+step.
+
+**Pitfalls operators hit:**
+
+- One driver at a time: page or CLI, not both (a running job holds the
+  instance; a stale verdict is refused).
+- Every write verb takes `--dry-run` (and `--json`); use it before
+  `revise-letter`, `restart`, `promote`, `land`, and billed `propose`.
+- `restart <i> --reason "…"` abandons the instance (kept on record) and
+  starts a new one with the same lists/engine/filters; never without the
+  author's words.
+- Engines: `claude-headless` and `openai-api` run now; `claude-api` /
+  `codex-headless` are named on the record but declined until built
+  (`[engines]` in `config.toml`).
 
 ## Triage App analyzer profiles
 
@@ -715,6 +796,19 @@ Everything lives in `<workspace>/.authorlm/authorlm.db` (SQLite; see
 versions, transitions, intents, reviews, evidence — are immutable; reading
 the tables reads like the history of the book (RFC §18.7). See
 [docs/MVP.md](docs/MVP.md) for scope and design decisions.
+
+**Version store.** Collected manuscript versions keep each distinct file
+text once (`revisions.py`). New workspaces already use it. An older
+database that still stores whole-manuscript JSON per version refuses
+history reads until you convert once:
+
+```bash
+authorlm version-store convert          # copies DB first as pre-version-store-*.db
+authorlm version-store convert --vacuum # then reclaim freed disk space
+authorlm version-store check            # every version reads back; matches checksum
+```
+
+Neither command changes a version id, number or checksum.
 
 ## Known MVP limitations
 
