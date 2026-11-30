@@ -793,6 +793,44 @@ def test_a_rename_carries_the_workflow() -> None:
                          (mine["workflow_id"],))["file"] == "uno.md")
 
 
+def test_name_reuse_keeps_workflow_instances_with_their_workflow() -> None:
+    """Finder delete of one.md leaves its workflows row; renaming
+    preface.md onto one.md cannot move that row (UNIQUE). Instances must
+    stay with their workflow, not move alone under the leftover name, and
+    a leftover voice list that named the renamed essay must not become
+    the essay listing itself."""
+    from authorlm import docs
+
+    with world() as (db, ms, _ws):
+        left = core.start(db, ms, "one", "refine")
+        core.change_list(db, ms, left, "voice", "preface")
+        core.skip(db, left, "closing", to="done")
+        Path(ms["path"], "one.md").unlink()
+        live = core.start(db, ms, "preface", "refine")
+        core.change_list(db, ms, live, "voice", "two")
+        with contextlib.redirect_stdout(io.StringIO()):
+            report = docs.carry_rename(db, ms, "preface.md", "one.md",
+                                       move_file=True)
+        live = core.get_instance(db, ms, live["id"])
+        left = core.get_instance(db, ms, left["id"])
+        wf_live = db.one("SELECT file FROM workflows WHERE id = ?",
+                         (live["workflow_id"],))
+        check("the colliding workflow stays under the old name",
+              wf_live["file"] == "preface.md"
+              and any("workflows row" in x for x in report["left"]),
+              (wf_live["file"], report["left"]))
+        check("its open instance stays with it, not under the leftover name",
+              live["file"] == "preface.md"
+              and any("workflow_instances" in x and "kept with" in x
+                      for x in report["left"]),
+              (live["file"], report["left"]))
+        check("the leftover instance does not list itself as voice",
+              left["file"] == "one.md" and left["voice"] == [],
+              (left["file"], left["voice"]))
+        check("the renamed essay's voice is unchanged",
+              live["voice"] == ["two.md"], live["voice"])
+
+
 def test_migration_is_additive() -> None:
     with world() as (db, _ms, ws):
         tables = {r["name"] for r in db.all(
@@ -822,6 +860,7 @@ def main() -> None:
              test_brief_cli,
              test_cli_end_to_end,
              test_a_rename_carries_the_workflow,
+             test_name_reuse_keeps_workflow_instances_with_their_workflow,
              test_migration_is_additive]
     for fn in tests:
         print(fn.__name__)
