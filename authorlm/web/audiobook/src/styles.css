@@ -554,3 +554,9 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .wf-gate{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
 .wf-gate>.wf-walk{align-self:stretch}
 .wf-unit.next{border-color:var(--band);border-width:2px}
+/* A walk unit folded to one line: label, state, and a one-line peek. */
+.wf-unit-line .wf-fold{align-items:center}
+.wf-unit-line .state{margin-left:auto}
+.wf-unit-line .wf-line-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-unit-line+.wf-unit{margin-top:4px}
+.wf-note .wf-fold-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

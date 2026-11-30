@@ -1353,6 +1353,29 @@ function LetterInForce({ v, run, busy, manuscript, toLetter }: {
   </div>;
 }
 
+// A walk unit's card, folded to one line unless it wants the owner's action
+// (`expanded`). Opening a folded one is a personal setting kept in browser
+// storage (`authorlm.wf.unitOpen.<ms>.<instance>.<step>.<label>`), so it
+// survives a reload; the value is the unit's state when it was opened, so
+// once the unit's state changes the card folds again by default.
+function WalkCard({ unit, expanded, openKey, children }: { unit: Unit; expanded: boolean; openKey: string; children: ReactNode }) {
+  const [openAt, setOpenAt] = useState(() => recall(openKey));
+  useEffect(() => { setOpenAt(recall(openKey)); }, [openKey]);
+  if (expanded) return <>{children}</>;
+  const open = openAt === unit.state;
+  const set = (b: boolean) => { const at = b ? unit.state : ""; remember(openKey, at); setOpenAt(at); };
+  const done = ["accepted", "rejected", "dropped", "edited", "passed"].includes(unit.state);
+  const peek = firstLine(unit.text ?? unit.before ?? "");
+  return <>
+    <div className="card wf-folded wf-unit-line" id={open ? undefined : `unit-${unit.label}`}>
+      <button className="wf-fold" aria-expanded={open} onClick={() => set(!open)}>
+        <span className="wf-fold-title"><span aria-hidden="true">{open ? "▾" : "▸"}</span> {unit.label}</span>
+        <span className={`state${done ? " done" : ""}`}>{STATE_WORDS[unit.state] || unit.state}</span>
+        {!open && peek && <span className="muted wf-fold-peek wf-line-peek">{peek}</span>}</button></div>
+    {open && children}
+  </>;
+}
+
 function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
   v: View; run: (m: string, p: Record<string, unknown>) => Promise<boolean>; busy: boolean; manuscript: string;
   showHidden: boolean; setShowHidden: (b: boolean) => void;
@@ -1390,24 +1413,29 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
   const after = focus ? all.slice(hi + 1) : [];
   const [showBefore, setShowBefore] = useOpen(`authorlm.wf.walkBefore.${manuscript}.${inst.id}.${inst.step}`, false);
   const [showAfter, setShowAfter] = useOpen(`authorlm.wf.walkAfter.${manuscript}.${inst.id}.${inst.step}`, false);
-  // A split paragraph's changes already ruled fold into one line between
-  // the paragraph's card and the change being worked, as the ruled
-  // paragraphs do above it. Opening it: browser storage, per step.
-  const [showRuled, setShowRuled] = useOpen(`authorlm.wf.walkRuled.${manuscript}.${inst.id}.${inst.step}`, false);
-  const firstPending = now.findIndex(u => u.state === "pending");
-  const ruledNow = focus && firstPending > 0 ? now.slice(0, firstPending).filter(u => !!u.parent && u.state !== "pending") : [];
-  const nowShown = now.filter(u => !ruledNow.includes(u));
-  const ruledAt = ruledNow.length ? nowShown.findIndex(u => u.label === ruledNow[0].parent) + 1 : 0;
   // "Work pN" goes on the next unworked unit's own card when that card is
   // in sight (the current position); otherwise on a card of its own there.
   const noPending = !units.some(u => u.state === "pending");
   const canWork = !!w.next && noPending;
   const workOnCard = canWork && now.some(u => u.label === w.next);
   const work = { label: w.next || "", go: () => void run("propose", {}) };
-  const unitForm = (u: Unit) => <UnitForm key={u.label} unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
+  // Only the cards that want the owner's action now stay open (owner:
+  // "the only card that should be open is one that requires my action right
+  // now, and the other card should be collapsed"): a unit waiting for a
+  // ruling, a split paragraph while some of its changes wait, the next
+  // unworked unit when nothing waits (it carries Work pN), and in the
+  // beats walk an open unit (each has its own Keep, Cut or Ask). Every
+  // other unit is a one-line summary that opens the full card.
+  const needsAction = (u: Unit) => u.state === "pending"
+    || (u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))
+    || (canWork && u.label === w.next)
+    || (w.mode === "beats" && u.state === "open");
+  const unitForm = (u: Unit) => <WalkCard key={u.label} unit={u} expanded={needsAction(u)}
+    openKey={`authorlm.wf.unitOpen.${manuscript}.${inst.id}.${inst.step}.${u.label}`}>
+    <UnitForm unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
       manuscript={manuscript} busy={busy} run={runWalk} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id}
       parentSaid={u.parent ? all.find(x => x.label === u.parent)?.form?.text || "" : ""}
-      work={workOnCard && u.label === w.next ? work : undefined} />;
+      work={workOnCard && u.label === w.next ? work : undefined} /></WalkCard>;
   const tops = all.filter(u => !u.parent);
   const ruledTops = tops.filter(u => u.state !== "open" && u.state !== "pending"
     && !(u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))).length;
@@ -1465,13 +1493,7 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
         <span className="wf-fold-title"><span aria-hidden="true">{showBefore ? "▾" : "▸"}</span> {before.length} {w.unit}(s) before this one</span>
         <span className="muted wf-fold-peek">{span(before)}</span></button></div>}
     {showBefore && before.map(unitForm)}
-    {nowShown.slice(0, ruledAt).map(unitForm)}
-    {ruledNow.length > 0 && <div className="card wf-folded">
-      <button className="wf-fold" aria-expanded={showRuled} onClick={() => setShowRuled(!showRuled)}>
-        <span className="wf-fold-title"><span aria-hidden="true">{showRuled ? "▾" : "▸"}</span> {ruledNow.length} change(s) ruled</span>
-        <span className="muted wf-fold-peek">{span(ruledNow)}</span></button></div>}
-    {showRuled && ruledNow.map(unitForm)}
-    {nowShown.slice(ruledAt).map(unitForm)}
+    {now.map(unitForm)}
     {/* What moves the walk on, in the current position: "Work pN" when its
         unit's card is not in sight, the beat buttons, the end of the walk. */}
     {((canWork && !workOnCard) || w.end || (w.mode === "beats" && !w.concluded)) && <div className="card devedit-actions wf-walk-next">

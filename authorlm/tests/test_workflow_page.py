@@ -1811,9 +1811,15 @@ def test_walk_layout_on_the_phone() -> None:
     check("with that card out of sight, it sits in the current position, before the unworked fold",
           walk.index('className="card devedit-actions wf-walk-next"') < walk.index("not yet worked</span>")
           and "canWork && !workOnCard" in walk)
-    check("a split paragraph's ruled changes fold into one line, and survive a reload",
-          "authorlm.wf.walkRuled." in walk and "change(s) ruled" in walk
-          and "aria-expanded={showRuled}" in walk)
+    card = wf[wf.index("function WalkCard"):wf.index("function WalkStep")]
+    check("only the cards that want the owner's action stay open; the rest fold to one line",
+          'const needsAction = (u: Unit) => u.state === "pending"' in walk
+          and "<WalkCard key={u.label} unit={u} expanded={needsAction(u)}" in walk
+          and "if (expanded) return <>{children}</>;" in card)
+    check("a card the owner opens stays open after a reload until its unit's state changes",
+          "authorlm.wf.unitOpen.${manuscript}.${inst.id}.${inst.step}.${u.label}" in walk
+          and "const open = openAt === unit.state;" in card
+          and "remember(openKey, at)" in card and "aria-expanded={open}" in card)
     check("the engine's note is on the split paragraph's card, folded, not on each change",
           "authorlm.wf.splitNote." in form and "aria-expanded={noteOpen}" in form
           and "form.text !== parentSaid" in form)
