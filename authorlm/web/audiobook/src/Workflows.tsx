@@ -1366,18 +1366,21 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
   const ruledTops = tops.filter(u => u.state !== "open" && u.state !== "pending"
     && !(u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))).length;
   const working = v.job?.state === "running";
+  // After a ruling the next unit comes on its own, drafted ahead by the
+  // server (workflow_page.draft_ahead), at the filters and in construction.
+  const autoWalk = (inst.step === "filters" || inst.step === "construction") && w.mode !== "beats";
   const autoNext = useRef(false);
   const runWalk = async (m: string, p: Record<string, unknown>) => {
     const ok = await run(m, p);
-    if (ok && oneAtATime && m === "act" && ["accept", "reject", "edit", "keep", "cut"].includes(String(p.action)))
+    if (ok && autoWalk && m === "act" && ["accept", "reject", "edit", "keep", "cut"].includes(String(p.action)))
       autoNext.current = true;
     return ok;
   };
   useEffect(() => {
-    if (!oneAtATime || !autoNext.current || busy || working || pendingNow || !w.next) return;
+    if (!autoWalk || !autoNext.current || busy || working || pendingNow || !w.next) return;
     autoNext.current = false;
     void run("propose", {});
-  }, [oneAtATime, busy, working, pendingNow, w.next, run]);
+  }, [autoWalk, busy, working, pendingNow, w.next, run]);
   return <>
     <div className="card muted">
       {w.mode === "beats" ? `Beat by beat: each beat's plan, then its new text ${inst.unit === "section" ? "whole" : "paragraph by paragraph"}, inserted; the old text stays until you rule what each beat supersedes.`
@@ -1402,7 +1405,7 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
     </div>}
     {inst.step === "filters" && (v.unplaced || []).length > 0 && <div className="card muted">
       Accepted at the wrap-up but not found in the essay, so not placed: {(v.unplaced || []).map(u => `${u.label} (“${u.text}”)`).join("; ")}.</div>}
-    {oneAtATime && <div className="card muted wf-progress">
+    {autoWalk && <div className="card muted wf-progress">
       {ruledTops} of {tops.length} {w.unit}s ruled.
       {working && <> <b>Working {w.next || "the next " + w.unit}…</b></>}
       {!working && pendingNow && v.ahead && <> {v.ahead.label} {v.ahead.state === "ready" ? "is drafted and shows as soon as you rule." : "is being drafted meanwhile."}</>}</div>}
