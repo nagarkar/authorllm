@@ -1829,7 +1829,7 @@ def test_walk_layout_on_the_phone() -> None:
     check("the lint step names a section without its Markdown marks",
           "export const plainHeading" in lint and "plainHeading(f.heading)" in lint)
     check("the gate says what waits once, with a jump to the unit to work",
-          '.replace(/^the [\\w-]+ waits:\\s*/i, "")' in wf and "Go to {current}</button>" in wf)
+          "/\\bwaits\\b/i.test(view.gate)" in wf and "Go to {current}</button>" in wf)
     check("one primary action: Send and Land now are primary only when they are the thing to do",
           'className={`pill${(draft || "").trim() ? " on" : ""}`}' in wf
           and 'className={`pill${v.gate ? "" : " on"}`}' in wf)

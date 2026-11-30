@@ -1815,12 +1815,15 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
         </div>}
         {instanceId && !here && !error && <div className="muted">Loading the workflow…</div>}
         {here && view && inst && inst.step !== "done" && <div className="wf-gate">
-          {view.gate ? <span className="muted">{STEP_WORDS[view.next_step || ""]} waits: {view.gate.replace(/^the [\w-]+ waits:\s*/i, "")}</span>
+          {/* The server's gate already says what waits ("the wrap-up waits: …",
+              "lint waits: …"): shown once, capitalised, not prefixed again. */}
+          {view.gate ? <span className="muted">{/\bwaits\b/i.test(view.gate) ? view.gate.charAt(0).toUpperCase() + view.gate.slice(1)
+              : `${STEP_WORDS[view.next_step || ""]} waits: ${view.gate}`}</span>
             : <button className="pill on" disabled={busy} onClick={() => void run("advance", {})}>On to {STEP_WORDS[view.next_step || ""]}</button>}
           {/* The unit to work now, one tap away from the top of the page:
               the first screen is the navigation, the work sits below it. */}
           {view.gate && shownStep === inst.step && current &&
-            <button className="pill on" onClick={() => (document.getElementById(`unit-${current}`) || document.querySelector(".wf-walk-next, .wf-progress"))?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+            <button className="pill on" onClick={() => (document.getElementById(`unit-${current}`) || document.querySelector(".wf-walk-next") || document.querySelector(".wf-progress"))?.scrollIntoView({ behavior: "smooth", block: "start" })}>
               Go to {current}</button>}
           {/* Always in sight from the start to the end of construction, beside
               the button that moves on, not inside the switch panel below. */}

@@ -560,3 +560,4 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .wf-unit-line .wf-line-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wf-unit-line+.wf-unit{margin-top:4px}
 .wf-note .wf-fold-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-walk-next{scroll-margin-top:84px}
