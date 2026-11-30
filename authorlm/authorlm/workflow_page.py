@@ -936,7 +936,9 @@ def _send(db: Database, manuscript: dict, inst: dict, action: str,
 _SECTION = re.compile(
     r"^\s*(?:#+\s*)?[*_]{0,2}(findings|keep|passes|paragraph notes|blurbs)"
     r"[*_]{0,2}\s*:?[*_]{0,2}\s*(.*)$", re.I)
-_FINDING = re.compile(r"^(\s*)(#{1,4}\s*)?(?:\*\*)?(finding\s+)?(\d+)[.):]\s*(.*)$", re.I)
+# "F3." names a finding as "Finding 3" does: a claude-headless letter headed
+# its findings "**F1. …**", and all but one were lost (Rebirth, 2026-11-29).
+_FINDING = re.compile(r"^(\s*)(#{1,4}\s*)?(?:\*\*)?(finding\s+|F(?=\d))?(\d+)[.):]\s*(.*)$", re.I)
 _FIELD = re.compile(r"^\s*[-*]?\s*\*{0,2}(where|what is wrong|why it matters|"
                     r"direction|tier|continues)\s*:\*{0,2}\s*(.*)$", re.I)
 _FIELD_KEY = {"where": "where", "what is wrong": "what",
