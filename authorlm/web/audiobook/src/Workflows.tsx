@@ -949,6 +949,24 @@ function PromoteCard({ v, run, asking, manuscript }: {
   );
 }
 
+// A fold the owner opens or closes; only a choice that differs from the
+// default is stored, so a section folds again by default at a later step.
+function useOpen(key: string, dflt: boolean): [boolean, (b: boolean) => void] {
+  const read = () => { const r = recall(key); return r ? r === "1" : dflt; };
+  const [open, setOpen] = useState<boolean>(read);
+  useEffect(() => { setOpen(read()); }, [key]);  // eslint-disable-line react-hooks/exhaustive-deps
+  return [open, (b: boolean) => { remember(key, b === dflt ? "" : b ? "1" : "0"); setOpen(b); }];
+}
+
+function span(us: { label: string }[]): string {
+  return us.length === 1 ? us[0].label : `${us[0].label}–${us[us.length - 1].label}`;
+}
+
+function firstLine(text: string): string {
+  const line = (text || "").trim().split("\n")[0];
+  return line.length > 120 ? line.slice(0, 117) + "…" : line;
+}
+
 function BriefCard({ v, run, asking, manuscript }: {
   v: View; run: (m: string, p: Record<string, unknown>) => Promise<boolean>; asking: boolean; manuscript: string;
 }) {
@@ -957,6 +975,7 @@ function BriefCard({ v, run, asking, manuscript }: {
   const [draft, setDraftState] = useState<string | null>(() => { const d = recall(key); return d ? d : null; });
   const setDraft = (d: string | null) => { remember(key, d ?? ""); setDraftState(d); };
   useEffect(() => { const d = recall(key); setDraftState(d ? d : null); }, [key]);
+  const [shown, setShown] = useOpen(`authorlm.wf.briefOpen.${manuscript}.${inst.id}.${inst.step}`, false);
   const open = inst.step !== "done";
   const turnRunning = v.job?.state === "running";
   const changes = v.decisions.filter(d => d.kind === "brief-change");
@@ -964,9 +983,23 @@ function BriefCard({ v, run, asking, manuscript }: {
   if (!open && !inst.brief) return null;
   const editing = open && draft !== null;
   const unchanged = editing && draft.trim() === (inst.brief || "").trim();
+  // Past the start step the brief is read, not worked, so it folds to one
+  // line (owner, 2026-11-29: "The letter should be collapsed so that I don't
+  // have to scroll through the whole thing, along with any other sections
+  // that are not in the present stage"). Opening it is a personal setting
+  // and survives a reload: browser storage, per instance and step.
+  const folds = inst.step !== "start" && !editing && !!inst.brief;
+  if (folds && !shown) return (
+    <div className="card wf-brief wf-folded">
+      <button className="wf-fold" aria-expanded={false} onClick={() => setShown(true)}>
+        <span className="wf-fold-title">▸ The brief</span>
+        <span className="muted wf-fold-peek">{firstLine(inst.brief)}</span></button>
+    </div>);
   return (
     <div className="card wf-brief">
-      <div className="card-head"><span>The brief</span>
+      <div className="card-head">{folds
+          ? <button className="wf-fold" aria-expanded={true} onClick={() => setShown(false)}><span className="wf-fold-title">▾ The brief</span></button>
+          : <span>The brief</span>}
         {open && !editing && <button className="pill" onClick={() => setDraft(inst.brief || "")}>Edit</button>}</div>
       {!editing && (inst.brief ? <p className="wf-brief-text">{inst.brief}</p>
         : <p className="muted">No brief yet: say what to build or improve, and what to take into account.</p>)}
@@ -1311,6 +1344,24 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
     ? all.filter(u => u.state === "pending"
         || (u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending")))
     : all;
+  // Construction shows the paragraph being worked; the ruled paragraphs
+  // before it and the unworked ones after it fold into two lines (owner,
+  // 2026-11-29, as for the brief above). Beats keep their own layout.
+  const focus = inst.step === "construction" && w.mode !== "beats" && !oneAtATime;
+  const isNow = (u: Unit) => u.state === "pending"
+    || (u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))
+    || (!!u.parent && stateOf(u.parent) === "split" && u.state === "pending");
+  let lo = all.findIndex(isNow), hi = lo;
+  if (lo >= 0) { for (let i = all.length - 1; i >= lo; i--) if (isNow(all[i])) { hi = i; break; } }
+  else { lo = all.findIndex(u => u.label === w.next); hi = lo; }
+  if (lo < 0) { lo = all.length; hi = all.length - 1; }
+  const before = focus ? all.slice(0, lo) : [];
+  const now = focus ? all.slice(lo, hi + 1) : units;
+  const after = focus ? all.slice(hi + 1) : [];
+  const [showBefore, setShowBefore] = useOpen(`authorlm.wf.walkBefore.${manuscript}.${inst.id}.${inst.step}`, false);
+  const [showAfter, setShowAfter] = useOpen(`authorlm.wf.walkAfter.${manuscript}.${inst.id}.${inst.step}`, false);
+  const unitForm = (u: Unit) => <UnitForm key={u.label} unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
+      manuscript={manuscript} busy={busy} run={runWalk} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id} />;
   const tops = all.filter(u => !u.parent);
   const ruledTops = tops.filter(u => u.state !== "open" && u.state !== "pending"
     && !(u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))).length;
@@ -1355,8 +1406,17 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
       {ruledTops} of {tops.length} {w.unit}s ruled.
       {working && <> <b>Working {w.next || "the next " + w.unit}…</b></>}
       {!working && pendingNow && v.ahead && <> {v.ahead.label} {v.ahead.state === "ready" ? "is drafted and shows as soon as you rule." : "is being drafted meanwhile."}</>}</div>}
-    {units.map(u => <UnitForm key={u.label} unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
-      manuscript={manuscript} busy={busy} run={runWalk} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id} />)}
+    {before.length > 0 && <div className="card wf-folded">
+      <button className="wf-fold" aria-expanded={showBefore} onClick={() => setShowBefore(!showBefore)}>
+        <span className="wf-fold-title">{showBefore ? "▾" : "▸"} {before.length} {w.unit}(s) before this one</span>
+        <span className="muted wf-fold-peek">{span(before)}</span></button></div>}
+    {showBefore && before.map(unitForm)}
+    {now.map(unitForm)}
+    {after.length > 0 && <div className="card wf-folded">
+      <button className="wf-fold" aria-expanded={showAfter} onClick={() => setShowAfter(!showAfter)}>
+        <span className="wf-fold-title">{showAfter ? "▾" : "▸"} {after.length} {w.unit}(s) not yet worked</span>
+        <span className="muted wf-fold-peek">{span(after)}</span></button></div>}
+    {showAfter && after.map(unitForm)}
     {(w.end || (w.next && !units.some(u => u.state === "pending")) || (w.mode === "beats" && !w.concluded)) && <div className="card devedit-actions">
       {w.next && !units.some(u => u.state === "pending") &&
         <button className="pill on" disabled={busy} onClick={() => void run("propose", {})}>{busy ? "Asking…" : `Work ${w.next}`}</button>}
