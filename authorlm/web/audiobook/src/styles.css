@@ -515,3 +515,9 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .wf-verdict.open{color:var(--muted);font-weight:600}
 .pill.wf-chosen{font-weight:700;background:var(--good);color:var(--panel);border-color:var(--good)}
 .wf-all-decided{font-weight:700;margin:4px 0 8px}
+/* A section outside the present stage folds to one line (owner, 2026-11-29: "The letter should be collapsed so that I don't have to scroll through the whole thing"). */
+.wf-folded{padding:0}
+.wf-fold{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;width:100%;min-height:44px;padding:10px 14px;background:none;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.wf-fold-title{font-weight:600}
+.wf-fold-peek{flex:1 1 12em;min-width:0;overflow-wrap:anywhere}
+.wf-brief .card-head .wf-fold{width:auto;padding:0;min-height:40px}
