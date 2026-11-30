@@ -561,3 +561,27 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .wf-unit-line+.wf-unit{margin-top:4px}
 .wf-note .wf-fold-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wf-walk-next{scroll-margin-top:84px}
+/* The navigation folded to one line once an instance is open. */
+.wf-nav-line{align-items:center;padding:6px 2px;flex-wrap:nowrap;font-size:16px}
+.wf-nav-now{flex:1 1 auto;min-width:0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-nav-change{flex:none;font-size:14px}
+/* One Listen button; its menu is a list in the card, never a floating layer that could run off a phone screen. */
+.wf-listen-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.wf .wf-listen .pill{min-height:44px}
+.wf-listen-menu{display:flex;flex-direction:column;width:100%;max-width:22rem;border:1.5px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.wf-listen-item{min-height:44px;padding:10px 14px;background:none;border:0;border-top:1px solid var(--line);color:var(--ink);font:inherit;font-size:15px;text-align:left;cursor:pointer}
+.wf-listen-item:first-child{border-top:0}
+.wf-listen-item:hover{background:var(--ground)}
+.wf-listen-item:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+/* A change's reason that folds: one line closed, the full text open. */
+.wf-reason-folds{padding:0}
+.wf-reason-folds .wf-fold{padding:8px 10px;align-items:center}
+.wf-reason-folds.folded .wf-fold{flex-wrap:nowrap}
+.wf-reason-folds .wf-line-peek{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-reason-text{padding:0 10px 8px}
+/* The discussion folded behind Discuss… */
+.wf-discuss-folded{padding-top:8px}
+.wf .wf-discuss-open{min-height:44px;padding:8px 18px}
+.wf-discuss-close{padding:6px 0}
+.wf .wf-reason-fold:focus-visible,.wf .wf-nav-line:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.wf-reason-folds .wf-fold-title{flex:none;white-space:nowrap}

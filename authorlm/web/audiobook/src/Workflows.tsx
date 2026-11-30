@@ -558,8 +558,17 @@ const TEXT_PARTS: [string, string[]][] = [
 ];
 const PLAN_PARTS: [string, string[]][] = [["Listen", ["after"]]];
 
-function ListenBar({ before, reason, after, manuscript, plan = false }: { before: string; reason: string; after: string; manuscript: string; plan?: boolean }) {
+// One Listen button (owner approved, 2026-11-30: six Listen buttons over
+// three rows become one): with several parts to read it opens a menu of the
+// same choices, Stop among them; with one part it plays at once. While
+// something plays or is prepared, Stop also sits beside it. Whether the
+// menu is open is kept in browser storage per unit (`menuKey`,
+// `authorlm.wf.listenMenu.<ms>.<instance>.<label>`), so it survives a
+// reload; choosing an item closes it.
+function ListenBar({ before, reason, after, manuscript, plan = false, menuKey }: { before: string; reason: string; after: string; manuscript: string; plan?: boolean; menuKey: string }) {
   const [busy, setBusy] = useState("");
+  const [menu, setMenu] = useOpen(menuKey, false);
+  const [playing, setPlaying] = useState(false);
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   const player = useRef<HTMLAudioElement>(null);
@@ -578,7 +587,10 @@ function ListenBar({ before, reason, after, manuscript, plan = false }: { before
     if (voice === BROWSER) {
       try {
         speechSynthesis.cancel();
-        for (const w of segs) for (const t of words[w]) speechSynthesis.speak(new SpeechSynthesisUtterance(t));
+        const all = segs.flatMap(w => words[w]).map(t => new SpeechSynthesisUtterance(t));
+        all[all.length - 1].onend = () => setPlaying(false);
+        all.forEach(u => speechSynthesis.speak(u));
+        setPlaying(true);
       } catch { setError("This browser cannot speak."); }
       return;
     }
@@ -591,17 +603,28 @@ function ListenBar({ before, reason, after, manuscript, plan = false }: { before
       });
       if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || "Could not read it aloud.");
       setUrl(URL.createObjectURL(await response.blob()));
+      setPlaying(true);
     } catch (err) { setError((err as Error).message); }
     finally { setBusy(""); }
   };
+  const stop = () => { try { speechSynthesis.cancel(); } catch { /* none */ } player.current?.pause(); setUrl(""); setPlaying(false); };
+  const pick = (label: string, which: string[]) => { setMenu(false); void play(label, which); };
+  if (!parts.length) return null;
+  const single = parts.length === 1;
   return (
     <div className="wf-listen">
-      {parts.map(([label, which]) => (
-        <button key={label} className="pill" disabled={!!busy} onClick={() => void play(label, which)}>
-          {busy === label ? "Preparing…" : `▶ ${label}`}</button>
-      ))}
-      <button className="pill" onClick={() => { try { speechSynthesis.cancel(); } catch { /* none */ } player.current?.pause(); setUrl(""); }}>■ Stop</button>
-      {url && <audio ref={player} src={url} controls aria-label="Read aloud" />}
+      <div className="wf-listen-row">
+        {single
+          ? <button className="pill" disabled={!!busy} onClick={() => void play(parts[0][0], parts[0][1])}>{busy ? "Preparing…" : "▶ Listen"}</button>
+          : <button className="pill wf-listen-menu-btn" aria-haspopup="menu" aria-expanded={menu} disabled={!!busy}
+              onClick={() => setMenu(!menu)}>{busy ? `Preparing ${busy.toLowerCase()}…` : <>▶ Listen <span aria-hidden="true">{menu ? "▴" : "▾"}</span></>}</button>}
+        {(playing || !!busy) && <button className="pill" onClick={stop}>■ Stop</button>}
+      </div>
+      {!single && menu && <div className="wf-listen-menu" role="menu" aria-label="Listen to">
+        {parts.map(([label, which]) => <button key={label} role="menuitem" className="wf-listen-item" onClick={() => pick(label, which)}>▶ {label}</button>)}
+        <button role="menuitem" className="wf-listen-item" onClick={() => { setMenu(false); stop(); }}>■ Stop</button>
+      </div>}
+      {url && <audio ref={player} src={url} controls aria-label="Read aloud" onEnded={() => setPlaying(false)} />}
       {error && <span className="bad">{error}</span>}
     </div>
   );
@@ -649,10 +672,17 @@ function useElapsed(job: Job | null): number {
 // with "thinking…" and its time, so it survives a reload; the reply takes
 // its place in the thread when the turn ends. The unsent draft is kept
 // until the server has taken it (see the header).
-function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, placeholder, children }: {
+// Under a unit (`openKey` set) the discussion folds behind "Discuss…"
+// (owner approved, 2026-11-30: the box was open on every card). It is open
+// by default once there is something in it: a message, a turn running or
+// failed, or an unsent draft; folded, the button counts the messages.
+// Opening or closing it is kept in browser storage per unit (`openKey`,
+// `authorlm.wf.discussOpen.<ms>.<instance>.<label>`), so it survives a
+// reload. The letter's discussion has no `openKey` and is always open.
+function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, placeholder, openKey, children }: {
   items: Said[]; job: Job | null; mine: (j: Job) => boolean; send: (text: string) => Promise<boolean>;
   run: (m: string, p: Record<string, unknown>) => Promise<boolean>; dismiss: () => void;
-  busy: boolean; draftKey: string; placeholder: string; children?: ReactNode;
+  busy: boolean; draftKey: string; placeholder: string; openKey?: string; children?: ReactNode;
 }) {
   const [draft, setDraftState] = useState(() => recall(draftKey));
   const setDraft = (d: string) => { remember(draftKey, d); setDraftState(d); };
@@ -661,7 +691,14 @@ function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, plac
   const ours = job && mine(job) ? job : null;
   const elapsed = useElapsed(ours);
   const said = String(ours?.params?.text ?? "");
+  const [shown, setShown] = useOpen(openKey || "", items.length > 0 || !!ours || !!(draft || "").trim());
+  if (openKey && !shown) return <div className="wf-discuss wf-discuss-folded">
+    <button className="pill wf-discuss-open" aria-expanded={false} onClick={() => setShown(true)}>
+      Discuss…{items.length ? ` (${items.length} message${items.length === 1 ? "" : "s"})` : ""}</button>
+  </div>;
   return <div className="wf-discuss">
+    {openKey && <button className="wf-fold wf-discuss-close" aria-expanded={true} onClick={() => setShown(false)}>
+      <span className="wf-fold-title"><span aria-hidden="true">▾</span> Discussion</span></button>}
     {items.map(d => <div key={d.seq} className={`wf-turn${d.earlier ? " muted" : ""}`}>
       {d.earlier && <span className="muted">(about an earlier letter) </span>}
       {d.author && <p><b>You:</b> {d.author}</p>}{d.reply && <div className="wf-said"><b>Editor:</b><Said text={d.reply} /></div>}
@@ -693,7 +730,7 @@ function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, plac
 
 // ------------------------------------------------------------- unit form
 
-function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHidden, setShowHidden, job, inst, parentSaid = "", work }: {
+function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHidden, setShowHidden, job, inst, parentSaid = "", work, reasonFull = true }: {
   unit: Unit; newEssay: boolean; blurbs: Blurb[]; tags: string[]; manuscript: string; busy: boolean;
   run: (method: string, params: Record<string, unknown>) => Promise<boolean>;
   showHidden: boolean; setShowHidden: (v: boolean) => void; job: Job | null; inst: string;
@@ -704,6 +741,9 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
   // up at the bottom instead of next to or on the same card as the P3
   // paragraph"): set by the walk for its next unworked unit.
   work?: { label: string; go: () => void };
+  // A change of a split paragraph: its reason shows in full by default only
+  // on the first change still waiting; on the others it is one folded line.
+  reasonFull?: boolean;
 }) {
   const form = unit.form;
   // An unsaved edit of this unit's form, in localStorage per manuscript,
@@ -774,6 +814,11 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
   // to its first line here and is not repeated on the changes.
   // Opening it is a personal setting: browser storage, per unit.
   const [noteOpen, setNoteOpen] = useOpen(`authorlm.wf.splitNote.${manuscript}.${inst}.${unit.label}`, false);
+  // The changes of a split paragraph often carry the same long reason
+  // (owner approved, 2026-11-30): in full on the first change waiting, one
+  // folded line on the others. Opening or closing it is kept in browser
+  // storage per unit (`authorlm.wf.reasonOpen.<ms>.<instance>.<label>`).
+  const [reasonOpen, setReasonOpen] = useOpen(`authorlm.wf.reasonOpen.${manuscript}.${inst}.${unit.label}`, reasonFull);
   if (unit.state === "split") return <div className="card wf-unit split" id={`unit-${unit.label}`}>
     <div className="card-head"><span>{title}</span><span className="state">{STATE_WORDS.split}</span></div>
     <p className="muted">{(unit.children || []).length} changes proposed here, each its own form below{form?.reason && !(unit.children || []).length ? `: ${form.reason}` : "."}</p>
@@ -790,7 +835,13 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {form?.engine && <span className="muted">{form.engine}{form.model ? ` (${form.model})` : ""}</span>}</div>
       {pending && form && <>
         {/* The reason sits above the new text (Q16). */}
-        <div className="wf-reason"><b>Reason:</b> {form.reason || <i className="muted">(none given)</i>}</div>
+        {unit.parent && form.reason
+          ? <div className={`wf-reason wf-reason-folds${reasonOpen ? "" : " folded"}`}>
+              <button className="wf-fold wf-reason-fold" aria-expanded={reasonOpen} onClick={() => setReasonOpen(!reasonOpen)}>
+                <span className="wf-fold-title"><span aria-hidden="true">{reasonOpen ? "▾" : "▸"}</span> Reason</span>
+                {!reasonOpen && <span className="wf-fold-peek wf-line-peek">{plainLine(form.reason)}</span>}</button>
+              {reasonOpen && <div className="wf-reason-text">{form.reason}</div>}</div>
+          : <div className="wf-reason"><b>Reason:</b> {form.reason || <i className="muted">(none given)</i>}</div>}
         {form.text && form.text !== parentSaid && <Said className="muted wf-said" text={form.text} />}
         {form.unapplied && <div className="bad">Cannot be applied as proposed: {form.unapplied}. Redo or edit it.</div>}
         {mode === "edit" && inline ? <FormEditor value={text} onChange={setText} onSave={() => void saveEdit()}
@@ -798,7 +849,8 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
           : byChanges ? <Changes unit={unit} changes={form.changes || []} />
           : noOriginal ? <p className="devedit-diff"><ins className="add">{form.proposed}</ins></p>
           : <Diff before={unit.before} after={form.proposed} />}
-        <ListenBar before={unit.before} reason={form.reason} after={form.proposed} manuscript={manuscript} plan={unit.kind === "plan"} />
+        <ListenBar before={unit.before} reason={form.reason} after={form.proposed} manuscript={manuscript} plan={unit.kind === "plan"}
+          menuKey={`authorlm.wf.listenMenu.${manuscript}.${inst}.${unit.label}`} />
       </>}
       {!pending && <>
         {unit.state === "open" && kept && <div className="muted wf-where">No beat's plan claimed this paragraph: keep it, cut it or move it.</div>}
@@ -907,6 +959,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         send={text => run("discuss", { label: unit.label, text })}
         dismiss={() => job && void run("job_dismiss", { job: job.id })}
         draftKey={`authorlm.wf.discuss.${manuscript}.${inst}.${unit.label}`}
+        openKey={`authorlm.wf.discussOpen.${manuscript}.${inst}.${unit.label}`}
         placeholder={unit.kind === "plan" ? "Discuss this plan with the engine…" : "Discuss this with the engine…"}>
         {!mode && canRedo && fresh.length > 0 && <div className="devedit-actions">
           <button className="pill" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "redo", blurbs: [], free: "", with_discussion: true })}>
@@ -983,10 +1036,12 @@ function PromoteCard({ v, run, asking, manuscript }: {
 
 // A fold the owner opens or closes; only a choice that differs from the
 // default is stored, so a section folds again by default at a later step.
+// A default that moves (a change becomes the first one waiting, a
+// discussion gets its first message) is followed unless a choice is stored.
 function useOpen(key: string, dflt: boolean): [boolean, (b: boolean) => void] {
   const read = () => { const r = recall(key); return r ? r === "1" : dflt; };
   const [open, setOpen] = useState<boolean>(read);
-  useEffect(() => { setOpen(read()); }, [key]);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setOpen(read()); }, [key, dflt]);  // eslint-disable-line react-hooks/exhaustive-deps
   return [open, (b: boolean) => { remember(key, b === dflt ? "" : b ? "1" : "0"); setOpen(b); }];
 }
 
@@ -1438,11 +1493,14 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
     || (u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))
     || (canWork && u.label === w.next)
     || (w.mode === "beats" && u.state === "open");
+  // The first change of a split paragraph still waiting for the owner.
+  const firstWaiting = (parent: string) => (all.find(x => x.label === parent)?.children || []).find(c => stateOf(c) === "pending");
   const unitForm = (u: Unit) => <WalkCard key={u.label} unit={u} expanded={needsAction(u)}
     openKey={`authorlm.wf.unitOpen.${manuscript}.${inst.id}.${inst.step}.${u.label}`}>
     <UnitForm unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
       manuscript={manuscript} busy={busy} run={runWalk} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id}
       parentSaid={u.parent ? all.find(x => x.label === u.parent)?.form?.text || "" : ""}
+      reasonFull={!u.parent || firstWaiting(u.parent) === u.label}
       work={workOnCard && u.label === w.next ? work : undefined} /></WalkCard>;
   const tops = all.filter(u => !u.parent);
   const ruledTops = tops.filter(u => u.state !== "open" && u.state !== "pending"
@@ -1750,6 +1808,13 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
     finally { setBusy(false); }
   }, [transport, view, loadView, loadOv]);
 
+  // Once a workflow instance is open, the essay, workflow and step
+  // drop-downs fold into one line naming all three (owner approved,
+  // 2026-11-30: they filled the first phone screen); a tap opens them.
+  // Opening them is a personal setting, kept in browser storage per
+  // manuscript (`authorlm.wf.navOpen.<ms>`), so it survives a reload; the
+  // choices themselves stay in the URL hash.
+  const [navOpen, setNavOpen] = useOpen(`authorlm.wf.navOpen.${manuscript}`, false);
   if (!ov) return <div className="card">{error ? <span className="bad">{error}</span> : "Loading workflows…"}</div>;
   const inst = view?.instance;
   const shownStep = route.step && inst && ov.steps.indexOf(route.step) <= ov.steps.indexOf(inst.step) ? route.step : inst?.step || "";
@@ -1775,11 +1840,17 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
   // The unit waiting for the owner (or, with none, the walk's next one).
   const workUnits = [...(view?.walk?.units || []), ...(view?.wrapup?.items || [])];
   const current = workUnits.find(u => u.state === "pending")?.label || view?.walk?.next || "";
+  const navFolded = here && !!inst && !navOpen;
 
   return (
     <div className="wf">
       {error && <div className="status bad">{error}</div>}
       <div className="card wf-nav">
+        {here && inst && <button className="wf-fold wf-nav-line" aria-expanded={!navFolded} onClick={() => setNavOpen(navFolded)}>
+          <span aria-hidden="true">{navFolded ? "▸" : "▾"}</span>
+          <span className="wf-nav-now">{short(inst.file)} · {inst.kind} #{inst.number} · {STEP_WORDS[shownStep] || shownStep}</span>
+          <span className="muted wf-nav-change">{navFolded ? "Change" : "Close"}</span></button>}
+        {!navFolded && <>
         <label className="wf-field">Essay
           <select value={route.essay} aria-label="Essay" onChange={e => onRoute({ essay: e.target.value, instance: "", step: "" })}>
             {!route.essay && <option value="">Choose an essay — {inProgress.length} in progress</option>}
@@ -1813,6 +1884,7 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
             </select>
           </label>}
         </div>}
+        </>}
         {instanceId && !here && !error && <div className="muted">Loading the workflow…</div>}
         {here && view && inst && inst.step !== "done" && <div className="wf-gate">
           {/* The server's gate already says what waits ("the wrap-up waits: …",
