@@ -405,6 +405,91 @@ def test_discarded_on_redo_discussion_principle() -> None:
         check("no session was ever in two turns at once", not ENGINE.overlaps)
 
 
+def _split_p1(ws: str) -> str:
+    """Construction with p1's proposal split into three changes, p2
+    drafted ahead."""
+    from test_workflow_changes import change
+    iid = call(ws, "start", essay="one", kind="refine")["id"]
+    call(ws, "skip", id=iid, reason="No letter this time.", to="construction")
+    FAKE.queue.append({"changes": [change("replace", original="first", text="1st"),
+                                   change("insert", where="end", text="A close."),
+                                   change("insert", where="start", text="An opening.")],
+                       "reason": "copyedit: three changes"})
+    page(ws, "propose", id=iid)
+    settle(ws, iid)
+    check("split: p1's changes wait and p2 is drafted ahead",
+          _ahead_state(ws, iid) == [("p2", "done")], _ahead_state(ws, iid))
+    return iid
+
+
+def _discuss(ws: str, iid: str, label: str, reply: dict) -> dict:
+    FAKE.queue.append(reply)
+    page(ws, "discuss", id=iid, label=label, text="About this change.")
+    settle(ws, iid)
+    return call(ws, "instance", id=iid)
+
+
+REVISED = {"text": "I have revised the proposal.", "reason": "copyedit: his word",
+           "changes": [{"kind": "insert", "original": "", "where": "end",
+                        "quote": "", "text": "A better close."}]}
+
+
+def test_revised_by_discussion_drafts_the_next() -> None:
+    """A discussion that revises the form waiting settles it as its next
+    form would (owner: "in the normal case when I don't have any feedback
+    on P2 or I accept P2 or I edit and accept P2, that means that you
+    should be able to work on P3 without me having to say work on P3"):
+    the draft made on the old form is dropped and the next unit is
+    drafted on the new one, for one form and for one change of a split
+    unit alike."""
+    with fresh_world() as (ws, _root):
+        iid = call(ws, "start", essay="one", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="No letter this time.", to="construction")
+        page(ws, "propose", id=iid)
+        settle(ws, iid)
+        v = _discuss(ws, iid, "p1", {**REVISED, "changes": [], "proposed": "A new p1."})
+        check("one unit revised by a discussion: p2 is drafted again on it",
+              _ahead_state(ws, iid) == [("p2", "discarded"), ("p2", "done")]
+              and units(v)["p1"]["form"]["proposed"] == "A new p1."
+              and v["ahead"]["label"] == "p2", _ahead_state(ws, iid))
+
+    with fresh_world() as (ws, _root):
+        iid = _split_p1(ws)
+        v = _discuss(ws, iid, "p1:c2", REVISED)
+        check("a change of a split unit revised by a discussion: p2 is "
+              "drafted again on the new form",
+              _ahead_state(ws, iid) == [("p2", "discarded"), ("p2", "done")]
+              and units(v)["p1:c2"]["form"]["changes"][0]["text"] == "A better close."
+              and v["ahead"]["label"] == "p2", (_ahead_state(ws, iid), units(v)["p1:c2"]))
+        for lab in ("p1:c1", "p1:c2"):
+            page(ws, "act", id=iid, label=lab, action="accept")
+        v = page(ws, "act", id=iid, label="p1:c3", action="reject")
+        check("the last change ruled, p2 is pending at once",
+              units(v)["p2"]["state"] == "pending"
+              and _ahead_state(ws, iid)[1] == ("p2", "adopted"), _ahead_state(ws, iid))
+
+
+def test_discussion_of_a_change_that_does_not_revise() -> None:
+    """A discussion of one change that flags a principle drops the draft
+    and drafts nothing while the unit is unsettled; a plain question that
+    revises nothing keeps the draft and drafts nothing again."""
+    with fresh_world() as (ws, _root):
+        iid = _split_p1(ws)
+        _discuss(ws, iid, "p1:c2", {"text": "Fine as it is.", "reason": ""})
+        check("a plain question on a change keeps the draft, drafted once",
+              _ahead_state(ws, iid) == [("p2", "done")], _ahead_state(ws, iid))
+        v = _discuss(ws, iid, "p1:c2", {"text": "Noted.",
+                                        "reason": "a principle: no semicolons"})
+        check("a discussion of a change that flags a principle drops the "
+              "draft and drafts nothing",
+              _ahead_state(ws, iid) == [("p2", "discarded")] and v["ahead"] is None,
+              _ahead_state(ws, iid))
+        v = _discuss(ws, iid, "p1:c3", {"text": "Fine as it is.", "reason": ""})
+        check("a later plain question does not draft it either",
+              _ahead_state(ws, iid) == [("p2", "discarded")] and v["ahead"] is None,
+              _ahead_state(ws, iid))
+
+
 def test_principle_flag_drafts_nothing() -> None:
     with fresh_world() as (ws, _root):
         iid = to_filters(ws)
