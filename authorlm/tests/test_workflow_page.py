@@ -1839,6 +1839,62 @@ def test_walk_layout_on_the_phone() -> None:
           and ".wf details>summary{min-height:44px" in css)
 
 
+
+def test_walk_folds_on_the_phone() -> None:
+    """The second phone pass over the walk (Workflows.tsx, styles.css), five
+    changes the owner approved ("all"): a split paragraph's repeated reason
+    folds, one Listen button opens a menu, the discussion folds behind
+    Discuss..., the navigation folds to one line once an instance is open,
+    and "Propose this paragraph again" stays on a split paragraph. Every
+    open/closed choice is kept in browser storage under authorlm.wf.*."""
+    src = Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+    wf = (src / "Workflows.tsx").read_text(encoding="utf-8")
+    css = (src / "styles.css").read_text(encoding="utf-8")
+    form = wf[wf.index("function UnitForm"):wf.index("// ---------------------------------------------------------------- steps")]
+    walk = wf[wf.index("function WalkStep"):wf.index("function WrapupStep")]
+    listen = wf[wf.index("function ListenBar"):wf.index("// -------------------------------------------------------------- estimate")]
+    talk = wf[wf.index("function Discussion"):wf.index("// ------------------------------------------------------------- unit form")]
+    page = wf[wf.index("export function Workflows"):]
+    check("a change's reason is in full on the first change waiting, one folded line on the others",
+          "reasonFull={!u.parent || firstWaiting(u.parent) === u.label}" in walk
+          and "find(c => stateOf(c) === \"pending\")" in walk
+          and "useOpen(`authorlm.wf.reasonOpen.${manuscript}.${inst}.${unit.label}`, reasonFull)" in form
+          and "aria-expanded={reasonOpen}" in form and "plainLine(form.reason)" in form)
+    check("a fold follows its default when that moves and no choice is stored",
+          "useEffect(() => { setOpen(read()); }, [key, dflt]);" in wf)
+    check("one Listen button opens a menu of every listen choice and Stop",
+          'aria-haspopup="menu" aria-expanded={menu}' in listen
+          and 'parts.map(([label, which]) => <button key={label} role="menuitem"' in listen
+          and 'role="menuitem" className="wf-listen-item" onClick={() => { setMenu(false); stop(); }}>■ Stop' in listen
+          and "{(playing || !!busy) && <button className=\"pill\" onClick={stop}>■ Stop</button>}" in listen
+          and "menuKey={`authorlm.wf.listenMenu.${manuscript}.${inst}.${unit.label}`}" in form
+          and listen.count("<button") == 5)
+    check("every listen choice is still offered",
+          all(f'["{k}"' in wf for k in ("Reason + after", "Before + reason + after", "Before", "Reason", "After")))
+    check("the unit's discussion folds behind Discuss..., open once it holds something, with its count",
+          "openKey={`authorlm.wf.discussOpen.${manuscript}.${inst}.${unit.label}`}" in form
+          and "useOpen(openKey || \"\", items.length > 0 || !!ours || hadDraft)" in talk
+          and "const hadDraft = useMemo(() => !!recall(draftKey).trim(), [draftKey]);" in talk
+          and "if (openKey && !shown) return" in talk and "Discuss…{items.length ?" in talk)
+    check("the letter's discussion has no fold",
+          "openKey" not in wf[wf.index("function LetterStep"):wf.index("function LetterInForce")])
+    check("once an instance is open the essay, workflow and step drop-downs fold into one line",
+          "useOpen(`authorlm.wf.navOpen.${manuscript}`, false)" in page
+          and "const navFolded = here && !!inst && !navOpen;" in page
+          and 'className="wf-fold wf-nav-line" aria-expanded={!navFolded}' in page
+          and "{short(inst.file)} · {inst.kind} #{inst.number} · {STEP_WORDS[shownStep] || shownStep}" in page
+          and "{!navFolded && <>" in page
+          and page.index("{!navFolded && <>") < page.index('aria-label="Essay"') < page.index('aria-label="Step"') < page.index("</>}"))
+    check("the fold's storage hook runs before the page's first early return",
+          page.index("authorlm.wf.navOpen.") < page.index("if (!ov) return"))
+    check("Propose this paragraph again stays on a split paragraph",
+          'run("reopen", { label: unit.label })}>Propose this paragraph again</button>' in form)
+    check("the new controls are 44px targets, menu items a list in the card",
+          ".wf-listen-item{min-height:44px" in css and ".wf .wf-discuss-open{min-height:44px" in css
+          and ".wf .wf-listen .pill{min-height:44px}" in css
+          and ".wf-listen-menu{display:flex;flex-direction:column" in css
+          and ".wf-nav-line{" in css and "font-size:16px" in css[css.index(".wf-nav-line{"):])
+
 def main() -> None:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
