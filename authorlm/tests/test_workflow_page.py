@@ -1873,7 +1873,8 @@ def test_walk_folds_on_the_phone() -> None:
           all(f'["{k}"' in wf for k in ("Reason + after", "Before + reason + after", "Before", "Reason", "After")))
     check("the unit's discussion folds behind Discuss..., open once it holds something, with its count",
           "openKey={`authorlm.wf.discussOpen.${manuscript}.${inst}.${unit.label}`}" in form
-          and "useOpen(openKey || \"\", items.length > 0 || !!ours || !!(draft || \"\").trim())" in talk
+          and "useOpen(openKey || \"\", items.length > 0 || !!ours || hadDraft)" in talk
+          and "const hadDraft = useMemo(() => !!recall(draftKey).trim(), [draftKey]);" in talk
           and "if (openKey && !shown) return" in talk and "Discuss…{items.length ?" in talk)
     check("the letter's discussion has no fold",
           "openKey" not in wf[wf.index("function LetterStep"):wf.index("function LetterInForce")])

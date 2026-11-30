@@ -691,7 +691,11 @@ function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, plac
   const ours = job && mine(job) ? job : null;
   const elapsed = useElapsed(ours);
   const said = String(ours?.params?.text ?? "");
-  const [shown, setShown] = useOpen(openKey || "", items.length > 0 || !!ours || !!(draft || "").trim());
+  // A draft counts as it stood when the page loaded, not as it is typed: a
+  // default that followed the box would fold it under the caret once its
+  // last character is deleted.
+  const hadDraft = useMemo(() => !!recall(draftKey).trim(), [draftKey]);
+  const [shown, setShown] = useOpen(openKey || "", items.length > 0 || !!ours || hadDraft);
   if (openKey && !shown) return <div className="wf-discuss wf-discuss-folded">
     <button className="pill wf-discuss-open" aria-expanded={false} onClick={() => setShown(true)}>
       Discuss…{items.length ? ` (${items.length} message${items.length === 1 ? "" : "s"})` : ""}</button>
