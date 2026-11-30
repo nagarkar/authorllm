@@ -1925,11 +1925,16 @@ def draft_ahead(db: Database, manuscript: dict, inst: dict,
         return None
     walk = _walk(db, manuscript, inst, step)
     pending = [u for u in walk["units"] if u["state"] == "pending"]
-    if walk["mode"] == "beats" or len(pending) != 1 or pending[0].get("parent"):
+    # One unit waiting: one form, or the changes of one split unit (each
+    # its own form, all from one proposal).
+    tops = {u.get("parent") or u["label"] for u in pending}
+    if walk["mode"] == "beats" or len(tops) != 1:
         return None
-    form = pending[0].get("form") or {}
-    if PRINCIPLE_FLAG.search(form.get("reason") or ""):
+    top = tops.pop()
+    forms = [u.get("form") or {} for u in pending]
+    if any(PRINCIPLE_FLAG.search(f.get("reason") or "") for f in forms):
         return None
+    form = min(forms, key=lambda f: f.get("seq", 0))
     # Not while the form waiting is unsettled: discussed, or a principle
     # or ruling recorded since it came; its next form, or its ruling,
     # settles it (and then the next unit is drafted or proposed).
@@ -1941,7 +1946,7 @@ def draft_ahead(db: Database, manuscript: dict, inst: dict,
             d["kind"] in ("principle", "ruling") and d["created_at"] > made
             for d in core.decisions(db, inst)):
         return None
-    nxt = _next_top(walk, pending[0]["label"])
+    nxt = _next_top(walk, top)
     if nxt is None or nxt["state"] != "open":
         return None
     label = nxt["label"]
@@ -1949,7 +1954,7 @@ def draft_ahead(db: Database, manuscript: dict, inst: dict,
     if live and live["params"].get("label") == label:
         return None
     if live:
-        jobs.discard(db, inst["id"], f"the walk moved on to {pending[0]['label']}")
+        jobs.discard(db, inst["id"], f"the walk moved on to {top}")
     seen = {"label": label, "before": nxt["before"], "step": step,
             "filters": list(inst["filters"]), "unit": _ahead_unit(inst),
             "decided": _decided(db, inst),
@@ -1969,7 +1974,7 @@ def draft_ahead(db: Database, manuscript: dict, inst: dict,
 
     try:
         return jobs.start(workspace, iid, jobs.AHEAD,
-                          {"label": label, "after": pending[0]["label"]},
+                          {"label": label, "after": top},
                           work, api.open_db)
     except ValueError:
         return None  # another draft ahead started first
