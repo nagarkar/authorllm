@@ -331,6 +331,112 @@ def test_in_flight_walk_recorded_before_change_kinds() -> None:
               == ONE.replace(P3, "A third, tighter."))
 
 
+# Every form kind the walk shows, ruled two ways. Saving the editor
+# with exactly the text it shows must leave the essay as accepting does,
+# and an edit inside or around a change's span must never repeat the
+# unit's untouched text (Rebirth p3:c1, 2026-11-30: a replace of the
+# second sentence, edited as shown, put the first sentence in twice).
+FORM_CASES = [
+    ("replace part of a paragraph",
+     [change("replace", original="first", text="1st")]),
+    ("replace a whole paragraph",
+     [change("replace", original=P1, text="The opening paragraph.")]),
+    ("insert after a quote, deleting nothing",
+     [change("insert", where="after", quote=P1, text="An added paragraph.")]),
+    ("insert before a quote, deleting nothing",
+     [change("insert", where="before", quote=P2, text="A paragraph before.")]),
+    ("insert at the end, deleting nothing",
+     [change("insert", where="end", text="A close.")]),
+    ("cut part of a paragraph",
+     [change("cut", original=" paragraph")]),
+    ("cut a whole paragraph",
+     [change("cut", original=P1)]),
+    ("move a paragraph",
+     [change("move", original=P1, where="after", quote=P3)]),
+    ("split: replace part, then insert",
+     [change("replace", original="first", text="1st"),
+      change("insert", where="before", quote=P2, text="An added paragraph.")]),
+    ("split: two replaces in one paragraph",
+     [change("replace", original="The", text="This"),
+      change("replace", original="first", text="opening")]),
+]
+
+
+def _ruled(changes: list[dict], how: str, proposed: str = "") -> tuple[str, dict]:
+    """The working text after the first paragraph's form(s) are ruled:
+    accepted, or edited with exactly the text each form shows."""
+    tl.reset_road()
+    with world() as (ws, _root):
+        iid = call(ws, "start", essay="one", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="No letter this time.", to="construction")
+        FAKE.queue.append({"changes": changes, "reason": "a test form",
+                           "proposed": proposed})
+        call(ws, "propose", id=iid)
+        forms = []
+        for _ in range(len(changes)):
+            w = walk(ws, iid)
+            label = w["next"]
+            u = units(w)[label]
+            forms.append(u)
+            if how == "accept" or not u["form"]["proposed"].strip():
+                # A form that shows nothing (a whole cut) cannot be saved
+                # from the editor (the page asks for text): accept it.
+                call(ws, "act", id=iid, label=label, action="accept")
+            else:
+                call(ws, "act", id=iid, label=label, action="edit",
+                     text=u["form"]["proposed"])
+        return walk(ws, iid)["text"], {"forms": forms}
+
+
+def test_edit_as_shown_equals_accept() -> None:
+    for name, changes in FORM_CASES:
+        accepted, _ = _ruled(changes, "accept")
+        edited, info = _ruled(changes, "edit")
+        check(f"{name}: edited as shown = accepted", edited == accepted,
+              {"accepted": accepted, "edited": edited,
+               "shown": [f["form"]["proposed"] for f in info["forms"]]})
+        for sentence in (P2, P3):
+            check(f"{name}: {sentence!r} is not repeated",
+                  edited.count(sentence) <= 1, edited)
+
+
+def test_engine_shows_the_whole_paragraph() -> None:
+    """A lone change whose engine sends the whole paragraph as its
+    proposal: edited as shown, the paragraph reads as accepted."""
+    for name, changes, shown in [
+            ("replace part", [change("replace", original="first", text="1st")],
+             "The 1st paragraph."),
+            ("cut part", [change("cut", original=" first")], "The paragraph.")]:
+        accepted, _ = _ruled(changes, "accept", shown)
+        edited, _ = _ruled(changes, "edit", shown)
+        check(f"{name}, whole paragraph shown: edited as shown = accepted",
+              edited == accepted, {"accepted": accepted, "edited": edited})
+
+
+def test_edit_inside_and_around_a_span() -> None:
+    tl.reset_road()
+    with world() as (ws, _root):
+        iid = call(ws, "start", essay="one", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="No letter this time.", to="construction")
+        FAKE.queue.append({"changes": [change("replace", original="first", text="1st")]})
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1", action="edit",
+             text="The 1st short paragraph.")
+        w = walk(ws, iid)
+        check("an edit inside the span changes only the paragraph",
+              w["text"] == f"# One\n\nThe 1st short paragraph.\n\n{P2}\n\n{P3}\n",
+              w["text"])
+        FAKE.queue.append({"changes": [change("replace", original="second", text="2nd")]})
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p2", action="edit",
+             text="Then the 2nd paragraph, rewritten.")
+        w = walk(ws, iid)
+        check("an edit reaching outside the span replaces what changed, once",
+              w["text"] == ("# One\n\nThe 1st short paragraph.\n\n"
+                            f"Then the 2nd paragraph, rewritten.\n\n{P3}\n"),
+              w["text"])
+
+
 def test_page_lays_out_each_kind() -> None:
     src = (Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
            / "Workflows.tsx").read_text(encoding="utf-8")

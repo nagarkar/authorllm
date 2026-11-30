@@ -301,6 +301,38 @@ def _with_text(changes: list[dict], text: str) -> list[dict]:
              "text": text}]
 
 
+def _authors_changes(changes: list[dict], text: str, before: str,
+                     shown: str) -> list[dict]:
+    """The author's edit of a form as changes to the unit. A lone replace
+    or cut inside the unit is shown in the editor as the whole unit with
+    the change in place (`_display_text`); the author's text is then the
+    whole unit, so the change is the stretch where it differs from the
+    unit, at least the change's own span, never the whole text in place
+    of the span (that repeated the unit's untouched text: Rebirth p3:c1).
+    Anything else is `_with_text`."""
+    text = (text or "").strip("\n")
+    c = changes[0] if len(changes) == 1 else None
+    hit = (edits.find(before, c["original"])
+           if c and c["kind"] in ("replace", "cut") and c.get("original") and before
+           else None)
+    if hit:
+        a, b = hit[0], hit[1]
+        head, tail = before[:a], before[b:]
+        shown = (shown or "").strip("\n")
+        if (head or tail) and shown.startswith(head) and shown.endswith(tail):
+            p = 0
+            while p < min(len(before), len(text)) and before[p] == text[p]:
+                p += 1
+            s = 0
+            while (s < min(len(before), len(text)) - p
+                   and before[-1 - s] == text[-1 - s]):
+                s += 1
+            start, end = min(p, a), max(len(before) - s, b)
+            return [{**c, "kind": "replace", "original": before[start:end],
+                     "text": text[start:len(text) - (len(before) - end)]}]
+    return _with_text(changes, text)
+
+
 WHOLE_UNIT = [{"kind": "replace", "original": "", "where": "", "quote": "",
                "text": ""}]
 
@@ -435,8 +467,9 @@ def unit_state(history: list[dict], before: str = "",
     elif last["action"] == "reject":
         out.update(state="rejected" if before else "dropped", text=before)
     elif last["action"] == "edit" and not last["engine"]:
-        applied = _turn_changes(last) or _with_text(changes or base,
-                                                    last["author_text"])
+        applied = _turn_changes(last) or _authors_changes(
+            changes or base, last["author_text"], before,
+            (out.get("form") or {}).get("proposed") or before)
         out.update(state="edited", applied=applied,
                    text=(last["author_text"] if not _turn_changes(last)
                          else _display_text(applied, before)))
