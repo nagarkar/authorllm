@@ -610,6 +610,25 @@ def test_letter_parsing_edges() -> None:
           "numbered by position",
           [(f["n"], f["title"]) for f in found]
           == [(1, "The claim drifts"), (2, "The ending repeats")], found)
+    # The shape a claude-headless letter came back in (Rebirth, 2026-11-29):
+    # "**F1. …**" headings, whose numbered sub-lists are indented. Only F1
+    # was stored, titled from F2's sub-list, and nine findings were lost.
+    shaped = workflow_page.parse_letter(
+        "## Findings\n\n**F1. The objections are never met.**\n"
+        "- **Where:** the whole essay.\n- **Direction:** add a section.\n"
+        "  - Add four:\n    - (a) the strongest.\n- **Tier:** must.\n\n"
+        "**F2. History survives in two senses.**\n"
+        "- **What is wrong:** \"Survives\" means two things here:\n"
+        "  1. It is a fact that the caterpillar lived.\n"
+        "  2. A trajectory goes on choosing.\n- **Tier:** must.\n\n"
+        "**F3. Too few cases.**\n- **Tier:** should.\n\n## Keep\n- a line\n",
+        [])["findings"]
+    check("findings headed **F1.** are each a finding, sub-lists included",
+          [(f["n"], f["title"], f["tier"]) for f in shaped]
+          == [(1, "The objections are never met.", "must"),
+              (2, "History survives in two senses.", "must"),
+              (3, "Too few cases.", "should")]
+          and "caterpillar" in shaped[1]["what"] + shaped[1]["text"], shaped)
 
 
 def test_letter_drafting_is_atomic_and_scoped() -> None:
