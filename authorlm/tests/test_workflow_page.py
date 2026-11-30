@@ -1806,7 +1806,7 @@ def test_walk_layout_on_the_phone() -> None:
     form = wf[wf.index("function UnitForm"):wf.index("// ---------------------------------------------------------------- steps")]
     walk = wf[wf.index("function WalkStep"):wf.index("function WrapupStep")]
     check("Work pN is a button on the next unit's own card",
-          'work && <button className="pill on" disabled={busy} onClick={work.go}>' in form
+          'work && !(unit.state === "open" && kept) && <button className="pill on" disabled={busy} onClick={work.go}>' in form
           and "work={workOnCard && u.label === w.next ? work : undefined}" in walk)
     check("with that card out of sight, it sits in the current position, before the unworked fold",
           walk.index('className="card devedit-actions wf-walk-next"') < walk.index("not yet worked</span>")

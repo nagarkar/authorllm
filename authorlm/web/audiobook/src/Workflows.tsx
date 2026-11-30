@@ -780,7 +780,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
     {form?.text && <div className="wf-note">
       <button className="wf-fold" aria-expanded={noteOpen} onClick={() => setNoteOpen(!noteOpen)}>
         <span className="wf-fold-title"><span aria-hidden="true">{noteOpen ? "▾" : "▸"}</span> The engine's note</span>
-        {!noteOpen && <span className="muted wf-fold-peek">{firstLine(form.text)}</span>}</button>
+        {!noteOpen && <span className="muted wf-fold-peek">{plainLine(form.text)}</span>}</button>
       {noteOpen && <Said className="muted wf-said" text={form.text} />}</div>}
     <div className="devedit-actions"><button className="pill" disabled={busy} onClick={() => void run("reopen", { label: unit.label })}>Propose this paragraph again</button></div>
   </div>;
@@ -870,7 +870,9 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         </div>
       </div>}
       {!mode && <div className="devedit-actions">
-        {work && <button className="pill on" disabled={busy} onClick={work.go}>{busy ? "Asking…" : `Work ${work.label}`}</button>}
+        {/* An open leftover or cover has its own Ask the engine, which
+            works this unit: no second button for the same turn. */}
+        {work && !(unit.state === "open" && kept) && <button className="pill on" disabled={busy} onClick={work.go}>{busy ? "Asking…" : `Work ${work.label}`}</button>}
         {pending && <>
           <button className="pill on" disabled={busy || !!form?.unapplied} onClick={() => void run("act", { label: unit.label, action: "accept" })}>
             {kept && firstKind === "cut" ? "Cut it" : "Accept"}</button>
@@ -990,6 +992,12 @@ function useOpen(key: string, dflt: boolean): [boolean, (b: boolean) => void] {
 
 function span(us: { label: string }[]): string {
   return us.length === 1 ? us[0].label : `${us[0].label}–${us[us.length - 1].label}`;
+}
+
+// A one-line peek with the Markdown marks dropped (a folded line never shows
+// raw asterisks).
+function plainLine(text: string): string {
+  return firstLine((text || "").replace(/\*\*|__|`/g, "").replace(/^\s*(#+|[-*]|\d+\.)\s+/gm, ""));
 }
 
 function firstLine(text: string): string {
@@ -1365,7 +1373,7 @@ function WalkCard({ unit, expanded, openKey, children }: { unit: Unit; expanded:
   const open = openAt === unit.state;
   const set = (b: boolean) => { const at = b ? unit.state : ""; remember(openKey, at); setOpenAt(at); };
   const done = ["accepted", "rejected", "dropped", "edited", "passed"].includes(unit.state);
-  const peek = firstLine(unit.text ?? unit.before ?? "");
+  const peek = plainLine(unit.text ?? unit.before ?? "");
   return <>
     <div className="card wf-folded wf-unit-line" id={open ? undefined : `unit-${unit.label}`}>
       <button className="wf-fold" aria-expanded={open} onClick={() => set(!open)}>
