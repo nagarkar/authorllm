@@ -1791,6 +1791,54 @@ def test_discussion_and_listen_controls() -> None:
           and "d.revised &&" in box)
 
 
+def test_walk_layout_on_the_phone() -> None:
+    """The walk's layout (Workflows.tsx, styles.css), phone first (owner:
+    "I can understand why I might say rework P3, which would require a
+    button, and work P3 if for some reason you didn't do it. But that
+    button shows up at the bottom instead of next to or on the same card as
+    the P3 paragraph"). Each action sits on the card of the unit it acts
+    on; what is not the present work folds; the engine's Markdown is
+    formatted; every control is a 44px target."""
+    src = Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+    wf = (src / "Workflows.tsx").read_text(encoding="utf-8")
+    css = (src / "styles.css").read_text(encoding="utf-8")
+    lint = (src / "Lint.tsx").read_text(encoding="utf-8")
+    form = wf[wf.index("function UnitForm"):wf.index("// ---------------------------------------------------------------- steps")]
+    walk = wf[wf.index("function WalkStep"):wf.index("function WrapupStep")]
+    check("Work pN is a button on the next unit's own card",
+          'work && !(unit.state === "open" && kept) && <button className="pill on" disabled={busy} onClick={work.go}>' in form
+          and "work={workOnCard && u.label === w.next ? work : undefined}" in walk)
+    check("with that card out of sight, it sits in the current position, before the unworked fold",
+          walk.index('className="card devedit-actions wf-walk-next"') < walk.index("not yet worked</span>")
+          and "canWork && !workOnCard" in walk)
+    card = wf[wf.index("function WalkCard"):wf.index("function WalkStep")]
+    check("only the cards that want the owner's action stay open; the rest fold to one line",
+          'const needsAction = (u: Unit) => u.state === "pending"' in walk
+          and "<WalkCard key={u.label} unit={u} expanded={needsAction(u)}" in walk
+          and "if (expanded) return <>{children}</>;" in card)
+    check("a card the owner opens stays open after a reload until its unit's state changes",
+          "authorlm.wf.unitOpen.${manuscript}.${inst.id}.${inst.step}.${u.label}" in walk
+          and "const open = openAt === unit.state;" in card
+          and "remember(openKey, at)" in card and "aria-expanded={open}" in card)
+    check("the engine's note is on the split paragraph's card, folded, not on each change",
+          "authorlm.wf.splitNote." in form and "aria-expanded={noteOpen}" in form
+          and "form.text !== parentSaid" in form)
+    check("the engine's Markdown is formatted, never shown raw",
+          "markdownToHtml(text)" in wf and "<Said text={d.reply} />" in wf
+          and "<Said text={w.text} />" in wf)
+    check("the lint step names a section without its Markdown marks",
+          "export const plainHeading" in lint and "plainHeading(f.heading)" in lint)
+    check("the gate says what waits once, with a jump to the unit to work",
+          "/\\bwaits\\b/i.test(view.gate)" in wf and "Go to {current}</button>" in wf)
+    check("one primary action: Send and Land now are primary only when they are the thing to do",
+          'className={`pill${(draft || "").trim() ? " on" : ""}`}' in wf
+          and 'className={`pill${v.gate ? "" : " on"}`}' in wf)
+    check("every control on the page is a 44px target, inputs at 16px",
+          ".wf .pill{min-height:44px" in css
+          and ".wf .wf-input,.wf .card select{min-height:44px;font-size:16px}" in css
+          and ".wf details>summary{min-height:44px" in css)
+
+
 def main() -> None:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

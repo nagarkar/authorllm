@@ -521,3 +521,43 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .wf-fold-title{font-weight:600}
 .wf-fold-peek{flex:1 1 12em;min-width:0;overflow-wrap:anywhere}
 .wf-brief .card-head .wf-fold{width:auto;padding:0;min-height:40px}
+/* Workflow page, phone first (UX review): touch targets of at least 44px
+   (Apple HIG; Material asks 48dp for the hit area), inputs at 16px so iOS
+   does not zoom on focus, a visible focus ring on every control. */
+.wf .pill{min-height:44px;padding:8px 14px}
+.wf .wf-input,.wf .card select{min-height:44px;font-size:16px}
+.wf .wf-x{min-width:44px;min-height:44px}
+.wf details>summary{min-height:44px;display:flex;align-items:center;gap:6px}
+.wf details>summary::-webkit-details-marker{display:none}
+.wf details>summary::before{content:"▸";flex:none}
+.wf details[open]>summary::before{content:"▾"}
+.wf .pill:focus-visible,.wf .wf-fold:focus-visible,.wf .wf-x:focus-visible,.wf summary:focus-visible,.wf input:focus-visible,.wf textarea:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+/* The instance line: the engine and walk are words, not a shouted label. */
+.wf-head .card-head>.muted{text-transform:none;letter-spacing:0}
+/* The unit cards land below the sticky header when jumped to. */
+.wf-unit{scroll-margin-top:84px}
+.wf-progress{scroll-margin-top:84px}
+.wf-progress-count{color:var(--ink);font-size:15px}
+.wf-progress-bar{height:6px;margin:6px 0;border-radius:999px;background:var(--chip);overflow:hidden}
+.wf-progress-bar>span{display:block;height:100%;background:var(--band)}
+.wf-progress-how{margin-top:4px}
+/* The engine's Markdown, formatted. */
+.wf-md>:first-child{margin-top:0}.wf-md>:last-child{margin-bottom:0}
+.wf-md p,.wf-md ul,.wf-md ol{margin:6px 0}
+.wf-md ul,.wf-md ol{padding-left:1.3rem}
+.wf-md{overflow-wrap:anywhere}
+.wf-said .wf-md{margin-top:2px}
+.wf-walk-next .pill.on{min-height:48px;padding:8px 18px;font-size:15px}
+.wf-unit .devedit-actions>.pill.on:first-child{font-size:15px}
+.wf-note{margin:6px -14px 0}
+.wf-note>.wf-said{padding:0 14px}
+.wf-gate{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.wf-gate>.wf-walk{align-self:stretch}
+.wf-unit.next{border-color:var(--band);border-width:2px}
+/* A walk unit folded to one line: label, state, and a one-line peek. */
+.wf-unit-line .wf-fold{align-items:center}
+.wf-unit-line .state{margin-left:auto}
+.wf-unit-line .wf-line-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-unit-line+.wf-unit{margin-top:4px}
+.wf-note .wf-fold-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-walk-next{scroll-margin-top:84px}

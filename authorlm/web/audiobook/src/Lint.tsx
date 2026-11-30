@@ -134,6 +134,10 @@ const quoteIn = (paragraph: string, quote: string): [string, string, string] | n
   return m ? [paragraph.slice(0, m.index), m[0], paragraph.slice(m.index + m[0].length)] : null;
 };
 
+// A section heading as words: the essay's headings carry Markdown emphasis
+// ("## **The Common Thread**"), which the page never shows raw.
+export const plainHeading = (h: string) => h.replace(/^#+\s*/, "").replace(/(\*\*|__|\*|`)/g, "").trim();
+
 // Where a finding is: its section and the paragraph, the quoted words
 // marked (the owner's report of 2026-11-28: lint "doesn't tell me where
 // the errors exist").
@@ -145,7 +149,7 @@ function Where({ f }: { f: Pick<Finding, "file" | "rule" | "ref" | "line" | "hea
   const inner = hit && words ? quoteIn(hit[1], words) : null;
   if (hit && inner) hit = [hit[0] + inner[0], inner[1], inner[2] + hit[2]];
   return <div className="lint-where">
-    <div className="muted lint-place">{f.heading ? <>In <strong>{f.heading}</strong></> : "Before the first heading"}
+    <div className="muted lint-place">{f.heading ? <>In <strong>{plainHeading(f.heading)}</strong></> : "Before the first heading"}
       {f.line ? ` · line ${f.line}` : ""}</div>
     {f.paragraph ? <p className="lint-para">{hit ? <>{hit[0]}<mark>{hit[1]}</mark>{hit[2]}</> : f.paragraph}</p>
       : <p className="lint-quote">«{f.quote}»</p>}
@@ -599,7 +603,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
           </>}
           {preview && preview.key.startsWith(`bulk:${g.rule}:`) && <div className="lint-preview">
             <p><strong>{preview.label}: {preview.out.count} change{preview.out.count === 1 ? "" : "s"}</strong> ({Object.entries(preview.out.files).map(([f, n]) => `${short(f)} ${n}`).join(", ")}). The first {preview.out.pairs.length} paragraphs:</p>
-            {preview.out.pairs.map((p, i) => <div key={i} className="lint-pair"><span className="muted">{short(p.file)}:{p.line}{p.heading ? ` · ${p.heading}` : ""}</span><Diff segments={p.segments} /></div>)}
+            {preview.out.pairs.map((p, i) => <div key={i} className="lint-pair"><span className="muted">{short(p.file)}:{p.line}{p.heading ? ` · ${plainHeading(p.heading)}` : ""}</span><Diff segments={p.segments} /></div>)}
             <div className="devedit-actions"><button className="btn take" disabled={!!pending[preview.key] || !preview.out.count} onClick={() => void apply(preview.key, preview.fixes)}>{pending[preview.key] ? "Applying…" : `Apply ${preview.out.count}`}</button>
             <button className="btn plain" onClick={() => setPreview(null)}>Not now</button></div>
           </div>}

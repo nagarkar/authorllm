@@ -6,6 +6,7 @@ import { diffWords } from "./wordDiff";
 import { EDIT_RULE, applyEdit, backspace, deleteRange, forwardDelete, hasReserved, insertAt, renderHtml, savedText, toMarked } from "./formMarks";
 import type { Edited } from "./formMarks";
 import { Lint } from "./Lint";
+import { markdownToHtml } from "./markdown";
 
 // Mirrors workflow_page.dispatch (authorlm/workflow_page.py): the per-essay
 // editing workflow (docs/plans/filter-lens-consolidation.md §11.9). Each
@@ -243,6 +244,13 @@ const usageLine = (u: Usage) => !u || !u.turns ? "no model turns" :
   `${u.turns} turns · in ${(u.input || 0).toLocaleString()} (cached ${(u.cached || 0).toLocaleString()}) · out ${(u.output || 0).toLocaleString()} · ${money(u.dollars)} billed · ~${money(u.est_subscription)} subscription`;
 const short = (f: string) => f.replace(/\.md$/, "");
 
+// The engine writes Markdown (bold, numbered lists); the page shows it
+// formatted, never as raw asterisks. markdownToHtml escapes everything first.
+function Said({ text, className = "" }: { text: string; className?: string }) {
+  const html = useMemo(() => markdownToHtml(text), [text]);
+  return <div className={`wf-md ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
 // ------------------------------------------------------------------ landing
 
 // Landing: the ruled units written into the essay file and pushed to its
@@ -260,7 +268,9 @@ function LandingCard({ v, run, busy }: { v: View; run: (m: string, p: Record<str
     {v.landed && !v.landed.dry_run && <p>{v.landed.note}</p>}
     {!v.landed && L.last && <p className="muted">Last landing ({L.last.trigger}, {L.last.created_at.slice(0, 16).replace("T", " ")}): {L.last.note}</p>}
     <div className="devedit-actions">
-      <button className="pill on" disabled={busy || !L.waiting} onClick={() => void run("land", {})}>Land now</button>
+      {/* One primary action per screen: while a unit waits for a ruling,
+          ruling it is the main thing, so Land now is a plain button. */}
+      <button className={`pill${v.gate ? "" : " on"}`} disabled={busy || !L.waiting} onClick={() => void run("land", {})}>Land now</button>
       <button className="pill" disabled={busy || !L.waiting} onClick={() => void run("land", { dry_run: true })}>Preview</button>
     </div>
     {preview.length > 0 && <>
@@ -654,7 +664,7 @@ function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, plac
   return <div className="wf-discuss">
     {items.map(d => <div key={d.seq} className={`wf-turn${d.earlier ? " muted" : ""}`}>
       {d.earlier && <span className="muted">(about an earlier letter) </span>}
-      {d.author && <p><b>You:</b> {d.author}</p>}{d.reply && <p className="wf-said"><b>Editor:</b> {d.reply}</p>}
+      {d.author && <p><b>You:</b> {d.author}</p>}{d.reply && <div className="wf-said"><b>Editor:</b><Said text={d.reply} /></div>}
       {d.revised && <p className="muted wf-revised">This reply revised the proposal above.</p>}</div>)}
     {ours &&<div className="wf-turn wf-pending">
       <p><b>You:</b> {said}</p>
@@ -670,7 +680,9 @@ function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, plac
     <textarea className="devedit-edit wf-discuss-box" rows={rowsFor(draft || "", 2)} value={draft || ""} placeholder={placeholder}
       aria-label={placeholder} onChange={e => setDraft(e.target.value)} />
     <div className="devedit-actions">
-      <button className="pill on" disabled={busy || sending || !(draft || "").trim()} onClick={async () => {
+      {/* Primary only once there is something to send, so an empty box
+          under every unit does not compete with Accept. */}
+      <button className={`pill${(draft || "").trim() ? " on" : ""}`} disabled={busy || sending || !(draft || "").trim()} onClick={async () => {
         setSending(true);
         try { if (await send((draft || "").trim())) setDraft(""); } finally { setSending(false); }
       }}>{sending ? "Sending…" : "Send"}</button>
@@ -681,10 +693,17 @@ function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, plac
 
 // ------------------------------------------------------------- unit form
 
-function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHidden, setShowHidden, job, inst }: {
+function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHidden, setShowHidden, job, inst, parentSaid = "", work }: {
   unit: Unit; newEssay: boolean; blurbs: Blurb[]; tags: string[]; manuscript: string; busy: boolean;
   run: (method: string, params: Record<string, unknown>) => Promise<boolean>;
   showHidden: boolean; setShowHidden: (v: boolean) => void; job: Job | null; inst: string;
+  // The engine's note on the split paragraph this change belongs to: shown
+  // once, on the paragraph's card, not again on each change.
+  parentSaid?: string;
+  // "Work pN" on the card of the unit it works (owner: "that button shows
+  // up at the bottom instead of next to or on the same card as the P3
+  // paragraph"): set by the walk for its next unworked unit.
+  work?: { label: string; go: () => void };
 }) {
   const form = unit.form;
   // An unsaved edit of this unit's form, in localStorage per manuscript,
@@ -750,19 +769,29 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
   // The author's own changes on a unit with an original (not a wrap-up item).
   const canCut = !!unit.before && !unit.label.startsWith("w:") && unit.kind !== "change" && ["pending", "open", "passed"].includes(unit.state);
   const kept = unit.kind === "leftover" || unit.kind === "cover";
+  // The engine's note on a split paragraph covers all its changes, and
+  // each change's card shows the reason above its text, so the note folds
+  // to its first line here and is not repeated on the changes.
+  // Opening it is a personal setting: browser storage, per unit.
+  const [noteOpen, setNoteOpen] = useOpen(`authorlm.wf.splitNote.${manuscript}.${inst}.${unit.label}`, false);
   if (unit.state === "split") return <div className="card wf-unit split" id={`unit-${unit.label}`}>
     <div className="card-head"><span>{title}</span><span className="state">{STATE_WORDS.split}</span></div>
-    <p className="muted">{(unit.children || []).length} changes proposed here, each its own form below{form?.reason ? `: ${form.reason}` : "."}</p>
+    <p className="muted">{(unit.children || []).length} changes proposed here, each its own form below{form?.reason && !(unit.children || []).length ? `: ${form.reason}` : "."}</p>
+    {form?.text && <div className="wf-note">
+      <button className="wf-fold" aria-expanded={noteOpen} onClick={() => setNoteOpen(!noteOpen)}>
+        <span className="wf-fold-title"><span aria-hidden="true">{noteOpen ? "▾" : "▸"}</span> The engine's note</span>
+        {!noteOpen && <span className="muted wf-fold-peek">{plainLine(form.text)}</span>}</button>
+      {noteOpen && <Said className="muted wf-said" text={form.text} />}</div>}
     <div className="devedit-actions"><button className="pill" disabled={busy} onClick={() => void run("reopen", { label: unit.label })}>Propose this paragraph again</button></div>
   </div>;
   return (
-    <div className={`card wf-unit ${unit.state}`} id={`unit-${unit.label}`}>
+    <div className={`card wf-unit ${unit.state}${work ? " next" : ""}`} id={`unit-${unit.label}`}>
       <div className="card-head"><span>{title}</span><span className={`state${resolved ? " done" : ""}`}>{STATE_WORDS[unit.state] || unit.state}</span>
         {form?.engine && <span className="muted">{form.engine}{form.model ? ` (${form.model})` : ""}</span>}</div>
       {pending && form && <>
         {/* The reason sits above the new text (Q16). */}
         <div className="wf-reason"><b>Reason:</b> {form.reason || <i className="muted">(none given)</i>}</div>
-        {form.text && <div className="muted wf-said">{form.text}</div>}
+        {form.text && form.text !== parentSaid && <Said className="muted wf-said" text={form.text} />}
         {form.unapplied && <div className="bad">Cannot be applied as proposed: {form.unapplied}. Redo or edit it.</div>}
         {mode === "edit" && inline ? <FormEditor value={text} onChange={setText} onSave={() => void saveEdit()}
             label={`Your text for this unit: removed words in << >>, added words in {{ }}`} />
@@ -777,7 +806,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
           : resolved && unit.state !== "passed" && unit.before && unit.text !== unit.before ? <Diff before={unit.before} after={unit.text || ""} />
           : <p className="devedit-diff">{unit.text || unit.before || <i className="muted">(empty)</i>}</p>}
         {unit.unapplied && <div className="bad">Not applied: {unit.unapplied}</div>}
-        {unit.state === "passed" && form?.text && <div className="muted">{form.text}</div>}
+        {unit.state === "passed" && form?.text && form.text !== parentSaid && <Said className="muted" text={form.text} />}
       </>}
       {unit.kind === "plan" && form?.placement && <div className="wf-placement muted">
         Its new text goes in {whereWords(form.placement)}; the rest of the essay stays.
@@ -841,6 +870,9 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         </div>
       </div>}
       {!mode && <div className="devedit-actions">
+        {/* An open leftover or cover has its own Ask the engine, which
+            works this unit: no second button for the same turn. */}
+        {work && !(unit.state === "open" && kept) && <button className="pill on" disabled={busy} onClick={work.go}>{busy ? "Asking…" : `Work ${work.label}`}</button>}
         {pending && <>
           <button className="pill on" disabled={busy || !!form?.unapplied} onClick={() => void run("act", { label: unit.label, action: "accept" })}>
             {kept && firstKind === "cut" ? "Cut it" : "Accept"}</button>
@@ -960,6 +992,12 @@ function useOpen(key: string, dflt: boolean): [boolean, (b: boolean) => void] {
 
 function span(us: { label: string }[]): string {
   return us.length === 1 ? us[0].label : `${us[0].label}–${us[us.length - 1].label}`;
+}
+
+// A one-line peek with the Markdown marks dropped (a folded line never shows
+// raw asterisks).
+function plainLine(text: string): string {
+  return firstLine((text || "").replace(/\*\*|__|`/g, "").replace(/^\s*(#+|[-*]|\d+\.)\s+/gm, ""));
 }
 
 function firstLine(text: string): string {
@@ -1323,6 +1361,29 @@ function LetterInForce({ v, run, busy, manuscript, toLetter }: {
   </div>;
 }
 
+// A walk unit's card, folded to one line unless it wants the owner's action
+// (`expanded`). Opening a folded one is a personal setting kept in browser
+// storage (`authorlm.wf.unitOpen.<ms>.<instance>.<step>.<label>`), so it
+// survives a reload; the value is the unit's state when it was opened, so
+// once the unit's state changes the card folds again by default.
+function WalkCard({ unit, expanded, openKey, children }: { unit: Unit; expanded: boolean; openKey: string; children: ReactNode }) {
+  const [openAt, setOpenAt] = useState(() => recall(openKey));
+  useEffect(() => { setOpenAt(recall(openKey)); }, [openKey]);
+  if (expanded) return <>{children}</>;
+  const open = openAt === unit.state;
+  const set = (b: boolean) => { const at = b ? unit.state : ""; remember(openKey, at); setOpenAt(at); };
+  const done = ["accepted", "rejected", "dropped", "edited", "passed"].includes(unit.state);
+  const peek = plainLine(unit.text ?? unit.before ?? "");
+  return <>
+    <div className="card wf-folded wf-unit-line" id={open ? undefined : `unit-${unit.label}`}>
+      <button className="wf-fold" aria-expanded={open} onClick={() => set(!open)}>
+        <span className="wf-fold-title"><span aria-hidden="true">{open ? "▾" : "▸"}</span> {unit.label}</span>
+        <span className={`state${done ? " done" : ""}`}>{STATE_WORDS[unit.state] || unit.state}</span>
+        {!open && peek && <span className="muted wf-fold-peek wf-line-peek">{peek}</span>}</button></div>
+    {open && children}
+  </>;
+}
+
 function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
   v: View; run: (m: string, p: Record<string, unknown>) => Promise<boolean>; busy: boolean; manuscript: string;
   showHidden: boolean; setShowHidden: (b: boolean) => void;
@@ -1360,8 +1421,29 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
   const after = focus ? all.slice(hi + 1) : [];
   const [showBefore, setShowBefore] = useOpen(`authorlm.wf.walkBefore.${manuscript}.${inst.id}.${inst.step}`, false);
   const [showAfter, setShowAfter] = useOpen(`authorlm.wf.walkAfter.${manuscript}.${inst.id}.${inst.step}`, false);
-  const unitForm = (u: Unit) => <UnitForm key={u.label} unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
-      manuscript={manuscript} busy={busy} run={runWalk} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id} />;
+  // "Work pN" goes on the next unworked unit's own card when that card is
+  // in sight (the current position); otherwise on a card of its own there.
+  const noPending = !units.some(u => u.state === "pending");
+  const canWork = !!w.next && noPending;
+  const workOnCard = canWork && now.some(u => u.label === w.next);
+  const work = { label: w.next || "", go: () => void run("propose", {}) };
+  // Only the cards that want the owner's action now stay open (owner:
+  // "the only card that should be open is one that requires my action right
+  // now, and the other card should be collapsed"): a unit waiting for a
+  // ruling, a split paragraph while some of its changes wait, the next
+  // unworked unit when nothing waits (it carries Work pN), and in the
+  // beats walk an open unit (each has its own Keep, Cut or Ask). Every
+  // other unit is a one-line summary that opens the full card.
+  const needsAction = (u: Unit) => u.state === "pending"
+    || (u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))
+    || (canWork && u.label === w.next)
+    || (w.mode === "beats" && u.state === "open");
+  const unitForm = (u: Unit) => <WalkCard key={u.label} unit={u} expanded={needsAction(u)}
+    openKey={`authorlm.wf.unitOpen.${manuscript}.${inst.id}.${inst.step}.${u.label}`}>
+    <UnitForm unit={u} newEssay={newEssay} blurbs={v.blurbs} tags={v.supported_tags}
+      manuscript={manuscript} busy={busy} run={runWalk} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={inst.id}
+      parentSaid={u.parent ? all.find(x => x.label === u.parent)?.form?.text || "" : ""}
+      work={workOnCard && u.label === w.next ? work : undefined} /></WalkCard>;
   const tops = all.filter(u => !u.parent);
   const ruledTops = tops.filter(u => u.state !== "open" && u.state !== "pending"
     && !(u.state === "split" && (u.children || []).some(c => stateOf(c) === "pending"))).length;
@@ -1381,13 +1463,16 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
     autoNext.current = false;
     void run("propose", {});
   }, [autoWalk, busy, working, pendingNow, w.next, run]);
-  return <>
-    <div className="card muted">
+  // How the walk goes, in one line, with the progress under it: one card
+  // instead of two above the unit being worked.
+  const intro = <>
       {w.mode === "beats" ? `Beat by beat: each beat's plan, then its new text ${inst.unit === "section" ? "whole" : "paragraph by paragraph"}, inserted; the old text stays until you rule what each beat supersedes.`
         : `${inst.step === "filters" ? "The filters" : "The accepted findings"}, ${w.unit} by ${w.unit}.`}
       {w.fallback && ` The essay has no subheadings, so it goes by paragraph.`}
       {inst.step === "construction" && v.letter.notes.length > 0 && ` ${v.letter.notes.length} paragraph note(s) from the letter.`}
-    </div>
+  </>;
+  return <>
+    {!autoWalk && <div className="card muted">{intro}</div>}
     {w.earlier.length > 0 && <details className="card">
       <summary className="muted">{w.earlier.length} unit(s) ruled before the last switch of unit or mode: their text is carried into this walk</summary>
       <ul>{w.earlier.map(e => <li key={`${e.stretch}-${e.label}`}><b>{e.label}</b> ({STATE_WORDS[e.state] || e.state}): {e.text || <i className="muted">(empty)</i>}</li>)}</ul>
@@ -1405,33 +1490,37 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
     </div>}
     {inst.step === "filters" && (v.unplaced || []).length > 0 && <div className="card muted">
       Accepted at the wrap-up but not found in the essay, so not placed: {(v.unplaced || []).map(u => `${u.label} (“${u.text}”)`).join("; ")}.</div>}
-    {autoWalk && <div className="card muted wf-progress">
-      {ruledTops} of {tops.length} {w.unit}s ruled.
+    {autoWalk && <div className="card muted wf-progress" role="status">
+      <div className="wf-progress-count"><b>{ruledTops} of {tops.length}</b> {w.unit}s ruled.</div>
+      <div className="wf-progress-bar" aria-hidden="true"><span style={{ width: `${tops.length ? Math.round(100 * ruledTops / tops.length) : 0}%` }} /></div>
       {working && <> <b>Working {w.next || "the next " + w.unit}…</b></>}
-      {!working && pendingNow && v.ahead && <> {v.ahead.label} {v.ahead.state === "ready" ? "is drafted and shows as soon as you rule." : "is being drafted meanwhile."}</>}</div>}
+      {!working && pendingNow && v.ahead && <> {v.ahead.label} {v.ahead.state === "ready" ? "is drafted and shows as soon as you rule." : "is being drafted meanwhile."}</>}
+      <div className="wf-progress-how">{intro}</div></div>}
     {before.length > 0 && <div className="card wf-folded">
       <button className="wf-fold" aria-expanded={showBefore} onClick={() => setShowBefore(!showBefore)}>
-        <span className="wf-fold-title">{showBefore ? "▾" : "▸"} {before.length} {w.unit}(s) before this one</span>
+        <span className="wf-fold-title"><span aria-hidden="true">{showBefore ? "▾" : "▸"}</span> {before.length} {w.unit}(s) before this one</span>
         <span className="muted wf-fold-peek">{span(before)}</span></button></div>}
     {showBefore && before.map(unitForm)}
     {now.map(unitForm)}
-    {after.length > 0 && <div className="card wf-folded">
-      <button className="wf-fold" aria-expanded={showAfter} onClick={() => setShowAfter(!showAfter)}>
-        <span className="wf-fold-title">{showAfter ? "▾" : "▸"} {after.length} {w.unit}(s) not yet worked</span>
-        <span className="muted wf-fold-peek">{span(after)}</span></button></div>}
-    {showAfter && after.map(unitForm)}
-    {(w.end || (w.next && !units.some(u => u.state === "pending")) || (w.mode === "beats" && !w.concluded)) && <div className="card devedit-actions">
-      {w.next && !units.some(u => u.state === "pending") &&
-        <button className="pill on" disabled={busy} onClick={() => void run("propose", {})}>{busy ? "Asking…" : `Work ${w.next}`}</button>}
-      {w.mode === "beats" && w.beat_open && !units.some(u => u.state === "pending") &&
+    {/* What moves the walk on, in the current position: "Work pN" when its
+        unit's card is not in sight, the beat buttons, the end of the walk. */}
+    {((canWork && !workOnCard) || w.end || (w.mode === "beats" && !w.concluded)) && <div className="card devedit-actions wf-walk-next">
+      {canWork && !workOnCard &&
+        <button className="pill on" disabled={busy} onClick={work.go}>{busy ? "Asking…" : `Work ${w.next}`}</button>}
+      {w.mode === "beats" && w.beat_open && noPending &&
         <button className="pill" disabled={busy} onClick={() => void run("beat_done", {})}>Beat {w.beat} done — next beat</button>}
-      {w.mode === "beats" && !w.concluded && inst.step === "construction" && !units.some(u => u.state === "pending") &&
+      {w.mode === "beats" && !w.concluded && inst.step === "construction" && noPending &&
         <button className="pill" disabled={busy} onClick={() => void run("conclude", {})}
           title="Construction ends when you conclude it (Q18)">{!w.cover_asked && (w.unclaimed || []).length > 0
             ? `The essay is built — review the ${(w.unclaimed || []).length} old paragraph(s) no beat claimed`
             : "The essay is built — conclude the beats"}</button>}
       {w.end && <span className="muted">{w.mode === "beats" ? "The beats are concluded." : "The walk has reached the end of the essay."}</span>}
     </div>}
+    {after.length > 0 && <div className="card wf-folded">
+      <button className="wf-fold" aria-expanded={showAfter} onClick={() => setShowAfter(!showAfter)}>
+        <span className="wf-fold-title"><span aria-hidden="true">{showAfter ? "▾" : "▸"}</span> {after.length} {w.unit}(s) not yet worked</span>
+        <span className="muted wf-fold-peek">{span(after)}</span></button></div>}
+    {showAfter && after.map(unitForm)}
   </>;
 }
 
@@ -1444,7 +1533,7 @@ function WrapupStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
   return <>
     {!w.drafted && <div className="card"><p className="muted">The removed passages, the placeholders left, the terms to check, and the principles you stated during the walk.</p>
       <button className="pill on" disabled={busy} onClick={() => void run("wrapup", {})}>{busy ? "Asking…" : "Show the wrap-up"}</button></div>}
-    {w.text && <div className="card"><pre className="wf-pre">{w.text}</pre></div>}
+    {w.text && <div className="card"><Said text={w.text} /></div>}
     {w.items.map(u => <UnitForm key={u.label} unit={u} newEssay={false} blurbs={v.blurbs} tags={v.supported_tags}
       manuscript={manuscript} busy={busy} run={run} showHidden={showHidden} setShowHidden={setShowHidden} job={v.job} inst={v.instance.id} />)}
     {w.principles.length > 0 && <div className="card">
@@ -1683,6 +1772,9 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
   // The instance shown belongs to the chosen essay (a reply still in flight
   // for the essay left behind is not drawn under the new one).
   const here = !!(view && inst && inst.file === route.essay);
+  // The unit waiting for the owner (or, with none, the walk's next one).
+  const workUnits = [...(view?.walk?.units || []), ...(view?.wrapup?.items || [])];
+  const current = workUnits.find(u => u.state === "pending")?.label || view?.walk?.next || "";
 
   return (
     <div className="wf">
@@ -1723,8 +1815,16 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
         </div>}
         {instanceId && !here && !error && <div className="muted">Loading the workflow…</div>}
         {here && view && inst && inst.step !== "done" && <div className="wf-gate">
-          {view.gate ? <span className="muted">Next ({STEP_WORDS[view.next_step || ""]}) waits: {view.gate}</span>
+          {/* The server's gate already says what waits ("the wrap-up waits: …",
+              "lint waits: …"): shown once, capitalised, not prefixed again. */}
+          {view.gate ? <span className="muted">{/\bwaits\b/i.test(view.gate) ? view.gate.charAt(0).toUpperCase() + view.gate.slice(1)
+              : `${STEP_WORDS[view.next_step || ""]} waits: ${view.gate}`}</span>
             : <button className="pill on" disabled={busy} onClick={() => void run("advance", {})}>On to {STEP_WORDS[view.next_step || ""]}</button>}
+          {/* The unit to work now, one tap away from the top of the page:
+              the first screen is the navigation, the work sits below it. */}
+          {view.gate && shownStep === inst.step && current &&
+            <button className="pill on" onClick={() => (document.getElementById(`unit-${current}`) || document.querySelector(".wf-walk-next") || document.querySelector(".wf-progress"))?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+              Go to {current}</button>}
           {/* Always in sight from the start to the end of construction, beside
               the button that moves on, not inside the switch panel below. */}
           {["start", "letter", "construction"].includes(inst.step) &&
