@@ -61,6 +61,10 @@ export function parseMarks(s: string): Seg[] {
   let i = 0, text = 0;
   const flush = (to: number) => { if (to > text) out.push({ kind: "text", start: text, end: to, inner: [text, to] }); };
   while (i < s.length) {
+    // In a run of `<`, the cut opens at its last two: `a<<<b>>` is the
+    // text `a<` and the cut `b` (a cut that starts with `<` is written with
+    // a separator first, see SEP).
+    if (s.startsWith("<<<", i)) { i++; continue; }
     const open = s.startsWith("<<", i) ? "<<" : s.startsWith("{{", i) ? "{{" : "";
     if (open) {
       const close = open === "<<" ? ">>" : "}}";
@@ -92,21 +96,27 @@ export interface Edited { text: string; caret: number; }
 const inMarker = (g: Seg, a: number, b: number) =>
   (a >= g.start && b <= g.inner[0]) || (a >= g.inner[1] && b <= g.end);
 
-function unwrap(s: string, g: Seg): Edited {
-  return { text: s.slice(0, g.start) + s.slice(g.inner[0], g.inner[1]) + s.slice(g.end), caret: g.inner[1] - 2 };
-}
-
 // ------------------------------------------------------------ cuts
 
-// The marked text as characters, each plain, struck or added (brackets are
-// not characters). `at[i]` is character i's place in the string.
+// A cut whose text starts with `<` or ends with `>` would touch its own
+// brackets (`<<<x>>`, `<<x>>>`) and read back wrong; the writer puts this
+// invisible separator inside the brackets there. It is not a character of
+// the text: struck text is never saved, and a cut brought back drops it.
+export const SEP = "\u2060";
+
+// The marked text as characters, each plain, struck or added (brackets and
+// a cut's separators are not characters). `at[i]` is character i's place
+// in the string.
 type Kind = Seg["kind"];
 interface Chars { ch: string[]; kind: Kind[]; at: number[]; }
 
 function chars(s: string): Chars {
   const out: Chars = { ch: [], kind: [], at: [] };
   for (const g of parseMarks(s))
-    for (let i = g.inner[0]; i < g.inner[1]; i++) { out.ch.push(s[i]); out.kind.push(g.kind); out.at.push(i); }
+    for (let i = g.inner[0]; i < g.inner[1]; i++) {
+      if (g.kind === "del" && s[i] === SEP) continue;
+      out.ch.push(s[i]); out.kind.push(g.kind); out.at.push(i);
+    }
   return out;
 }
 
@@ -116,14 +126,16 @@ function chars(s: string): Chars {
 // brackets.
 function write(c: Chars, k: number): Edited {
   let text = "", caret = -1;
-  const close = (kind: Kind | null) => kind === "del" ? ">>" : kind === "add" ? "}}" : "";
-  const open = (kind: Kind) => kind === "del" ? "<<" : kind === "add" ? "{{" : "";
+  // A cut's text ending in `>` gets the separator before its `>>`; one
+  // starting with `<`, after its `<<`.
+  const close = (kind: Kind | null) => kind === "del" ? (text.endsWith(">") ? SEP : "") + ">>" : kind === "add" ? "}}" : "";
+  const open = (kind: Kind, first: string) => kind === "del" ? (first === "<" ? "<<" + SEP : "<<") : kind === "add" ? "{{" : "";
   let prev: Kind | null = null;
   for (let i = 0; i < c.ch.length; i++) {
     if (c.kind[i] !== prev) {
       text += close(prev);
       if (i === k) caret = text.length;
-      text += open(c.kind[i]);
+      text += open(c.kind[i], c.ch[i]);
       prev = c.kind[i];
     } else if (i === k) caret = text.length;
     text += c.ch[i];
@@ -249,7 +261,7 @@ function unmarkRange(s: string, a: number, b: number): Edited {
     if (g.kind === "text") continue;
     const touched = a < g.end && b > g.start && (a < g.inner[0] || b > g.inner[1]);
     if (touched) {
-      for (let i = g.inner[0]; i < g.inner[1]; i++) keep[i] = true;
+      for (let i = g.inner[0]; i < g.inner[1]; i++) keep[i] = !(g.kind === "del" && s[i] === SEP);
       for (let i = g.start; i < g.inner[0]; i++) keep[i] = false;
       for (let i = g.inner[1]; i < g.end; i++) keep[i] = false;
     }

@@ -144,6 +144,27 @@ def main() -> None:
     e = call("backspace", "<<ab>>c", 2)
     check("Backspace on a cut at the start of the text changes nothing", e["text"] == "<<ab>>c", e)
 
+    print("test_cuts_at_angle_brackets")
+    sep = "\u2060"
+    e = call("backspace", "a>b", 2)
+    check("striking a > keeps it inside the cut (a separator before >>)",
+          call("savedText", e["text"]) == "ab" and call("parseMarks", e["text"])[1]["kind"] == "del", e)
+    e = call("backspace", e["text"], e["caret"])
+    check("the cut grows past it and still reads back whole",
+          call("savedText", e["text"]) == "b" and e["text"].count("<<") == 1, e)
+    e = call("forwardDelete", "a<b", 2)
+    check("plain text ending in < before a cut stays plain", call("savedText", e["text"]) == "a<", e)
+    e = call("forwardDelete", "x<y", 1)
+    check("a cut that starts with < reads back whole", call("savedText", e["text"]) == "xy", e)
+    e = call("applyEdit", "> quote", " quote", 0)
+    check("deleting a blockquote's > strikes it, and the save drops it",
+          call("savedText", e["text"]) == " quote", e)
+    t = e["text"]
+    i = t.index(">")
+    e = call("deleteRange", t, 2, t.index(">>"))
+    check("bringing that cut back gives the > alone, no separator",
+          e["text"] == "> quote" and sep not in e["text"], e)
+
     print("test_typing_inside_additions")
     i = m.index("ran") + 3
     e = type_at(m, i, "g")
