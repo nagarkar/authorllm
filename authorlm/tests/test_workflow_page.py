@@ -1895,6 +1895,30 @@ def test_walk_folds_on_the_phone() -> None:
           and ".wf-listen-menu{display:flex;flex-direction:column" in css
           and ".wf-nav-line{" in css and "font-size:16px" in css[css.index(".wf-nav-line{"):])
 
+
+def test_form_text_views() -> None:
+    """A unit's form text has three tabs (Workflows.tsx Diff, styles.css):
+    Changes (the diff, the default), Final and Original. The choice is kept
+    in browser storage per unit under authorlm.wf.textView.*; Changes is
+    stored as nothing."""
+    src = Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+    wf = (src / "Workflows.tsx").read_text(encoding="utf-8")
+    css = (src / "styles.css").read_text(encoding="utf-8")
+    diff = wf[wf.index("function Diff("):wf.index("// --------------------------------------------------- the form edited in place")]
+    key = "viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`}"
+    check("three tabs, Changes first", '[["diff", "Changes"], ["final", "Final"], ["original", "Original"]]' in wf)
+    check("Changes is the default and is stored as nothing",
+          'return r === "final" || r === "original" ? r : "diff";' in diff
+          and 'remember(viewKey, v === "diff" ? "" : v)' in diff)
+    check("Final shows the new text, Original the old, both clean",
+          'shown === "final" ? <p className="devedit-diff wf-diff">{after' in diff
+          and 'shown === "original" ? <p className="devedit-diff wf-diff">{before' in diff)
+    check("a waiting form and a decided one both get the tabs", wf.count(key) == 2)
+    check("a change inside a list of changes keeps the plain diff",
+          "<Diff before={before || orig} after={before ? replaced(before, c) : c.text} />" in wf)
+    check("the tabs are 44px targets", ".wf-textview-tab{min-height:44px" in css)
+
+
 def main() -> None:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

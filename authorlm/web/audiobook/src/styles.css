@@ -566,6 +566,10 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .wf-nav-now{flex:1 1 auto;min-width:0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wf-nav-change{flex:none;font-size:14px}
 /* One Listen button; its menu is a list in the card, never a floating layer that could run off a phone screen. */
+.wf-textview{display:flex;gap:0;margin:6px 0 2px;border:1.5px solid var(--line);border-radius:10px;overflow:hidden;width:fit-content;max-width:100%}
+.wf-textview-tab{min-height:44px;padding:6px 14px;background:none;border:0;border-left:1px solid var(--line);color:var(--ink);font:inherit;font-size:14px;cursor:pointer}
+.wf-textview-tab:first-child{border-left:0}
+.wf-textview-tab.on{background:var(--band);color:#fff}
 .wf-listen-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .wf .wf-listen .pill{min-height:44px}
 .wf-listen-menu{display:flex;flex-direction:column;width:100%;max-width:22rem;border:1.5px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}

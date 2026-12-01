@@ -289,10 +289,30 @@ function LandingCard({ v, run, busy }: { v: View; run: (m: string, p: Record<str
 
 export { diffWords };
 
-function Diff({ before, after }: { before: string; after: string }) {
+// With `viewKey`, a row of three tabs above the text (owner, 2026-11-30:
+// "flip between diff view and final view and original view, and default to
+// the diff view"): Changes (the diff), Final (the new text, clean) and
+// Original. The choice is a personal setting kept in browser storage per
+// unit (`authorlm.wf.textView.<ms>.<instance>.<label>`), so it survives a
+// reload; the default, Changes, is stored as nothing.
+type TextView = "diff" | "final" | "original";
+const TEXT_VIEWS: [TextView, string][] = [["diff", "Changes"], ["final", "Final"], ["original", "Original"]];
+function Diff({ before, after, viewKey }: { before: string; after: string; viewKey?: string }) {
   const pieces = useMemo(() => diffWords(before, after), [before, after]);
-  return <p className="devedit-diff wf-diff">{pieces.map(([op, s], k) =>
-    op === 0 ? <span key={k}>{s}</span> : op < 0 ? <del key={k} className="del">{s}</del> : <ins key={k} className="add">{s}</ins>)}</p>;
+  const read = (): TextView => { const r = viewKey ? recall(viewKey) : ""; return r === "final" || r === "original" ? r : "diff"; };
+  const [view, setViewState] = useState<TextView>(read);
+  useEffect(() => { setViewState(read()); }, [viewKey]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const setView = (v: TextView) => { if (viewKey) remember(viewKey, v === "diff" ? "" : v); setViewState(v); };
+  const shown = viewKey ? view : "diff";
+  return <>
+    {viewKey && <div className="wf-textview" role="tablist" aria-label="Show the text as">
+      {TEXT_VIEWS.map(([v, words]) => <button key={v} role="tab" aria-selected={shown === v}
+        className={`wf-textview-tab${shown === v ? " on" : ""}`} onClick={() => setView(v)}>{words}</button>)}</div>}
+    {shown === "final" ? <p className="devedit-diff wf-diff">{after || <i className="muted">(empty)</i>}</p>
+      : shown === "original" ? <p className="devedit-diff wf-diff">{before || <i className="muted">(empty)</i>}</p>
+      : <p className="devedit-diff wf-diff">{pieces.map(([op, s], k) =>
+          op === 0 ? <span key={k}>{s}</span> : op < 0 ? <del key={k} className="del">{s}</del> : <ins key={k} className="add">{s}</ins>)}</p>}
+  </>;
 }
 
 // --------------------------------------------------- the form edited in place
@@ -852,14 +872,14 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
             label={`Your text for this unit: removed words in << >>, added words in {{ }}`} />
           : byChanges ? <Changes unit={unit} changes={form.changes || []} />
           : noOriginal ? <p className="devedit-diff"><ins className="add">{form.proposed}</ins></p>
-          : <Diff before={unit.before} after={form.proposed} />}
+          : <Diff before={unit.before} after={form.proposed} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`} />}
         <ListenBar before={unit.before} reason={form.reason} after={form.proposed} manuscript={manuscript} plan={unit.kind === "plan"}
           menuKey={`authorlm.wf.listenMenu.${manuscript}.${inst}.${unit.label}`} />
       </>}
       {!pending && <>
         {unit.state === "open" && kept && <div className="muted wf-where">No beat's plan claimed this paragraph: keep it, cut it or move it.</div>}
         {(unit.state === "accepted" || unit.state === "edited") && byChanges ? <Changes unit={unit} changes={changes} />
-          : resolved && unit.state !== "passed" && unit.before && unit.text !== unit.before ? <Diff before={unit.before} after={unit.text || ""} />
+          : resolved && unit.state !== "passed" && unit.before && unit.text !== unit.before ? <Diff before={unit.before} after={unit.text || ""} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`} />
           : <p className="devedit-diff">{unit.text || unit.before || <i className="muted">(empty)</i>}</p>}
         {unit.unapplied && <div className="bad">Not applied: {unit.unapplied}</div>}
         {unit.state === "passed" && form?.text && form.text !== parentSaid && <Said className="muted" text={form.text} />}
