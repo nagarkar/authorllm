@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { VolumeSlider } from "./audioGain";
 import { ParaNav } from "./ParaNav";
+import { chapterHash, loadDraft, loadTime, parseChapterHash, retryUrl, saveDraft, saveTime, seekWhenReady, watchLoad, type Clip, type Draft, type Source } from "./listenPlace";
 import { recall, remember } from "./remember";
 import { VoicePicker } from "./ListenVoice";
 import { deveditTransport, formsTransport, request, runsTransport, setManuscript, styleTransport, workbenchTransport, workflowTransport } from "./transport";
@@ -34,7 +35,6 @@ interface Status {
   held?: Held[]; formsLink?: string;
   previewVoice: { current: string; choices: string[]; missing: string[] };
 }
-type Source = "preview" | "take";
 
 const fmt = (n: number) => n.toLocaleString();
 // A stamp with a zone (the server writes UTC) reads in the viewer's local time;
@@ -64,7 +64,7 @@ const MODES: [PageMode, string, string][] = [
   ["workflows", "Workflows", "The per-essay editing workflow: lists, letter, construction, wrap-up, filters"],
 ];
 const modeLabel = (m: PageMode) => MODES.find(x => x[0] === m)?.[1] ?? m;
-const parseHash = (): {ms: string; mode: PageMode; stem: string; term: string; tab?: string; item?: string} => {
+const parseHash = (): {ms: string; mode: PageMode; stem: string; term: string; tab?: string; item?: string; clip?: Clip | null} => {
   let h = decodeURIComponent(location.hash.replace(/^#/, ""));
   let ms = "";
   const slash = h.indexOf("/");
@@ -75,7 +75,9 @@ const parseHash = (): {ms: string; mode: PageMode; stem: string; term: string; t
   if (h === "forms" || h.startsWith("forms:")) return {ms, mode: "forms", stem: "", term: "", tab: h.slice(6)};
   if (h === "style" || h.startsWith("style:")) return {ms, mode: "style", stem: "", term: "", item: h.slice(6)};
   if (h === "workflows" || h.startsWith("workflows:")) return {ms, mode: "workflows", stem: "", term: "", item: h.slice(10)};
-  return {ms, mode: "chapters", stem: h, term: ""};
+  // #<manuscript>/<stem>[/<preview|take>:<id>]: the clip being listened to (listenPlace.ts).
+  const {stem, clip} = parseChapterHash(h);
+  return {ms, mode: "chapters", stem, term: "", clip};
 };
 
 export function App() {
@@ -134,7 +136,21 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen, soundOpen]);
   const [confirm, setConfirm] = useState<null | {label: string; run: () => Promise<void>}>(null);
-  const [now, setNow] = useState<{source: Source; id: string} | null>(null);
+  const [now, setNow] = useState<Clip | null>(null);
+  const nowRef = useRef<Clip | null>(null);
+  nowRef.current = now;
+  // The clip named in the hash at load, put back once its chapter is drawn.
+  const restoreClip = useRef<Clip | null>(parseHash().clip ?? null);
+  // Whether the player is actually sounding (the selected clip can be paused).
+  const [paused, setPaused] = useState(true);
+  // A clip that did not load after a retry: said in the player, with Retry.
+  const [stuck, setStuck] = useState<null | {source: Source; id: string; ordinal: number; why: string}>(null);
+  const watch = useRef<() => void>(() => {});
+  const tries = useRef(0);
+  const retries = useRef(0);
+  const lastSave = useRef(0);
+  // Each load of the player; a play() answer from an older load is ignored.
+  const loads = useRef(0);
   const [continuous, setContinuous] = useState(true);
   const audioRef = useRef<HTMLAudioElement>(null);
   const busy = !!(status?.jobs.running || status?.jobs.queued.length);
@@ -172,10 +188,10 @@ export function App() {
       : mode === "forms" ? (formsTab ? `forms:${formsTab}` : "forms")
       : mode === "runs" ? (runsItem ? `runs:${runsItem}` : "runs")
       : mode === "style" ? (styleLevel ? `style:${styleLevel}` : "style")
-      : mode === "workflows" ? (wfItem ? `workflows:${wfItem}` : "workflows") : stem;
+      : mode === "workflows" ? (wfItem ? `workflows:${wfItem}` : "workflows") : chapterHash(stem, now);
     history.replaceState(null, "", `#${encodeURIComponent(ms)}/${rest}`);
     if (mode === "chapters" && stem) remember(`authorlm.lastStem.${ms}`, stem);
-  }, [ms, stem, mode, term, formsTab, runsItem, styleLevel, wfItem]);
+  }, [ms, stem, mode, term, formsTab, runsItem, styleLevel, wfItem, now]);
   const switchManuscript = useCallback((name: string) => {
     audioRef.current?.pause();
     setNow(null);
@@ -213,30 +229,125 @@ export function App() {
   const chapter = status?.chapter || null;
   const playable = useMemo(() => (chapter?.sections || []).filter(s => now ? (now.source === "preview" ? s.previewUrl : s.takeUrl) : false), [chapter, now]);
 
-  const play = useCallback((source: Source, sec: Section) => {
+  // An open paragraph edit from before a reload, reopened on its card.
+  const pendingDraft = useMemo(() => loadDraft(ms, stem), [ms, stem]);
+  const draftFor = (id: string) => pendingDraft && pendingDraft.id === id ? pendingDraft : null;
+  const onDraft = useCallback((d: Draft | null) => saveDraft(latestMs.current, latestStem.current, d), []);
+  const chapterRef = useRef<Chapter | null>(null);
+  chapterRef.current = chapter;
+
+  // Load a clip into the player at `at` seconds and, unless `autoplay` is
+  // false (a reload putting the place back), play it. `attempt` > 0 asks the
+  // server again past any cached answer.
+  const start = useCallback(function go(source: Source, sec: Section, opts: {at?: number; autoplay?: boolean; attempt?: number} = {}) {
     const url = source === "preview" ? sec.previewUrl : sec.takeUrl;
-    if (!url || !audioRef.current) return;
+    const el = audioRef.current;
+    if (!url || !el) return;
+    watch.current();
+    setStuck(null);
     setNow({source, id: sec.id});
-    audioRef.current.src = url;
-    audioRef.current.play().catch((err: unknown) => {
+    const load = ++loads.current;
+    el.src = opts.attempt ? retryUrl(url, opts.attempt) : url;
+    seekWhenReady(el, opts.at ?? 0);
+    if (opts.autoplay === false) return;
+    el.play().catch((err: unknown) => {
       // A newer play() or step() swapped src while this load was pending: not a failure.
       if (err instanceof DOMException && err.name === "AbortError") return;
+      // A newer load, or a failed load (the watchdog retries it and then
+      // offers Retry): not this answer's to settle.
+      if (load !== loads.current || el.error) return;
+      watch.current();
       // Clear the playing state only if it still points at this clip.
       setNow(cur => cur && cur.id === sec.id && cur.source === source ? null : cur);
       setError(`Could not play ¶ ${sec.ordinal} ${source}: ${(err as Error).message}`);
     });
-    document.getElementById(`card-${sec.id}`)?.scrollIntoView({block: "center", behavior: "smooth"});
   }, []);
+
+  // A clip that has not started (or stalls) for 25 s is asked for once more
+  // from where it was; if that fails too, the player says so and offers
+  // Retry, instead of spinning until the page is reloaded.
+  const onStuck = useCallback((clip: Clip, why: string) => {
+    const el = audioRef.current;
+    const sec = chapterRef.current?.sections.find(s => s.id === clip.id);
+    if (!el || !sec || nowRef.current?.id !== clip.id) return;
+    const at = el.currentTime || loadTime(latestMs.current, latestStem.current, clip);
+    if (tries.current < 1) {
+      tries.current += 1;
+      start(clip.source, sec, {at, attempt: ++retries.current});
+      return;
+    }
+    el.pause();
+    setStuck({source: clip.source, id: clip.id, ordinal: sec.ordinal, why});
+  }, [start]);
+
+  const onAudioPlay = useCallback(() => {
+    const el = audioRef.current;
+    const clip = nowRef.current;
+    setPaused(false);
+    watch.current();
+    if (el && clip) watch.current = watchLoad(el, why => onStuck(clip, why));
+  }, [onStuck]);
+
+  const keepTime = useCallback((force: boolean) => {
+    const el = audioRef.current;
+    const clip = nowRef.current;
+    if (!el || !clip || (!force && Date.now() - lastSave.current < 2000)) return;
+    lastSave.current = Date.now();
+    saveTime(latestMs.current, latestStem.current, clip, el.currentTime);
+  }, []);
+
+  // A tap on a clip's button: the clip already in the player pauses or
+  // resumes where it was; any other starts where it was last left (the
+  // start, unless it is the clip a reload put back).
+  const play = useCallback((source: Source, sec: Section) => {
+    const el = audioRef.current;
+    const cur = nowRef.current;
+    if (el && cur && cur.id === sec.id && cur.source === source && el.src && !stuck) {
+      if (!el.paused) { el.pause(); return; }
+      tries.current = 0;
+      void el.play().catch(() => {});
+      return;
+    }
+    tries.current = 0;
+    start(source, sec, {at: loadTime(latestMs.current, latestStem.current, {source, id: sec.id})});
+    document.getElementById(`card-${sec.id}`)?.scrollIntoView({block: "center", behavior: "smooth"});
+  }, [start, stuck]);
 
   const step = useCallback((dir: 1 | -1) => {
     if (!now) return;
     const i = playable.findIndex(s => s.id === now.id);
     const next = playable[i + dir];
-    if (next) play(now.source, next);
+    if (next) {
+      tries.current = 0;
+      start(now.source, next);
+      document.getElementById(`card-${next.id}`)?.scrollIntoView({block: "center", behavior: "smooth"});
+    }
     else setNow(null);
-  }, [now, playable, play]);
+  }, [now, playable, start]);
 
-  const onEnded = useCallback(() => { if (continuous) step(1); else setNow(null); }, [continuous, step]);
+  // A reload puts the clip named in the hash back in the player, at the time
+  // it was left, ready to resume (not playing: a phone plays only on a tap),
+  // and scrolls to its paragraph.
+  useEffect(() => {
+    const want = restoreClip.current;
+    if (!want || mode !== "chapters" || !chapter || chapter.stem !== stem || !audioRef.current) return;
+    restoreClip.current = null;
+    const sec = chapter.sections.find(x => x.id === want.id);
+    if (!sec) return;
+    start(want.source, sec, {at: loadTime(ms, stem, want), autoplay: false});
+    window.setTimeout(() => document.getElementById(`card-${sec.id}`)?.scrollIntoView({block: "center"}), 150);
+  }, [chapter, stem, ms, mode, start]);
+
+  // Nothing selected (another chapter, manuscript or preview voice): no
+  // watchdog, and no "did not load" left over from the last clip.
+  useEffect(() => { if (!now) { watch.current(); setStuck(null); } }, [now]);
+
+  const onEnded = useCallback(() => {
+    // A clip heard to the end starts from the top next time.
+    const clip = nowRef.current;
+    if (clip) saveTime(latestMs.current, latestStem.current, clip, 0);
+    if (continuous) step(1); else setNow(null);
+  }, [continuous, step]);
 
   // Previews render on first request (about a second and a half), so while
   // one paragraph plays, ask for the next: walking on never waits.
@@ -345,7 +456,7 @@ export function App() {
         })()}
         {mode === "chapters" && <div className="bar hrow actions">
           <button className="chip" onClick={() => act("refresh", {stem})} title="Export and preview what changed on disk" aria-label="Refresh">↻</button>
-          {chapter && <ParaNav count={chapter.sections.length} storeKey={`authorlm.para.${ms}.${stem}`} />}
+          {chapter && <ParaNav count={chapter.sections.length} storeKey={`authorlm.para.${ms}.${stem}`} restore={!restoreClip.current} />}
           {stem && <>
             <button className="chip" onClick={() => act("pull", {stem})} disabled={docBusy} aria-label="Pull from the Doc"
               title="Bring this chapter's tab down from the Google Doc">{pulling ? "…" : "⬇"}</button>
@@ -392,7 +503,9 @@ export function App() {
       {mode === "chapters" && chapter && chapter.sections.map(sec => (
         <Card key={sec.id} sec={sec} stem={stem}
           retail={chapter.inRetailSample.includes(sec.id)}
-          playing={now?.id === sec.id ? now.source : null}
+          playing={now?.id === sec.id && !paused ? now.source : null}
+          current={now?.id === sec.id}
+          draft={draftFor(sec.id)} onDraft={onDraft}
           onPlay={play} onWord={openWord} onEdited={onEdited} onForms={openForms}
           onGenerate={() => act("generate", {stem, ids: [sec.id]})}
           onRetake={() => setConfirm({
@@ -403,12 +516,24 @@ export function App() {
 
       {mode === "chapters" && <footer className={now ? "player on" : "player"}>
         <div className="player-row">
-          <span className="now display">{now ? `¶ ${playable.find(s => s.id === now.id)?.ordinal ?? "?"} · ${now.source}` : "nothing playing"}</span>
+          <span className="now display">{now ? `¶ ${playable.find(s => s.id === now.id)?.ordinal ?? "?"} · ${now.source}${paused ? " · paused" : ""}` : "nothing playing"}</span>
           <button className="nav" onClick={() => step(-1)} disabled={!now} aria-label="Previous">⏮</button>
           <button className="nav" onClick={() => step(1)} disabled={!now} aria-label="Next">⏭</button>
           <button className={`chip${continuous ? " on" : ""}`} aria-pressed={continuous} onClick={() => setContinuous(!continuous)}>walk on</button>
         </div>
-        <audio ref={audioRef} controls onEnded={onEnded} />
+        {stuck && <div className="player-stuck" role="alert">
+          ¶ {stuck.ordinal} {stuck.source} did not load ({stuck.why}). The Mac may be busy or restarting.
+          <button className="chip" onClick={() => {
+            const sec = chapter?.sections.find(x => x.id === stuck.id);
+            if (!sec) { setStuck(null); return; }
+            tries.current = 0;
+            start(stuck.source, sec, {at: loadTime(ms, stem, stuck), attempt: ++retries.current});
+          }}>Retry</button>
+        </div>}
+        <audio ref={audioRef} controls onEnded={onEnded} onPlay={onAudioPlay}
+          onPlaying={() => { tries.current = 0; setStuck(null); }}
+          onPause={() => { setPaused(true); keepTime(true); }}
+          onTimeUpdate={() => keepTime(false)} />
       </footer>}
     </div>
   );
@@ -463,8 +588,9 @@ function ChapterBar({chapter, onGenerateAll, onStitch}: {chapter: Chapter; onGen
 
 interface SourceBlock { file: string; line: number; markdown: string; warning?: string; link?: string; }
 
-function Card({sec, stem, retail, playing, onPlay, onWord, onEdited, onForms, onGenerate, onRetake}: {
-  sec: Section; stem: string; retail: boolean; playing: Source | null;
+function Card({sec, stem, retail, playing, current, draft, onDraft, onPlay, onWord, onEdited, onForms, onGenerate, onRetake}: {
+  sec: Section; stem: string; retail: boolean; playing: Source | null; current: boolean;
+  draft: Draft | null; onDraft: (d: Draft | null) => void;
   onPlay: (s: Source, sec: Section) => void; onWord: (term: string) => void; onEdited: (id: string) => Promise<void>;
   onForms: () => void;
   onGenerate: () => void; onRetake: () => void;
@@ -476,27 +602,64 @@ function Card({sec, stem, retail, playing, onPlay, onWord, onEdited, onForms, on
   const [edit, setEdit] = useState<null | {where: string; text: string; warning?: string; link?: string}>(null);
   const [saving, setSaving] = useState<"" | "opening" | "saving">("");
   const [editError, setEditError] = useState("");
-  const openEdit = async () => {
+  // The edit box's text and cursor are kept as they change (listenPlace.ts),
+  // so a reload reopens the box with them; Save or Cancel clears them.
+  const box = useRef<HTMLTextAreaElement>(null);
+  const caretAt = useRef<number | null>(null);
+  const keep = (text: string) => onDraft({id: sec.id, text, caret: box.current?.selectionStart ?? text.length});
+  const openEdit = async (from?: Draft) => {
     setSaving("opening"); setEditError("");
     try {
       const src = await request<SourceBlock>("source", {stem, id: sec.id});
-      setEdit({where: `${src.file}:${src.line}`, text: src.markdown, warning: src.warning, link: src.link});
+      const text = from ? from.text : src.markdown;
+      caretAt.current = from ? from.caret : null;
+      setEdit({where: `${src.file}:${src.line}`, text, warning: src.warning, link: src.link});
+      if (!from) onDraft({id: sec.id, text, caret: text.length});
     } catch (err) { setEditError((err as Error).message); }
     setSaving("");
   };
+  const reopened = useRef(false);
+  useEffect(() => {
+    if (!draft || reopened.current) return;
+    reopened.current = true;
+    void openEdit(draft);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
+  // A tap or arrow key moves the cursor without changing the text: kept
+  // too. Native events, since React's onSelect misses a moved cursor.
+  const editing = !!edit;
+  useEffect(() => {
+    const el = box.current;
+    if (!editing || !el) return;
+    const on = () => { if (document.activeElement === el) keep(el.value); };
+    const kinds = ["select", "keyup", "mouseup", "touchend"];
+    kinds.forEach(k => el.addEventListener(k, on));
+    document.addEventListener("selectionchange", on);
+    return () => { kinds.forEach(k => el.removeEventListener(k, on)); document.removeEventListener("selectionchange", on); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editing]);
+  useEffect(() => {
+    const el = box.current;
+    if (!edit || !el || caretAt.current === null) return;
+    const at = caretAt.current;
+    caretAt.current = null;
+    el.focus();
+    el.setSelectionRange(at, at);
+  }, [edit]);
   const save = async () => {
     if (!edit) return;
     setSaving("saving"); setEditError("");
     try {
       const r = await request<{changed: boolean}>("edit", {stem, id: sec.id, markdown: edit.text});
       setEdit(null);
+      onDraft(null);
       setSaving("");
       // The card remounts under the paragraph's new id once the refresh
       // lands; there is nothing to say on this one.
       if (r.changed) await onEdited(sec.id);
     } catch (err) { setEditError((err as Error).message); setSaving(""); }
   };
-  const cancel = () => { setEdit(null); setEditError(""); };
+  const cancel = () => { setEdit(null); setEditError(""); onDraft(null); };
   // The overlay (2026-10-26, the author: the card "is jumping around quite
   // a bit if I'm also playing some audio"): the box is fixed over the page,
   // so the player can walk on and scroll beneath it. Closing it saves, as
@@ -509,7 +672,7 @@ function Card({sec, stem, retail, playing, onPlay, onWord, onEdited, onForms, on
     return () => window.removeEventListener("keydown", onKey);
   });
   return (
-    <article id={`card-${sec.id}`} className={`card${playing ? " playing" : ""}${sec.take ? " done" : ""}`}>
+    <article id={`card-${sec.id}`} className={`card${playing || current ? " playing" : ""}${sec.take ? " done" : ""}`}>
       <div className="card-head">
         <span className="ord display">{sec.ordinal}</span>
         <span className={`badge ${sec.kind}`}>{badge}</span>
@@ -520,7 +683,7 @@ function Card({sec, stem, retail, playing, onPlay, onWord, onEdited, onForms, on
           {sec.take ? "rendered" : sec.preview ? "preview" : "no preview"}
         </span>
       </div>
-      <p className="text" onDoubleClick={openEdit} title="Double-tap to edit">{sec.text}</p>
+      <p className="text" onDoubleClick={() => void openEdit()} title="Double-tap to edit">{sec.text}</p>
       {editError && !edit && <div className="moved bad-note">{editError}</div>}
       {edit && <div className="overlay" onClick={e => { if (e.target === e.currentTarget) void save(); }}>
         <div className="overlay-box" role="dialog" aria-modal="true" aria-label={`Edit ¶ ${sec.ordinal}`}>
@@ -530,8 +693,9 @@ function Card({sec, stem, retail, playing, onPlay, onWord, onEdited, onForms, on
             <button className="close" onClick={() => void save()} disabled={saving === "saving"} aria-label="Save and close">✕</button>
           </div>
           {edit.warning && <div className="moved">{edit.warning}<FormsLink href={edit.link} onForms={() => { cancel(); onForms(); }} /></div>}
-          <textarea className="markdown" value={edit.text}
-            onChange={e => setEdit({...edit, text: e.target.value})} aria-label={`Markdown of ¶ ${sec.ordinal}`} autoFocus />
+          <textarea ref={box} className="markdown" value={edit.text}
+            onChange={e => { setEdit({...edit, text: e.target.value}); keep(e.target.value); }}
+            onSelect={e => keep(e.currentTarget.value)} aria-label={`Markdown of ¶ ${sec.ordinal}`} autoFocus />
           {editError && <div className="moved bad-note">{editError}</div>}
           <div className="edit-row">
             <span className="hint">Closing saves. Esc or ✕ too.</span>
@@ -545,7 +709,7 @@ function Card({sec, stem, retail, playing, onPlay, onWord, onEdited, onForms, on
       </div>}
       {sec.moved && <div className="moved">changed since {when(sec.moved.since) || "its take"}: {sec.moved.detail.join(", ")}</div>}
       <div className="actions seg">
-        {!edit && <button className="btn plain" onClick={openEdit} disabled={saving === "opening"}>{saving === "opening" ? "…" : "✎ Edit"}</button>}
+        {!edit && <button className="btn plain" onClick={() => void openEdit()} disabled={saving === "opening"}>{saving === "opening" ? "…" : "✎ Edit"}</button>}
         {sec.previewUrl && <button className={`btn preview${playing === "preview" ? " on" : ""}`} onClick={() => onPlay("preview", sec)}>{playing === "preview" ? "◼" : "▶"} Preview</button>}
         {sec.takeUrl && <button className={`btn take${playing === "take" ? " on" : ""}`} onClick={() => onPlay("take", sec)}>{playing === "take" ? "◼" : "▶"} Take</button>}
         {sec.take
