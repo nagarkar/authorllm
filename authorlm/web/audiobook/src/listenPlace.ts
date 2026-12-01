@@ -71,11 +71,17 @@ export function loadDraft(ms: string, stem: string): Draft | null {
 }
 
 // Seek to `t` once the element knows the clip's length (setting
-// currentTime before then is ignored on iOS).
+// currentTime before then is ignored on iOS). Call it on every new src:
+// a seek still waiting from the previous clip is dropped, so it can never
+// land on the next one.
+const pendingSeek = new WeakMap<HTMLMediaElement, () => void>();
 export function seekWhenReady(el: HTMLMediaElement, t: number): void {
+  const old = pendingSeek.get(el);
+  if (old) { el.removeEventListener("loadedmetadata", old); pendingSeek.delete(el); }
   if (!(t > 0)) return;
   if (el.readyState >= 1) { el.currentTime = t; return; }
-  const on = () => { el.removeEventListener("loadedmetadata", on); el.currentTime = t; };
+  const on = () => { el.removeEventListener("loadedmetadata", on); pendingSeek.delete(el); el.currentTime = t; };
+  pendingSeek.set(el, on);
   el.addEventListener("loadedmetadata", on);
 }
 

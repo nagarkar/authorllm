@@ -69,6 +69,10 @@ out.brokenTime = P.loadTime("SMSTTD", "broken", { source: "preview", id });
 // Seek waits for the clip's length.
 let a = new FakeAudio(); P.seekWhenReady(a, 42); out.seekBefore = a.currentTime;
 a.readyState = 1; a.emit("loadedmetadata"); out.seekAfter = a.currentTime;
+a = new FakeAudio(); P.seekWhenReady(a, 42); P.seekWhenReady(a, 0);
+a.readyState = 1; a.emit("loadedmetadata"); out.staleSeek = a.currentTime;
+a = new FakeAudio(); P.seekWhenReady(a, 42); P.seekWhenReady(a, 7);
+a.readyState = 1; a.emit("loadedmetadata"); out.newerSeek = a.currentTime;
 // The watchdog.
 const run = (steps) => { const el = new FakeAudio(); const why = []; const cancel = P.watchLoad(el, w => why.push(w), 1000); steps(el, cancel); return why; };
 out.neverStarts = run(() => advance(1001));
@@ -121,6 +125,8 @@ def test_place_and_watchdog() -> None:
     check("a damaged stored value reads as nothing", r["brokenTime"] == 0)
     check("a seek waits until the clip's length is known",
           r["seekBefore"] == 0 and r["seekAfter"] == 42, (r["seekBefore"], r["seekAfter"]))
+    check("a seek left waiting by the last clip never lands on the next",
+          r["staleSeek"] == 0 and r["newerSeek"] == 7, (r["staleSeek"], r["newerSeek"]))
     check("a clip that never starts is reported once", r["neverStarts"] == ["no sound after 1 s"], r["neverStarts"])
     check("a clip that starts is not reported", r["starts"] == [], r["starts"])
     check("a clip that stalls mid-play is reported", len(r["stallsMidPlay"]) == 1, r["stallsMidPlay"])

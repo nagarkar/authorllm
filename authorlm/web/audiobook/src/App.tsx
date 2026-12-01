@@ -149,6 +149,8 @@ export function App() {
   const tries = useRef(0);
   const retries = useRef(0);
   const lastSave = useRef(0);
+  // Each load of the player; a play() answer from an older load is ignored.
+  const loads = useRef(0);
   const [continuous, setContinuous] = useState(true);
   const audioRef = useRef<HTMLAudioElement>(null);
   const busy = !!(status?.jobs.running || status?.jobs.queued.length);
@@ -244,12 +246,16 @@ export function App() {
     watch.current();
     setStuck(null);
     setNow({source, id: sec.id});
+    const load = ++loads.current;
     el.src = opts.attempt ? retryUrl(url, opts.attempt) : url;
     seekWhenReady(el, opts.at ?? 0);
     if (opts.autoplay === false) return;
     el.play().catch((err: unknown) => {
       // A newer play() or step() swapped src while this load was pending: not a failure.
       if (err instanceof DOMException && err.name === "AbortError") return;
+      // A newer load, or a failed load (the watchdog retries it and then
+      // offers Retry): not this answer's to settle.
+      if (load !== loads.current || el.error) return;
       watch.current();
       // Clear the playing state only if it still points at this clip.
       setNow(cur => cur && cur.id === sec.id && cur.source === source ? null : cur);
@@ -331,6 +337,10 @@ export function App() {
     start(want.source, sec, {at: loadTime(ms, stem, want), autoplay: false});
     window.setTimeout(() => document.getElementById(`card-${sec.id}`)?.scrollIntoView({block: "center"}), 150);
   }, [chapter, stem, ms, mode, start]);
+
+  // Nothing selected (another chapter, manuscript or preview voice): no
+  // watchdog, and no "did not load" left over from the last clip.
+  useEffect(() => { if (!now) { watch.current(); setStuck(null); } }, [now]);
 
   const onEnded = useCallback(() => {
     // A clip heard to the end starts from the top next time.
