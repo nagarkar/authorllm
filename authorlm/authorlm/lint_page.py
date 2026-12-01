@@ -1532,19 +1532,28 @@ class _Road:
         if tab.base is None:
             return held("the file's text before the fix is not known; "
                         "Undo it, or settle it under Conflicts on Merge forms")
-        _write(path, tab.base)
+        # Put the file back to before these fixes, then the whole tab road
+        # (pull when the Doc is ahead, re-apply, guarded push). If that
+        # applies nothing, restore the pre-fix text: apply_tab may have
+        # pulled the Doc first, and leaving the pull would drop the local
+        # fixes while saying withdrawn / "as it was" (seen 2026-12-01).
+        saved_base = tab.base
+        _write(path, saved_base)
         fixes = [f for j in jobs for f in j["fixes"]]
         result = apply_tab(db, manuscript, rel, fixes, service,
                            docs_service, config, batch=jobs[0]["batch"],
                            label=jobs[0]["label"] if len(jobs) == 1 else "",
                            collect=False)
-        tab.expected = path.read_text(encoding="utf-8")
-        tab.base = None
         done = set(result["applied"])
         if not done:
+            _write(path, saved_base)
+            tab.expected = saved_base
+            tab.base = None
             reason = (result["blocked"][0]["reason"] if result["blocked"]
                       else "nothing to change")
             return self._withdraw_kept(db, rel, tab, jobs, ids, reason)
+        tab.expected = path.read_text(encoding="utf-8")
+        tab.base = None
         # The old road logged the paragraphs as they are now (pulled and
         # fixed); the click's rows, made before the pull, give way to them.
         for j in jobs:
