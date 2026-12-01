@@ -44,8 +44,13 @@ export function hasReserved(s: string): boolean {
 
 // The form's word diff (diffWords(before, after)) written in the notation.
 export function toMarked(pieces: Piece[]): string {
-  return pieces.map(([op, s]) =>
-    op === 0 ? s : op < 0 ? `<<${s}>>` : `{{${s}}}`).join("");
+  return pieces.map(([op, s]) => op === 0 ? s : op < 0 ? cutOf(s) : `{{${s}}}`).join("");
+}
+
+// Removed text in its brackets, with the separator where it would touch
+// them (SEP).
+function cutOf(s: string): string {
+  return `<<${s.startsWith("<") ? SEP : ""}${s}${s.endsWith(">") ? SEP : ""}>>`;
 }
 
 export interface Seg {

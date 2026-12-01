@@ -159,6 +159,10 @@ def main() -> None:
     e = call("applyEdit", "> quote", " quote", 0)
     check("deleting a blockquote's > strikes it, and the save drops it",
           call("savedText", e["text"]) == " quote", e)
+    for before, after in (("a <b> c", "a c"), ("x <y", "x"), ("p q>", "p")):
+        mk = call("marked", before, after)
+        check(f"a form whose removed text touches a bracket opens and saves right ({before!r})",
+              call("savedText", mk) == after, mk)
     t = e["text"]
     i = t.index(">")
     e = call("deleteRange", t, 2, t.index(">>"))
