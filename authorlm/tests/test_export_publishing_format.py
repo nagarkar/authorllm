@@ -57,6 +57,11 @@ def main() -> int:
           pubfmt.scene_breaks("Title\n---\n\nText\n", "#", "docx")[1] == 0)
     check("words are counted without markup",
           pubfmt.word_count("::: {.x}\nOne two [three](http://a.b/c d).[^1]\n:::\n") == 3)
+    shunn = pubfmt.load("shunn")
+    check("the first essay drops too in a print PDF",
+          pubfmt.latex_title_page(shunn, "T", "A", [], 0).rstrip().endswith(
+              "\\vspace*{2.5in}\n```")
+          and "indentfirst" in pubfmt.latex_header(shunn, "A", "T"))
     check("rounded to the stylesheet's step", pubfmt.rounded(121_640, 1000) == 122_000)
     check("the header splits at the page number",
           pubfmt.header_text(pubfmt.load("shunn"), "Nagar", "Sermons")
@@ -109,6 +114,13 @@ def main() -> int:
               'w:before="3600"' in part(styles, "Heading1"))
         check("headings are black, not the accent colour",
               "<w:color " not in part(styles, "Heading1"))
+        check("first paragraphs are indented too",
+              'w:firstLine="720"' in part(styles, "FirstParagraph"))
+        check("the text starts at page 1", '<w:pgNumType w:start="0"/>' in doc)
+        check("no blank page: the title page's break is left out before a heading",
+              '<w:br w:type="page"/>' not in doc)
+        check("pandoc's Author line, a repeat of the byline, is gone",
+              'w:val="Author"' not in doc)
         check("notes stay single", 'w:line="240"' in part(styles, "FootnoteText"))
         check("--format keys win over the stylesheet",
               run(w + ["export", "docx", "--publishing-format", "shunn",

@@ -175,15 +175,20 @@ def latex_header(sheet: dict, surname: str, short_title: str) -> str:
     if sheet.get("align") == "left":
         parts += ["\\usepackage{ragged2e}", "\\AtBeginDocument{\\RaggedRight}"]
     if sheet.get("indent_in"):
-        parts.append(f"\\setlength{{\\parindent}}{{{sheet['indent_in']:g}in}}")
+        parts += ["\\usepackage{indentfirst}",  # the first paragraph too
+                  f"\\setlength{{\\parindent}}{{{sheet['indent_in']:g}in}}"]
     return "\n".join(parts)
 
 
 def latex_title_page(sheet: dict, title: str, author: str,
                      contact: list[str], words: int) -> str:
     kind = sheet.get("title_page", "")
+    drop = sheet.get("chapter_drop_in", 0)
+    # The first essay's drop: \AuthorLMEssayBreak (latex_header) drops
+    # only the essays after it.
+    lead = (f"```{{=latex}}\n\\vspace*{{{drop:g}in}}\n```\n\n" if drop else "")
     if not kind:
-        return ""
+        return lead
     head = ""
     if kind == "shunn":
         block = "\\\\".join(_tex(c) for c in contact) or _tex(author)
@@ -196,7 +201,8 @@ def latex_title_page(sheet: dict, title: str, author: str,
     return ("```{=latex}\n\\begin{titlepage}\n" + head
             + "\n\\vspace*{\\fill}\n\\begin{center}"
             f"{{\\large {_tex(title.upper() if kind == 'shunn' else title)}}}"
-            f"{by}\\end{{center}}\n\\vspace*{{\\fill}}\n\\end{{titlepage}}\n```\n\n")
+            f"{by}\\end{{center}}\n\\vspace*{{\\fill}}\n\\end{{titlepage}}\n```\n\n"
+            + lead)
 
 
 def pdf_variables(sheet: dict) -> list[str]:

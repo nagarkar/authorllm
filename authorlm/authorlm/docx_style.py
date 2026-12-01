@@ -114,7 +114,9 @@ def format_styles(styles: str, fmt: dict) -> str:
             block = re.sub(r"<w:ind [^>]*/>|<w:jc [^>]*/>", "", block)
             block = _ppr_insert(block, '<w:ind w:firstLine="0"/>'
                                 '<w:jc w:val="center"/>')
-        if sid == "BodyText":
+        # A publishing format indents every paragraph, the first after a
+        # heading too (Shunn, Chicago); --format alone indents BodyText.
+        if sid == "BodyText" or (sid == "FirstParagraph" and "indent" in fmt):
             block = re.sub(r"<w:ind [^>]*/>", "", block)
             block = _ppr_insert(block, f'<w:ind w:firstLine="{indent}"/>')
         if ragged and sid in ("BodyText", "FirstParagraph", "Normal"):
@@ -250,11 +252,12 @@ def running_header_paragraph(before: str, after: str) -> str:
             f'{t(before)}{_field_runs("")}{t(after)}</w:p>')
 
 
-def title_page_xml(page: dict, text_width: int) -> str:
+def title_page_xml(page: dict, text_width: int, page_break: bool = True) -> str:
     """The first page a publishing format asks for (publishing_format):
     "shunn" puts the contact block top left and the word count top right,
     then the title and byline centered part way down; "plain" centers the
-    title and byline alone. Single-spaced; ends with a page break."""
+    title and byline alone. Single-spaced; ends with a page break unless
+    the text's first paragraph starts a page itself."""
     single = '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>'
     noind = '<w:ind w:firstLine="0"/>'
     run = lambda s: f'<w:r><w:t xml:space="preserve">{escape(s)}</w:t></w:r>'
@@ -280,7 +283,8 @@ def title_page_xml(page: dict, text_width: int) -> str:
         out.append(f'<w:p><w:pPr><w:spacing w:before="240" w:after="0" '
                    f'w:line="240" w:lineRule="auto"/>{noind}<w:jc w:val="center"/>'
                    f'</w:pPr>{run("by " + page["author"])}</w:p>')
-    out.append(f'<w:p><w:pPr>{single}</w:pPr><w:r><w:br w:type="page"/></w:r></w:p>')
+    if page_break:  # left out when the text opens on a page-breaking heading
+        out.append(f'<w:p><w:pPr>{single}</w:pPr><w:r><w:br w:type="page"/></w:r></w:p>')
     return "".join(out)
 
 
@@ -318,8 +322,18 @@ def apply(path: Path, watermark: str | None = None,
             doc = doc.replace("</w:body>", f"<w:sectPr>{mar}</w:sectPr></w:body>")
     if layout.get("title_page"):
         width = 12240 - 2 * int(layout.get("margin") or 1440)
+        body = doc.index("<w:body>")
+        # pandoc's own title block (the Author line from --metadata author)
+        # repeats the title page's byline, on a page of its own: drop it.
+        lead = re.compile(r'\s*<w:p\b(?:(?!</w:p>).)*?<w:pStyle w:val="Author"\s*/>.*?</w:p>', re.S)
+        while (m := lead.match(doc, body + len("<w:body>"))):
+            doc = doc[:m.start()] + doc[m.end():]
+        first = re.compile(r"<w:p\b.*?</w:p>", re.S).search(doc, body)
+        breaks = not (fmt and first and re.search(
+            r'<w:pStyle w:val="(Heading1|Title)"\s*/>', first.group(0)))
         doc = re.sub(r"(<w:body>)", lambda mm: mm.group(1)
-                     + title_page_xml(layout["title_page"], width), doc, count=1)
+                     + title_page_xml(layout["title_page"], width, breaks),
+                     doc, count=1)
 
     header = layout.get("header")
     if watermark or header:
@@ -327,7 +341,9 @@ def apply(path: Path, watermark: str | None = None,
         if watermark:
             ref += '<w:footerReference w:type="default" r:id="rIdAuthorLMFtr"/>'
         if header and layout.get("title_page"):
-            ref += "<w:titlePg/>"  # no header on the title page
+            # No header on the title page, and the text starts at page 1
+            # (as the print PDF numbers it).
+            ref += '<w:pgNumType w:start="0"/><w:titlePg/>'
         doc = re.sub(r'<w:(header|footer)Reference w:type="default"[^>]*/>',
                      "", doc)
         doc, n = re.subn(r"<w:sectPr([^>]*)>",
