@@ -497,9 +497,22 @@ def stitch_key(chapter: dict) -> str:
     return f"{h:016x}"
 
 
-def _run(argv: list[str], what: str) -> subprocess.CompletedProcess:
-    proc = subprocess.run(argv, capture_output=True, text=True, check=False,
-                          stdin=subprocess.DEVNULL)
+# A preview render that runs this long has hung (`say` waits on a wedged
+# speech service now and then): it fails, its per-paragraph lock is
+# released, and the page's next ask renders it afresh (a `say` orphaned by
+# a server restart was found still waiting after nine days, 2026-12-01). A
+# typical paragraph takes about a second and a half; 425 words, three and
+# a half in the slowest voice.
+PREVIEW_TIMEOUT_SECS = 30
+
+
+def _run(argv: list[str], what: str,
+         timeout: float | None = None) -> subprocess.CompletedProcess:
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False,
+                              stdin=subprocess.DEVNULL, timeout=timeout)
+    except subprocess.TimeoutExpired as err:
+        raise AudioError(f"{what} did not finish in {timeout:g} s") from err
     if proc.returncode != 0:
         raise AudioError(f"{what} exited {proc.returncode}: "
                          f"{proc.stderr.strip()[-600:]}")
@@ -695,7 +708,7 @@ def render_preview(root: Path, speech: dict, voice: str, rate: int,
         text = preview_text(speech)
         text_file.write_text(text + "\n", encoding="utf-8")
         _run([say, "-v", voice, "-r", str(wpm), "-f", str(text_file),
-              "-o", str(aiff)], f"say ({voice})")
+              "-o", str(aiff)], f"say ({voice})", PREVIEW_TIMEOUT_SECS)
         if _silent(aiff) and re.search(r"[-–—]", text):
             # A macOS voice bug (2026-10-26, Jamie (Premium)): a date then
             # a dash, "Thursday, February 2nd - day after day.", renders
@@ -704,7 +717,7 @@ def render_preview(root: Path, speech: dict, voice: str, rate: int,
             text_file.write_text(re.sub(r"\s*[-–—]+\s*(?=\D)", ", ", text)
                                  + "\n", encoding="utf-8")
             _run([say, "-v", voice, "-r", str(wpm), "-f", str(text_file),
-                  "-o", str(aiff)], f"say ({voice})")
+                  "-o", str(aiff)], f"say ({voice})", PREVIEW_TIMEOUT_SECS)
         if _silent(aiff) and re.search(r"\w", text):
             raise AudioError(f"say ({voice}) rendered silence for: {text[:80]}")
         # The part file is unique to this render: two renderers on the
@@ -712,7 +725,7 @@ def render_preview(root: Path, speech: dict, voice: str, rate: int,
         # one temporary name. The last replace wins, with the same bytes.
         part = out.parent / f"{speech['id']}.{os.getpid()}-{threading.get_ident()}.part.mp3"
         _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(aiff), "-ac", "1",
-              "-b:a", "48k", str(part)], "ffmpeg preview")
+              "-b:a", "48k", str(part)], "ffmpeg preview", PREVIEW_TIMEOUT_SECS)
         os.replace(part, out)
     return out
 

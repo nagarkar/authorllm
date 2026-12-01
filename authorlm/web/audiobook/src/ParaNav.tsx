@@ -26,7 +26,9 @@ function goTo(list: HTMLElement[], i: number): number {
   return at;
 }
 
-export function ParaNav({ count, storeKey }: { count: number; storeKey: string }) {
+// `restore` false: the page is putting a clip back from the hash and
+// scrolls to that clip instead (listenPlace.ts).
+export function ParaNav({ count, storeKey, restore = true }: { count: number; storeKey: string; restore?: boolean }) {
   const [at, setAt] = useState(0);
   // The paragraph you were at comes back after a reload (author's rule
   // 2026-11-21): the view returns to it once the chapter's cards are drawn.
@@ -35,7 +37,8 @@ export function ParaNav({ count, storeKey }: { count: number; storeKey: string }
     if (!count || restored.current === storeKey) return;
     restored.current = storeKey;
     const saved = parseInt(recall(storeKey), 10);
-    if (saved > 0) window.setTimeout(() => setAt(goTo(cards(), saved)), 50);
+    if (saved > 0 && restore) window.setTimeout(() => setAt(goTo(cards(), saved)), 50);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [count, storeKey]);
   useEffect(() => { if (restored.current === storeKey) remember(storeKey, String(at)); }, [at, storeKey]);
   useEffect(() => {

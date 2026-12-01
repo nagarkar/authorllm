@@ -97,6 +97,7 @@ footer.player{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(-
 footer.player.on{background:var(--chip)}
 .player-row{display:flex;gap:8px;align-items:center;margin-bottom:4px;max-width:640px;margin-inline:auto}
 .player-row .now{flex:1;color:var(--band);font-size:18px}
+.player-stuck{display:flex;gap:8px;align-items:center;max-width:640px;margin:0 auto 4px;font-size:14px;color:var(--bad,#b00020)}
 .nav{font:inherit;font-size:16px;min-height:38px;padding:4px 12px;border-radius:999px;border:1.5px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
 .nav:disabled{opacity:.35}
 footer audio{max-width:640px;display:block;margin:0 auto}

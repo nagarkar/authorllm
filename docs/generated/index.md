@@ -1260,6 +1260,12 @@ The proof checks of `proof.py`, one rule at a time: spelling against the shipped
 
 Lint word-normalization, syllable count, and n-gram shingles.
 
+## `tests.test_listen_place`
+
+`authorlm/tests/test_listen_place.py`
+
+The Browse view's listening place and the stuck-clip guard.
+
 ## `tests.test_listen_voice`
 
 `authorlm/tests/test_listen_voice.py`
