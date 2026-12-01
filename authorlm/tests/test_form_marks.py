@@ -95,13 +95,79 @@ def main() -> None:
     check("deleting a whole <<…>> keeps its words as plain text",
           e["text"] == "The old man walked slowly{{ran}} home.", e)
     e2 = call("backspace", m, b)
-    check("Backspace on its >> does the same", e2["text"] == e["text"], e2)
+    check("Backspace on its >> steps over the cut and extends it by the letter before",
+          e2 == {"text": "The old man<< walked slowly>>{{ran}} home.", "caret": 11}, e2)
     e3 = call("applyEdit", m, m[:b - 1] + m[b:])
-    check("so does a browser-made one-letter delete of the bracket", e3["text"] == e["text"], e3)
+    check("so does a browser-made one-letter delete of the bracket", e3["text"] == e2["text"], e3)
     whole = m.index("{{ran}}") + len("{{ran}}")
     e4 = call("applyEdit", m, m[:a] + m[whole:])
     check("deleting a whole replacement keeps the original",
           call("savedText", e4["text"]) == before, e4)
+
+    print("test_deleting_plain_text_cuts")
+    s0 = "abc def"
+    e = call("backspace", s0, 7)
+    check("Backspace on plain text strikes the letter, the caret before the cut",
+          e == {"text": "abc de<<f>>", "caret": 6}, e)
+    e = call("backspace", e["text"], e["caret"])
+    check("a held Backspace grows the same cut", e == {"text": "abc d<<ef>>", "caret": 5}, e)
+    e = call("forwardDelete", "abc", 0)
+    check("Delete strikes the letter after, the caret after the cut", e == {"text": "<<a>>bc", "caret": 5}, e)
+    e = call("forwardDelete", e["text"], e["caret"])
+    check("a held Delete grows the same cut", e == {"text": "<<ab>>c", "caret": 6}, e)
+    s1 = "ab <<cd>> ef"
+    e = call("forwardDelete", s1, s1.index("<<"))
+    check("Delete on a cut's << steps over it and extends it by the letter after",
+          e == {"text": "ab <<cd >>ef", "caret": 10}, e)
+    e = call("backspace", s1, s1.index("cd") + 1)
+    check("Backspace inside struck text only moves the caret", e == {"text": s1, "caret": s1.index("cd")}, e)
+    s2 = "one two three"
+    e = call("applyEdit", s2, "one  three", 4)
+    check("a deleted word (a selection, or Option-Backspace) becomes a cut",
+          e == {"text": "one <<two>> three", "caret": 4}, e)
+    check("and the save leaves it out", call("savedText", e["text"]) == "one  three")
+    s3 = "one <<two>> three"
+    e = call("deleteRange", s3, s3.index(">>") + 2, len(s3))
+    check("a deletion beside a cut joins it, one cut not two", e["text"] == "one <<two three>>", e)
+    e = call("deleteRange", "a <<b>> c", 0, 9)
+    check("a deletion across plain text and a cut strikes it all as one cut", e["text"] == "<<a b c>>", e)
+    i = s3.index("two")
+    e = call("deleteRange", s3, i, i + 3)
+    check("deleting struck words alone brings them back", e["text"] == "one two three", e)
+    e = call("deleteRange", s3, i + 1, i + 2)
+    check("deleting part of a cut brings back just that part", e["text"] == "one <<t>>w<<o>> three", e)
+    e = call("applyEdit", s2, "one 2 three", 5)
+    check("typing over plain text strikes it and adds the typing after: a replacement",
+          e["text"] == "one <<two>>{{2}} three" and call("savedText", e["text"]) == "one 2 three", e)
+    e = call("backspace", "x", 0)
+    check("Backspace at the very start changes nothing", e == {"text": "x", "caret": 0}, e)
+    e = call("backspace", "<<ab>>c", 2)
+    check("Backspace on a cut at the start of the text changes nothing", e["text"] == "<<ab>>c", e)
+
+    print("test_cuts_at_angle_brackets")
+    sep = "\u2060"
+    e = call("backspace", "a>b", 2)
+    check("striking a > keeps it inside the cut (a separator before >>)",
+          call("savedText", e["text"]) == "ab" and call("parseMarks", e["text"])[1]["kind"] == "del", e)
+    e = call("backspace", e["text"], e["caret"])
+    check("the cut grows past it and still reads back whole",
+          call("savedText", e["text"]) == "b" and e["text"].count("<<") == 1, e)
+    e = call("forwardDelete", "a<b", 2)
+    check("plain text ending in < before a cut stays plain", call("savedText", e["text"]) == "a<", e)
+    e = call("forwardDelete", "x<y", 1)
+    check("a cut that starts with < reads back whole", call("savedText", e["text"]) == "xy", e)
+    e = call("applyEdit", "> quote", " quote", 0)
+    check("deleting a blockquote's > strikes it, and the save drops it",
+          call("savedText", e["text"]) == " quote", e)
+    for before, after in (("a <b> c", "a c"), ("x <y", "x"), ("p q>", "p")):
+        mk = call("marked", before, after)
+        check(f"a form whose removed text touches a bracket opens and saves right ({before!r})",
+              call("savedText", mk) == after, mk)
+    t = e["text"]
+    i = t.index(">")
+    e = call("deleteRange", t, 2, t.index(">>"))
+    check("bringing that cut back gives the > alone, no separator",
+          e["text"] == "> quote" and sep not in e["text"], e)
 
     print("test_typing_inside_additions")
     i = m.index("ran") + 3
