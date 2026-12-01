@@ -44,6 +44,7 @@ authorlm = [
     "brand/*",
     "prompts/*.md",
     "publication/*",
+    "publication/formats/*",
     "spelling/*",
     "triage_profiles/*.json",
     "triage_dist/*.html",

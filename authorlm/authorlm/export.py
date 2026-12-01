@@ -432,12 +432,20 @@ SETTINGS_KEYS = {
                           "first heading is this deep or deeper gets no "
                           "page break and joins the previous audiobook "
                           "chapter; empty = every file starts anew",
+    "contact": "the title page's contact block for --publishing-format "
+               "shunn, lines separated by ' | ' (name | street | city | "
+               "phone | email); empty = the author's name alone",
+    "surname": "surname in a publishing format's running header; "
+               "default: the last word of the manuscript's author",
+    "short_title": "short title in a publishing format's running header; "
+                   "default: the title",
 }
 _SETTINGS_DEFAULTS = {"title": "", "variant": "images",
                       "language": "en", "reference_docx": "",
                       "cover_image": "", "pdf_engine": "xelatex",
                       "pdf_font": "", "pdf_mathfont": "STIX Two Math",
-                      "continuation_level": ""}
+                      "continuation_level": "", "contact": "",
+                      "surname": "", "short_title": ""}
 
 
 def continuation_level(manuscript: dict) -> int | None:
@@ -771,7 +779,8 @@ def export_published(db: Database, manuscript: dict, fmt: str,
                      file: str | None = None,
                      notice: str | None = None,
                      watermark: str | None = None,
-                     docx_format: str | None = None) -> dict:
+                     docx_format: str | None = None,
+                     publishing_format: str | None = None) -> dict:
     """Publishing export: write the publishable markdown to _exports/
     and, for docx/epub/pdf, convert it locally with pandoc — images
     embed from _illustrations/, no Doc or Drive involved.
@@ -796,6 +805,11 @@ def export_published(db: Database, manuscript: dict, fmt: str,
     `docx_format` ("font=...; size=...; line-spacing=...", docx only)
     restyles the Word file (`docx_style`). Neither given: the docx is
     pandoc's output, untouched (nagarkar/authorllm#469).
+
+    `publishing_format` names a stylesheet (`publishing_format`, e.g.
+    "shunn", "chicago") laid over a docx, an epub or a print PDF; its
+    output file carries the format's name, so it never overwrites the
+    plain export. `docx_format` keys win over the stylesheet's.
 
     PDF profiles: `review` (default — notice page, footer, watermark),
     `print` (the same page, review marks off; `print_ready=True`), and
@@ -827,6 +841,18 @@ def export_published(db: Database, manuscript: dict, fmt: str,
             raise ValueError("--format is only valid for docx exports")
         from . import docx_style
         parsed_format = docx_style.parse_format(docx_format)
+    sheet = None
+    if publishing_format:
+        from . import publishing_format as pubfmt
+        sheet = pubfmt.load(publishing_format.strip().lower())
+        if fmt not in ("docx", "pdf", "epub"):
+            raise ValueError("--publishing-format is only valid for docx, "
+                             "epub or pdf exports")
+        if fmt == "pdf" and (profile == "book" or not print_ready):
+            raise ValueError("--publishing-format with pdf needs "
+                             "--print-ready (the review copy's notice page "
+                             "and footer own its page style; the book "
+                             "profile has its own)")
     if file:
         file = file.strip().lstrip("./")
         if not file.endswith(".md"):
@@ -879,6 +905,8 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         title = f"{title} - {selection_slug(order)}"
     if book:
         title = f"{title} - book"  # never overwrites the review copy
+    if sheet:
+        title = f"{title} - {sheet['name']}"  # never overwrites the plain export
     # A copy marked for one reader is its own file (and its own Drive
     # upload): the next reader's copy never overwrites it, nor the clean one.
     recipient = watermark or notice
@@ -887,9 +915,50 @@ def export_published(db: Database, manuscript: dict, fmt: str,
     export_dir = root / EXPORT_DIR
     export_dir.mkdir(exist_ok=True)
     md_path = export_dir / export_filename(title)
+    layout: dict = {}
+    format_tex = None
+    if sheet:
+        book_title = settings["title"] or manuscript["name"]
+        surname = settings["surname"] or (author.split()[-1] if author else "")
+        short = settings["short_title"] or book_title
+        contact = [c.strip() for c in settings["contact"].split("|") if c.strip()]
+        words = pubfmt.rounded(pubfmt.word_count(text),
+                               sheet.get("word_count_round", 1))
+        if sheet.get("scene_break"):
+            text, _ = pubfmt.scene_breaks(text, sheet["scene_break"], fmt)
+        if sheet.get("title_page") == "shunn" and not contact and fmt != "epub":
+            warnings.append("the title page has no contact details — set them "
+                            "with: authorlm export set contact 'Name | Street "
+                            "| City | Phone | Email'")
+        if fmt == "docx":
+            margin = sheet.get("margin_in")
+            layout = {"margin": round(1440 * margin) if margin else None,
+                      "header": (pubfmt.header_text(sheet, surname, short)
+                                 if sheet.get("running_header") else None),
+                      "title_page": ({"kind": sheet["title_page"],
+                                      "title": book_title, "author": author,
+                                      "contact": contact, "words": words}
+                                     if sheet.get("title_page") else None)}
+        elif fmt == "pdf":
+            text = pubfmt.latex_title_page(sheet, book_title, author,
+                                           contact, words) + text
+            format_tex = md_path.with_suffix(".format.tex")
+            format_tex.write_text(pubfmt.latex_header(sheet, surname, short)
+                                  + "\n", encoding="utf-8")
+        else:
+            left = [k for k in pubfmt.EPUB_LEFT_OUT if sheet.get(k)]
+            if left:
+                warnings.append(f"epub is reflowable: the {sheet['name']} "
+                                "format's " + ", ".join(left)
+                                + " do not apply and were left out")
+            format_tex = md_path.with_suffix(".format.css")
+            format_tex.write_text(pubfmt.epub_css(sheet), encoding="utf-8")
+        result_format = sheet["name"]
     md_path.write_text(text, encoding="utf-8")
     result = {"markdown": str(md_path), "variant": variant,
               "files": order, "warnings": warnings}
+    if sheet:
+        result["publishing_format"] = result_format
     if fmt == "pdf":
         result["mode"] = profile
     if fmt == "md":
@@ -938,8 +1007,12 @@ def export_published(db: Database, manuscript: dict, fmt: str,
     if fmt == "pdf":
         if settings["pdf_engine"]:
             command += ["--pdf-engine", settings["pdf_engine"]]
-        if settings["pdf_font"]:
-            command += ["-V", f"mainfont={settings['pdf_font']}"]
+        main_font = (sheet or {}).get("font") or settings["pdf_font"]
+        if main_font:
+            command += ["-V", f"mainfont={main_font}"]
+        if sheet:
+            command += pubfmt.pdf_variables(sheet)
+            command += ["--include-in-header", str(format_tex)]
         if settings["pdf_mathfont"]:
             command += ["-V", f"mathfont={settings['pdf_mathfont']}"]
         if review_copy:
@@ -960,6 +1033,8 @@ def export_published(db: Database, manuscript: dict, fmt: str,
                     "--metadata", f"lang={settings['language'] or 'en'}"]
         if copyright_line:
             command += ["--metadata", f"rights={copyright_line}"]
+        if sheet:
+            command += ["--css", str(format_tex)]
         if settings["cover_image"]:
             cover = Path(settings["cover_image"])
             if not cover.is_absolute():
@@ -974,9 +1049,23 @@ def export_published(db: Database, manuscript: dict, fmt: str,
 
     if not book:
         run_pandoc([])
-        if fmt == "docx" and (watermark or parsed_format):
+        styles = None
+        if sheet:
+            styles = {**pubfmt.docx_format(sheet), **(parsed_format or {})}
+            if sheet.get("indent_in") is not None:
+                styles["indent"] = round(1440 * sheet["indent_in"])
+            if sheet.get("chapter_drop_in") is not None:
+                styles["drop"] = round(1440 * sheet["chapter_drop_in"])
+            for key, name in (("footnote_spacing", "footnote-spacing"),
+                              ("align", "align"), ("scene_break", "scene-break")):
+                if sheet.get(key):
+                    styles[name] = sheet[key]
+        else:
+            styles = parsed_format
+        if fmt == "docx" and (watermark or styles or layout):
             from . import docx_style
-            docx_style.apply(out_path, watermark or None, parsed_format)
+            docx_style.apply(out_path, watermark or None, styles,
+                             {k: v for k, v in layout.items() if v})
         result[fmt] = str(out_path)
         return result
 

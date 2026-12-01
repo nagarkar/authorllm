@@ -520,6 +520,12 @@ Never imports: api, cli, db, changes.
 
 Proposals against settled knowledge.
 
+## `authorlm.publishing_format`
+
+`authorlm/authorlm/publishing_format.py`
+
+Named publishing formats: a stylesheet chosen by name for an export.
+
 ## `authorlm.readings`
 
 `authorlm/authorlm/readings.py`
@@ -1019,6 +1025,12 @@ PDF running heads and settings.toml round-trips depend on two tiny escapers in `
 `authorlm/tests/test_export_filename.py`
 
 `export.export_filename` sanitizes the combined-export basename.
+
+## `tests.test_export_publishing_format`
+
+`authorlm/tests/test_export_publishing_format.py`
+
+`export docx|pdf|epub --publishing-format NAME` (publishing_format): a named stylesheet laid over an export. Shunn in Word: margins, the running header off the title page, the contact block and word count, the centered # for a scene break, the rule above a file's notes left alone; Chicago's double-spaced notes; a print PDF and an epub build; the errors.
 
 ## `tests.test_export_upload`
 

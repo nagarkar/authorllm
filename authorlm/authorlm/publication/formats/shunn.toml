@@ -1,0 +1,19 @@
+# Shunn's proper manuscript format, novel-length (William Shunn,
+# https://www.shunn.net/format/novel/, with the paragraph-level rules of
+# https://www.shunn.net/format/story/). Shunn has no separate guide for
+# book-length nonfiction; his note at
+# https://www.shunn.net/format/2010/09/formatting_nonfiction.html says to
+# follow the novel format.
+title = "Shunn manuscript format (novel)"
+font = "Times New Roman"
+size = 12                # pt
+line_spacing = 2         # double
+footnote_spacing = 1
+margin_in = 1
+indent_in = 0.5          # first-line indent; no space between paragraphs
+align = "left"           # ragged right, never justified
+chapter_drop_in = 2.5    # each essay on a new page, its title a third down
+scene_break = "#"        # a centered # in place of a thematic break
+running_header = "{surname} / {short_title} / {page}"   # top right, not on the title page
+title_page = "shunn"     # contact top left, word count top right, title and byline mid-page
+word_count_round = 1000  # "about 122,000 words"

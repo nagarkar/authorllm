@@ -2706,6 +2706,22 @@ chapter on a new page and indents body paragraphs. Without either flag the
 docx is pandoc's output, untouched. `[Illustration: …]` slot notes still
 appear with the images variant.
 
+**Publishing formats (2026-12-01).** `export docx|epub|pdf --publishing-format
+NAME` (also `--publishing_format`) lays the book out by a named stylesheet in
+`authorlm/authorlm/publication/formats/NAME.toml`: `shunn` (Shunn manuscript
+format, novel length) or `chicago` (a Chicago-style manuscript for a
+copyeditor or proofreader). Layout only, never the words. It writes its own
+file, `<title> - <format>.docx`, beside the plain export. Docx and a print PDF
+(`--print-ready`; the review copy is turned away) take all of it: font, size,
+spacing, margins, indents, each essay on a new page, the running header
+(surname / short title / page, not on the title page), the title page, and a
+centered scene break in place of `---` (the rule above a file's notes is left
+alone). Epub takes the type, indents and scene breaks, and names what it left
+out. `--format` keys win over the stylesheet's. The title page and header read
+`contact` (lines joined by ` | `), `surname` and `short_title` from
+`_exports/settings.toml` (`authorlm export set contact '…'`). A new format is
+one TOML file; `authorlm doctor` checks they all load.
+
 **Print geometry (2026-09-02).** Trim size and bleed are manuscript
 properties beside the ISBNs — `authorlm manuscript set --trim-size 6x9
 --bleed no` (inches; MCP `set_manuscript_metadata(trim_size=, bleed=)`).
