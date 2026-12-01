@@ -804,6 +804,12 @@ The audiobook page's push after an edit (2026-11-12), hermetic.
 
 Offline checks for tools/author_watch.py: the one watcher for the Dev edit and Merge forms pages. No server, no Google: a fake database and queue.
 
+## `tests.test_authors_changes`
+
+`authorlm/tests/test_authors_changes.py`
+
+Unit pins for `_authors_changes` (save-as-shown of a partial change).
+
 ## `tests.test_beat_repetition`
 
 `authorlm/tests/test_beat_repetition.py`
@@ -965,6 +971,12 @@ Doc-road verbs from the 2026-10-17 tool harvest (session 220066de): `doc diff`, 
 `authorlm/tests/test_document_identity.py`
 
 A document's identity is its `dc-` id; its relpath is a display name with history (docs.py). These tests enforce the owner's ruling that a chapter can be renamed cheaply: every record keyed by the file's name follows it, whether the rename is the `doc rename` verb or a rename in Finder or Obsidian that the next collect detects.
+
+## `tests.test_draft_ahead_helpers`
+
+`authorlm/tests/test_draft_ahead_helpers.py`
+
+Unit pins for draft-ahead gate helpers.
 
 ## `tests.test_drive_doc_gone`
 
@@ -1835,6 +1847,12 @@ The Workflows page (`workflow_page.dispatch`, `/api/workflow`): an essay's workf
 `authorlm/tests/test_workflow_promote.py`
 
 Promoting a workflow decision to a style law (authorlm/workflow/promote.py, nagarkar/authorllm#553): one chosen principle or ruling becomes a law with its wording editable, through the style-law add path; the decision carries the law's id and is not promoted again; the CLI's list and --dry-run write nothing; the Workflows page promotes one decision at a time; doctor finds a promoted decision whose law is gone. Test data only.
+
+## `tests.test_workflow_quotes`
+
+`authorlm/tests/test_workflow_quotes.py`
+
+Unit pins for `_quotes` (Where-text quotes that reopen a unit).
 
 ## `tests.test_workflow_revision`
 
