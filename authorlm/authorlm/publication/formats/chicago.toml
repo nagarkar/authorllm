@@ -17,4 +17,5 @@ chapter_drop_in = 0      # each essay on a new page, title at the top
 scene_break = "* * *"
 running_header = "{surname} / {short_title} / {page}"
 title_page = "plain"     # title and author centered; no contact block
+plain_headings = true    # headings black, not the accent colour
 word_count_round = 100

@@ -82,6 +82,7 @@ def format_styles(styles: str, fmt: dict) -> str:
     drop = str(fmt.get("drop", 2880))
     note_line = str(round(240 * fmt.get("footnote-spacing", 1)))
     ragged = fmt.get("align") == "left"
+    plain_headings = bool(fmt.get("plain-headings"))
     line = str(round(240 * spacing)) if spacing else None
     line_xml = (f'w:line="{line}" w:lineRule="auto"' if line else "")
 
@@ -119,6 +120,8 @@ def format_styles(styles: str, fmt: dict) -> str:
         if ragged and sid in ("BodyText", "FirstParagraph", "Normal"):
             block = re.sub(r'<w:jc w:val="(both|distribute)"/>', "", block)
         heading = low.startswith("heading") or low == "title"
+        if plain_headings and (heading or low in ("subtitle", "author")):
+            block = re.sub(r"<w:color [^>]*/>", "", block)
         if half and not heading:
             block = re.sub(r'<w:sz w:val="\d+"/>', f'<w:sz w:val="{half}"/>',
                            block)

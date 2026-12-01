@@ -107,6 +107,8 @@ def main() -> int:
               'w:val="SceneBreak"' in doc and 'w:jc w:val="center"' in part(styles, "SceneBreak"))
         check("each essay drops part way down the page",
               'w:before="3600"' in part(styles, "Heading1"))
+        check("headings are black, not the accent colour",
+              "<w:color " not in part(styles, "Heading1"))
         check("notes stay single", 'w:line="240"' in part(styles, "FootnoteText"))
         check("--format keys win over the stylesheet",
               run(w + ["export", "docx", "--publishing-format", "shunn",

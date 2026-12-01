@@ -18,6 +18,8 @@ A stylesheet's keys (every key optional; absent = the export's default):
 - title_page: "shunn" (contact block top left, word count top right,
   title and byline mid-page) or "plain" (title and byline centered)
 - word_count_round: the title page's word count is rounded to this
+- plain_headings: headings in the text's own colour (black), not the
+  writer's accent colour
 
 Each output takes what it can express. Docx and PDF take all of it; a
 PDF takes it only as a clean print copy (`--print-ready`), since the
@@ -42,7 +44,8 @@ FORMATS_DIR = Path(__file__).with_name("publication") / "formats"
 KEYS = {"title": str, "font": str, "size": float, "line_spacing": float,
         "footnote_spacing": float, "margin_in": float, "indent_in": float,
         "align": str, "chapter_drop_in": float, "scene_break": str,
-        "running_header": str, "title_page": str, "word_count_round": int}
+        "running_header": str, "title_page": str, "word_count_round": int,
+        "plain_headings": bool}
 TITLE_PAGES = ("shunn", "plain", "")
 
 
@@ -63,7 +66,10 @@ def load(name: str) -> dict:
         kind = KEYS.get(key)
         if kind is None:
             raise ValueError(f"{path.name}: unknown key '{key}'")
-        if kind is str and not isinstance(value, str) or (
+        if kind is bool:
+            if not isinstance(value, bool):
+                raise ValueError(f"{path.name}: '{key}' must be true or false")
+        elif kind is str and not isinstance(value, str) or (
                 kind is not str and not isinstance(value, (int, float))):
             raise ValueError(f"{path.name}: '{key}' must be "
                              + ("text" if kind is str else "a number"))

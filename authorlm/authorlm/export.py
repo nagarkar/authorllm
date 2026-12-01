@@ -1057,7 +1057,8 @@ def export_published(db: Database, manuscript: dict, fmt: str,
             if sheet.get("chapter_drop_in") is not None:
                 styles["drop"] = round(1440 * sheet["chapter_drop_in"])
             for key, name in (("footnote_spacing", "footnote-spacing"),
-                              ("align", "align"), ("scene_break", "scene-break")):
+                              ("align", "align"), ("scene_break", "scene-break"),
+                              ("plain_headings", "plain-headings")):
                 if sheet.get(key):
                     styles[name] = sheet[key]
         else:
