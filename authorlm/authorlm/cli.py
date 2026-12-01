@@ -6693,10 +6693,13 @@ def cmd_export(args):
                                      file=args.file,
                                      notice=args.notice,
                                      watermark=args.watermark,
-                                     docx_format=args.format)
+                                     docx_format=args.format,
+                                     publishing_format=args.publishing_format)
     except (RuntimeError, LookupError, ValueError) as err:
         raise SystemExit(ui.yellow(f"export failed: {err}"))
     print(f"Wrote {result['markdown']} (variant: {result['variant']}).")
+    if result.get("publishing_format"):
+        print(ui.dim(f"  publishing format: {result['publishing_format']}"))
     if args.action == "pdf":
         print(ui.dim(f"  mode: {result['mode']}"))
         if result.get("pages"):
@@ -10046,7 +10049,9 @@ def cmd_doctor(args):
     from .engines import claude_headless
     from .workflow import promote
 
-    checks = web_pages.doctor_checks() + [claude_headless.doctor_check()]
+    from . import publishing_format
+    checks = web_pages.doctor_checks() + [claude_headless.doctor_check(),
+                                          publishing_format.doctor_check()]
     if getattr(args, "workspace", None):
         checks.append(promote.doctor_check(api.db_path(str(_workspace(args)))))
     ok = all(c["ok"] for c in checks)
@@ -11664,6 +11669,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "(keys: font, size in pt, line-spacing as in Google "
                         "Docs); chapters then start on a new page and body "
                         "paragraphs take a first-line indent")
+    p.add_argument("--publishing-format", "--publishing_format",
+                   dest="publishing_format", metavar="NAME",
+                   help="docx, epub or print PDF (--print-ready): lay the "
+                        "book out by a named stylesheet — shunn (Shunn "
+                        "manuscript format) or chicago (a Chicago-style "
+                        "manuscript); files in authorlm/publication/"
+                        "formats/. Layout only; the words are untouched. "
+                        "Output is named '<title> - <format>'")
     p.add_argument("--print-ready", action="store_true",
                    help="PDF only: omit the default confidential-review "
                         "notice page, footer, and watermark")

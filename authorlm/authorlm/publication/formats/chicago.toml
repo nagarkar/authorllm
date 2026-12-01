@@ -1,0 +1,21 @@
+# A manuscript prepared for a copyeditor and proofreader under the
+# Chicago Manual of Style, 18th edition, chapter 2 ("Manuscript
+# Preparation"). These values are AuthorLM's reading of that chapter's
+# general guidance (one readable 12-point face, double spacing including
+# notes, one-inch margins, ragged right, indented paragraphs, every page
+# numbered consecutively); they were not checked line by line against the
+# printed text.
+title = "Chicago manuscript (CMOS 18, ch. 2)"
+font = "Times New Roman"
+size = 12
+line_spacing = 2
+footnote_spacing = 2     # notes double-spaced too, for the copyeditor
+margin_in = 1
+indent_in = 0.5
+align = "left"
+chapter_drop_in = 0      # each essay on a new page, title at the top
+scene_break = "* * *"
+running_header = "{surname} / {short_title} / {page}"
+title_page = "plain"     # title and author centered; no contact block
+plain_headings = true    # headings black, not the accent colour
+word_count_round = 100

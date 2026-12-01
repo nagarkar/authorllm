@@ -4,6 +4,8 @@ formatting (nagarkar/authorllm#469).
 `export docx --watermark TEXT` adds a header part holding a VML text-path
 shape (faint, diagonal, behind every page, as Word stores its own
 watermarks) and a footer part with the same text beside a PAGE field.
+`export docx|pdf|epub --publishing-format NAME` (publishing_format) adds
+margins, a running header and a title page through `apply(layout=…)`.
 `export docx --format "font=…; size=…; line-spacing=…"` rewrites
 styles.xml: body font and size, line spacing (footnotes stay single),
 chapters (Heading 1 / Title) on a new page, a first-line indent on body
@@ -73,6 +75,14 @@ def format_styles(styles: str, fmt: dict) -> str:
     font, size, spacing = (fmt.get("font"), fmt.get("size"),
                            fmt.get("line-spacing"))
     half = str(round(size * 2)) if size else None
+    # Set by a publishing format (publishing_format.docx_layout), never by
+    # --format: the indent and the chapter drop in twips, the notes'
+    # line spacing, and ragged right.
+    indent = str(fmt.get("indent", 720))
+    drop = str(fmt.get("drop", 2880))
+    note_line = str(round(240 * fmt.get("footnote-spacing", 1)))
+    ragged = fmt.get("align") == "left"
+    plain_headings = bool(fmt.get("plain-headings"))
     line = str(round(240 * spacing)) if spacing else None
     line_xml = (f'w:line="{line}" w:lineRule="auto"' if line else "")
 
@@ -99,11 +109,21 @@ def format_styles(styles: str, fmt: dict) -> str:
         if low.startswith("footnote"):
             block = re.sub(r"<w:spacing [^>]*/>", "", block)
             return _ppr_insert(block, '<w:spacing w:after="120" '
-                               'w:line="240" w:lineRule="auto"/>')
-        if sid == "BodyText":
+                               f'w:line="{note_line}" w:lineRule="auto"/>')
+        if sid == "SceneBreak":
+            block = re.sub(r"<w:ind [^>]*/>|<w:jc [^>]*/>", "", block)
+            block = _ppr_insert(block, '<w:ind w:firstLine="0"/>'
+                                '<w:jc w:val="center"/>')
+        # A publishing format indents every paragraph, the first after a
+        # heading too (Shunn, Chicago); --format alone indents BodyText.
+        if sid == "BodyText" or (sid == "FirstParagraph" and "indent" in fmt):
             block = re.sub(r"<w:ind [^>]*/>", "", block)
-            block = _ppr_insert(block, '<w:ind w:firstLine="720"/>')
+            block = _ppr_insert(block, f'<w:ind w:firstLine="{indent}"/>')
+        if ragged and sid in ("BodyText", "FirstParagraph", "Normal"):
+            block = re.sub(r'<w:jc w:val="(both|distribute)"/>', "", block)
         heading = low.startswith("heading") or low == "title"
+        if plain_headings and (heading or low in ("subtitle", "author")):
+            block = re.sub(r"<w:color [^>]*/>", "", block)
         if half and not heading:
             block = re.sub(r'<w:sz w:val="\d+"/>', f'<w:sz w:val="{half}"/>',
                            block)
@@ -120,11 +140,16 @@ def format_styles(styles: str, fmt: dict) -> str:
             block = re.sub(r"<w:pageBreakBefore[^>]*/>|<w:jc [^>]*/>"
                            r"|<w:spacing [^>]*/>", "", block)
             block = _ppr_insert(
-                block, '<w:pageBreakBefore/><w:spacing w:before="2880" '
+                block, '<w:pageBreakBefore/><w:spacing w:before="' + drop + '" '
                 f'w:after="480" {line_xml or single}/>'
                 '<w:jc w:val="center"/>')
         return block
 
+    if fmt.get("scene-break") and 'w:styleId="SceneBreak"' not in styles:
+        styles = styles.replace("</w:styles>", (
+            '<w:style w:type="paragraph" w:customStyle="1" '
+            'w:styleId="SceneBreak"><w:name w:val="Scene Break"/>'
+            '<w:basedOn w:val="BodyText"/><w:qFormat/></w:style></w:styles>'))
     return re.sub(r"<w:style [^>]*>.*?</w:style>", fix, styles, flags=re.S)
 
 
@@ -179,14 +204,99 @@ def watermark_parts(text: str, font: str = "Times New Roman") -> tuple[str, str]
     return hdr, ftr
 
 
+# The schema's order for a section's properties (ECMA-376 CT_SectPr):
+# Word reports a file out of order as unreadable.
+_SECT_ORDER = ("headerReference", "footerReference", "footnotePr",
+               "endnotePr", "type", "pgSz", "pgMar", "paperSrc", "pgBorders",
+               "lnNumType", "pgNumType", "cols", "formProt", "vAlign",
+               "noEndnote", "titlePg", "textDirection", "bidi", "rtlGutter",
+               "docGrid", "printerSettings", "sectPrChange")
+
+
+def _ordered(inner: str) -> str:
+    """A sectPr's children in schema order, duplicates of titlePg dropped."""
+    kids = [m.group(0) for m in re.finditer(
+        r"<w:(\w+)\b[^>]*?(?:/>|>.*?</w:\1>)", inner, flags=re.S)]
+    seen_title = False
+    keep = []
+    for k in kids:
+        name = re.match(r"<w:(\w+)", k).group(1)
+        if name == "titlePg":
+            if seen_title:
+                continue
+            seen_title = True
+        keep.append(k)
+    rank = {n: i for i, n in enumerate(_SECT_ORDER)}
+    return "".join(sorted(keep, key=lambda k: rank.get(
+        re.match(r"<w:(\w+)", k).group(1), len(rank))))
+
+
 HEADER_PART = "word/headerAuthorLM.xml"
 FOOTER_PART = "word/footerAuthorLM.xml"
 
 
+def _field_runs(rpr: str) -> str:
+    return (f'<w:r>{rpr}<w:fldChar w:fldCharType="begin"/></w:r>'
+            f'<w:r>{rpr}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>'
+            f'<w:r>{rpr}<w:fldChar w:fldCharType="separate"/></w:r>'
+            f'<w:r>{rpr}<w:t>1</w:t></w:r>'
+            f'<w:r>{rpr}<w:fldChar w:fldCharType="end"/></w:r>')
+
+
+def running_header_paragraph(before: str, after: str) -> str:
+    """A right-aligned header line: text, the PAGE field, text."""
+    t = lambda s: (f'<w:r><w:t xml:space="preserve">{escape(s)}</w:t></w:r>'
+                   if s else "")
+    return ('<w:p><w:pPr><w:spacing w:after="0" w:line="240" '
+            'w:lineRule="auto"/><w:jc w:val="right"/></w:pPr>'
+            f'{t(before)}{_field_runs("")}{t(after)}</w:p>')
+
+
+def title_page_xml(page: dict, text_width: int, page_break: bool = True) -> str:
+    """The first page a publishing format asks for (publishing_format):
+    "shunn" puts the contact block top left and the word count top right,
+    then the title and byline centered part way down; "plain" centers the
+    title and byline alone. Single-spaced; ends with a page break unless
+    the text's first paragraph starts a page itself."""
+    single = '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>'
+    noind = '<w:ind w:firstLine="0"/>'
+    run = lambda s: f'<w:r><w:t xml:space="preserve">{escape(s)}</w:t></w:r>'
+    out = []
+    contact = list(page.get("contact") or []) or [page.get("author", "")]
+    if page.get("kind") == "shunn":
+        words = page.get("words") or 0
+        count = f"about {words:,} words" if words else ""
+        tab = f'<w:tabs><w:tab w:val="right" w:pos="{text_width}"/></w:tabs>'
+        out.append(f'<w:p><w:pPr>{tab}{single}{noind}</w:pPr>{run(contact[0])}'
+                   f'<w:r><w:tab/></w:r>{run(count)}</w:p>')
+        out += [f'<w:p><w:pPr>{single}{noind}</w:pPr>{run(c)}</w:p>'
+                for c in contact[1:]]
+        gap = 4320
+    else:
+        gap = 5040
+    title = page.get("title", "")
+    title = title.upper() if page.get("kind") == "shunn" else title
+    out.append('<w:p><w:pPr><w:spacing w:before="' + str(gap) + '" w:after="0" '
+               'w:line="240" w:lineRule="auto"/>' + noind
+               + f'<w:jc w:val="center"/></w:pPr>{run(title)}</w:p>')
+    if page.get("author"):
+        out.append(f'<w:p><w:pPr><w:spacing w:before="240" w:after="0" '
+                   f'w:line="240" w:lineRule="auto"/>{noind}<w:jc w:val="center"/>'
+                   f'</w:pPr>{run("by " + page["author"])}</w:p>')
+    if page_break:  # left out when the text opens on a page-breaking heading
+        out.append(f'<w:p><w:pPr>{single}</w:pPr><w:r><w:br w:type="page"/></w:r></w:p>')
+    return "".join(out)
+
+
 def apply(path: Path, watermark: str | None = None,
-          fmt: dict | None = None) -> None:
-    """Rewrite the docx at `path` in place. No-op when both are empty."""
-    if not watermark and not fmt:
+          fmt: dict | None = None, layout: dict | None = None) -> None:
+    """Rewrite the docx at `path` in place. No-op when all are empty.
+
+    `layout` (from a publishing format) may hold `margin` (twips, all four
+    sides), `header` ((text before, text after) the page number, top
+    right, not on the first page) and `title_page` (see title_page_xml)."""
+    layout = layout or {}
+    if not watermark and not fmt and not layout:
         return
     with zipfile.ZipFile(path) as zin:
         names = zin.namelist()
@@ -202,9 +312,38 @@ def apply(path: Path, watermark: str | None = None,
         files["word/styles.xml"] = format_styles(
             files["word/styles.xml"].decode("utf-8"), fmt).encode("utf-8")
 
-    if watermark:
-        ref = ('<w:headerReference w:type="default" r:id="rIdAuthorLMHdr"/>'
-               '<w:footerReference w:type="default" r:id="rIdAuthorLMFtr"/>')
+    if layout.get("margin"):
+        m = int(layout["margin"])
+        mar = (f'<w:pgMar w:top="{m}" w:right="{m}" w:bottom="{m}" w:left="{m}" '
+               'w:header="720" w:footer="720" w:gutter="0"/>')
+        doc = re.sub(r"<w:pgMar [^>]*/>", "", doc)
+        doc, n = re.subn(r"(<w:sectPr[^>]*>)", lambda mm: mm.group(1) + mar, doc)
+        if n == 0:
+            doc = doc.replace("</w:body>", f"<w:sectPr>{mar}</w:sectPr></w:body>")
+    if layout.get("title_page"):
+        width = 12240 - 2 * int(layout.get("margin") or 1440)
+        body = doc.index("<w:body>")
+        # pandoc's own title block (the Author line from --metadata author)
+        # repeats the title page's byline, on a page of its own: drop it.
+        lead = re.compile(r'\s*<w:p\b(?:(?!</w:p>).)*?<w:pStyle w:val="Author"\s*/>.*?</w:p>', re.S)
+        while (m := lead.match(doc, body + len("<w:body>"))):
+            doc = doc[:m.start()] + doc[m.end():]
+        first = re.compile(r"<w:p\b.*?</w:p>", re.S).search(doc, body)
+        breaks = not (fmt and first and re.search(
+            r'<w:pStyle w:val="(Heading1|Title)"\s*/>', first.group(0)))
+        doc = re.sub(r"(<w:body>)", lambda mm: mm.group(1)
+                     + title_page_xml(layout["title_page"], width, breaks),
+                     doc, count=1)
+
+    header = layout.get("header")
+    if watermark or header:
+        ref = '<w:headerReference w:type="default" r:id="rIdAuthorLMHdr"/>'
+        if watermark:
+            ref += '<w:footerReference w:type="default" r:id="rIdAuthorLMFtr"/>'
+        if header and layout.get("title_page"):
+            # No header on the title page, and the text starts at page 1
+            # (as the print PDF numbers it).
+            ref += '<w:pgNumType w:start="0"/><w:titlePg/>'
         doc = re.sub(r'<w:(header|footer)Reference w:type="default"[^>]*/>',
                      "", doc)
         doc, n = re.subn(r"<w:sectPr([^>]*)>",
@@ -216,28 +355,38 @@ def apply(path: Path, watermark: str | None = None,
             doc = doc.replace(
                 "<w:document ", '<w:document xmlns:r="http://schemas.'
                 'openxmlformats.org/officeDocument/2006/relationships" ', 1)
-        hdr, ftr = watermark_parts(
-            watermark, (fmt or {}).get("font") or "Times New Roman")
+        if watermark:
+            hdr, ftr = watermark_parts(
+                watermark, (fmt or {}).get("font") or "Times New Roman")
+            files[FOOTER_PART] = ftr.encode("utf-8")
+        else:
+            hdr = f"{_XML}<w:hdr {_NS}></w:hdr>"
+        if header:
+            hdr = hdr.replace("</w:hdr>",
+                              running_header_paragraph(*header) + "</w:hdr>")
         files[HEADER_PART] = hdr.encode("utf-8")
-        files[FOOTER_PART] = ftr.encode("utf-8")
         rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
         rels = files["word/_rels/document.xml.rels"].decode("utf-8")
         rels = rels.replace(
             "</Relationships>",
             f'<Relationship Id="rIdAuthorLMHdr" Type="{rel}header" '
-            'Target="headerAuthorLM.xml"/>'
-            f'<Relationship Id="rIdAuthorLMFtr" Type="{rel}footer" '
-            'Target="footerAuthorLM.xml"/></Relationships>')
+            'Target="headerAuthorLM.xml"/>' + (
+                f'<Relationship Id="rIdAuthorLMFtr" Type="{rel}footer" '
+                'Target="footerAuthorLM.xml"/>' if watermark else "")
+            + "</Relationships>")
         files["word/_rels/document.xml.rels"] = rels.encode("utf-8")
         ct_base = "application/vnd.openxmlformats-officedocument.wordprocessingml."
         ct = files["[Content_Types].xml"].decode("utf-8")
         ct = ct.replace(
             "</Types>",
             f'<Override PartName="/{HEADER_PART}" ContentType="{ct_base}header+xml"/>'
-            f'<Override PartName="/{FOOTER_PART}" ContentType="{ct_base}footer+xml"/>'
-            "</Types>")
+            + (f'<Override PartName="/{FOOTER_PART}" ContentType="{ct_base}footer+xml"/>'
+               if watermark else "") + "</Types>")
         files["[Content_Types].xml"] = ct.encode("utf-8")
 
+    doc = re.sub(r"<w:sectPr([^>]*)>(.*?)</w:sectPr>",
+                 lambda m: f"<w:sectPr{m.group(1)}>{_ordered(m.group(2))}</w:sectPr>",
+                 doc, flags=re.S)
     files["word/document.xml"] = doc.encode("utf-8")
     order = ["[Content_Types].xml"] + [n for n in files
                                        if n != "[Content_Types].xml"]
