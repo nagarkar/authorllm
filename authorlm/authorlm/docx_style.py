@@ -185,7 +185,7 @@ def watermark_parts(text: str, font: str = "Times New Roman") -> tuple[str, str]
         'z-index:-251654144;mso-position-horizontal:center;'
         'mso-position-horizontal-relative:margin;mso-position-vertical:center;'
         'mso-position-vertical-relative:margin" o:allowincell="f" '
-        'fillcolor="#d9d9d9" stroked="f"><v:fill opacity=".5"/>'
+        'fillcolor="#ececec" stroked="f"><v:fill opacity=".5"/>'
         f'<v:textpath style="font-family:&quot;{escape(font)}&quot;;font-size:1pt" '
         f'string={quoteattr(text)}/>'
         '<w10:wrap anchorx="margin" anchory="margin"/></v:shape>')
