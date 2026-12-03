@@ -147,7 +147,8 @@ def check_session_ref() -> None:
 
 def check_workflow_context(ws: str) -> None:
     """The workflow's own instance_context shape (workflow/context.py)."""
-    ctx = {"instance": {"id": "wi-1", "file": "one.md",
+    ctx = {"workspace": ws,
+           "instance": {"id": "wi-1", "file": "one.md",
                         "engine_state": {"session_ref": "claude-headless:s:x:y:0"}},
            "standing": [{"name": "charter", "text": "CHARTER"},
                         {"name": "filters", "text": ""},
