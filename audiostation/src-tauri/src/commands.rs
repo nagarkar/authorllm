@@ -331,6 +331,10 @@ fn record_generation(shared: &SharedMaster, stem: &str, id: &str, format: &str,
     book::save_state(&dir, chapter)
 }
 
+fn take_rel(id: &str, format: &str, at: chrono::DateTime<chrono::Utc>) -> String {
+    format!("{AUDIO_DIR}/{id}.{}.{format}.mp3", at.format("%Y%m%dT%H%M%SZ"))
+}
+
 async fn generate_one(app: &tauri::AppHandle, shared: &SharedMaster, api_key: &str,
                       id: &str, format: &str) -> Result<String, String> {
     let (dir, stem, req) = {
@@ -341,13 +345,16 @@ async fn generate_one(app: &tauri::AppHandle, shared: &SharedMaster, api_key: &s
     };
     let audio_dir = dir.join(AUDIO_DIR);
     std::fs::create_dir_all(&audio_dir).map_err(|e| format!("Cannot create audio dir: {e}"))?;
-    let rel = format!("{AUDIO_DIR}/{id}.{format}.mp3");
     log::info!("[generate] {stem}/{id} {format} prev_ids={} next_ids={}",
                req.previous_request_ids.len(), req.next_request_ids.len());
     let (audio, request_id) = call_elevenlabs(api_key, &req, format).await.map_err(|e| {
         log::error!("[generate] {id} failed: {e}");
         e
     })?;
+    // Each recording has its time in its name, so a retake keeps the earlier
+    // ones and the state names the one in use (Python twin:
+    // generation.take_rel).
+    let rel = take_rel(id, format, chrono::Utc::now());
     // Sibling `.tmp` + rename: a failed or killed retake must not destroy a
     // previously good take while state still names that path (Python twin:
     // generation.write_take_bytes).

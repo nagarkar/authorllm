@@ -14,7 +14,7 @@ the audio and its bookkeeping. The two never write the same file:
   audiobook.json          AuthorLM writes — metadata, chapter order, credits, cover
   chapters/<stem>.json    AuthorLM writes — ordered sections with content ids
   state/<stem>.json       audiostation writes — id → audio files, request id, stitch
-  audio/                  audiostation writes — <id>.<format>.mp3, <stem>.<format>.mp3
+  audio/                  audiostation writes — <id>.<time>.<format>.mp3 (a retake keeps the earlier ones), <stem>.<format>.mp3
   silence/                audiostation writes — shared silence clips
   acx/                    audiostation writes — packaged deliverables
   _orphaned/              audio whose id no chapter references any more
