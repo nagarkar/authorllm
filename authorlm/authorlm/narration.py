@@ -158,16 +158,17 @@ def _book_take(session, loaded: list[dict], quality: str, key: str,
     for c in loaded:
         state = gen.load_state(root, c["stem"])
         for i, s in enumerate(gen.speech_of(c), start=1):
-            if s["voiceId"] != voice_id or not gen.take_of(root, state, s["id"], quality):
+            rel = gen.take_of(root, state, s["id"], quality) if s["voiceId"] == voice_id else None
+            if not rel:
                 continue
             rank = (s["cast"] != key, abs(len(s["text"]) - 220))
             if best is None or rank < best[0]:
-                best = (rank, c, i, s)
+                best = (rank, c, i, s, rel)
     if best is None:
         return None
-    _rank, c, ordinal, s = best
+    _rank, c, ordinal, s, rel = best
     return {"stem": c["stem"], "title": c.get("title", c["stem"]), "ordinal": ordinal,
-            "url": f"/take/{c['stem']}/{s['id']}.mp3?m={quote(session.manuscript['name'])}"}
+            "url": gen.take_url(root, session.manuscript["name"], c["stem"], s["id"], rel)}
 
 
 def voices(session) -> dict[str, Any]:

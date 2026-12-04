@@ -190,9 +190,11 @@ class Session:
             # "Reads as spelled": the reading is the word itself, saved
             # after hearing the voice's default. Tested by a default clip.
             row["as_spelled"] = audio.reads_as_spelled(row["term"], row["say"])
+            # An empty box in the respelling mode renders the word itself,
+            # which is the same words as the default: either one tests it.
             row["tested"] = bool(row["say"]) and (
-                pron.key(row["term"]) in heard if row["as_spelled"] else
-                (pron.key(row["term"]), " ".join(row["say"].split())) in tried)
+                (pron.key(row["term"]), " ".join(row["say"].split())) in tried
+                or (row["as_spelled"] and pron.key(row["term"]) in heard))
         # The locator the LAST EXPORT wrote — what audiostation is using —
         # comes from audiobook.json on disk; the in-memory build carries
         # none (it never looks the dictionary up).
@@ -312,7 +314,10 @@ class Session:
         """Write the rows. A NEW term may land with no reading yet (the
         table's '(not settled yet)' state — the word is on the list); an
         existing row is never blanked by a save, Remove is the verb for
-        that."""
+        that. The saved words' rules on ElevenLabs follow at once, as they
+        do for Remove and Clear (free); when that fails the rows are still
+        saved, `sync_error` says why, and the next paid render tries again
+        before it spends."""
         existing = pron.lookup(pron.parse(
             (self.root / pron.FILENAME).read_text(encoding="utf-8")
             if (self.root / pron.FILENAME).exists() else "")[0])
@@ -328,7 +333,17 @@ class Session:
             saved.append(audio.settle_say(self.manuscript, term, say,
                                           row.get("note")))
         self._built = None
-        return {"saved": saved, "count": len(saved), "skipped": skipped}
+        out = {"saved": saved, "count": len(saved), "skipped": skipped,
+               "synced": None, "sync_error": ""}
+        if saved and (CLIENT_FACTORY or audio.api_key(required=False)):
+            try:
+                out["synced"] = audio.sync_table_rules(
+                    self.manuscript, self.client(), [s["term"] for s in saved])
+            except audio.AudioError as err:
+                out["sync_error"] = str(err)
+        elif saved:
+            out["sync_error"] = "there is no ElevenLabs key here"
+        return out
 
     def push(self) -> dict:
         client = self.client()

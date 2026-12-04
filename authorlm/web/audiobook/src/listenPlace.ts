@@ -8,8 +8,9 @@
 //   hash, `#<ms>/<stem>/<source>:<id>`: they name what is being listened
 //   to and are worth a link (App.tsx writes the hash from `now`);
 // - the playback time within that clip → localStorage
-//   `authorlm.listenAt.<ms>.<stem>`, JSON {id, source, t}: a position,
-//   personal, not worth a link;
+//   `authorlm.listenAt.<ms>.<stem>`, JSON {id, source, t, url}: a position,
+//   personal, not worth a link (the url names the recording: a retake
+//   starts from the top);
 // - an open edit of a paragraph, its text and the cursor in it →
 //   localStorage `authorlm.editDraft.<ms>.<stem>`, JSON {id, text, caret}
 //   (caret is the character offset in the text): half-made text and a
@@ -47,14 +48,16 @@ function readJson<T>(key: string): T | null {
   try { return JSON.parse(recall(key) || "null") as T | null; } catch { return null; }
 }
 
-export function saveTime(ms: string, stem: string, clip: Clip, t: number): void {
+export function saveTime(ms: string, stem: string, clip: Clip, t: number, url = ""): void {
   if (!ms || !stem || !isFinite(t)) return;
-  remember(timeKey(ms, stem), JSON.stringify({ id: clip.id, source: clip.source, t: Math.max(0, Math.round(t * 10) / 10) }));
+  remember(timeKey(ms, stem), JSON.stringify({ id: clip.id, source: clip.source, t: Math.max(0, Math.round(t * 10) / 10), url }));
 }
 
-// The saved time for this clip, or 0 when the saved place is another clip.
-export function loadTime(ms: string, stem: string, clip: Clip): number {
-  const v = readJson<{ id: string; source: string; t: number }>(timeKey(ms, stem));
+// The saved time for this clip, or 0 when the saved place is another clip
+// or another recording of it.
+export function loadTime(ms: string, stem: string, clip: Clip, url = ""): number {
+  const v = readJson<{ id: string; source: string; t: number; url?: string }>(timeKey(ms, stem));
+  if (v && url && v.url && v.url !== url) return 0;
   return v && v.id === clip.id && v.source === clip.source && typeof v.t === "number" && v.t > 0 ? v.t : 0;
 }
 

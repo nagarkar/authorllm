@@ -1899,6 +1899,38 @@ def dictionary_apply(plan: dict, client: ElevenLabs) -> dict:
             "removed": len(plan["remove"])}
 
 
+def sync_table_rules(manuscript: dict, client: ElevenLabs,
+                     terms: list[str] | None = None) -> dict:
+    """Make the dictionary say what the table says for the words in the
+    table (only `terms` when given): a reading is added or corrected, and
+    the rule of a word that reads as spelled, or has no reading, is
+    removed. A rule for a word the table does not list is left for Push.
+
+    Saving a reading calls this, and so does every paid render before it
+    spends: a word saved as spelled kept its old rule until the next Push,
+    and the take was read by it. Returns {id, version_id, set, removed}."""
+    plan = dictionary_plan(manuscript, client)
+    if plan["create"]:
+        made = dictionary_apply(plan, client)
+        return {"id": made["id"], "version_id": made["version_id"],
+                "set": sorted(r["string_to_replace"] for r in plan["add"]),
+                "removed": []}
+    path = Path(manuscript["path"]) / pron.FILENAME
+    rows, _w = pron.parse(path.read_text(encoding="utf-8") if path.exists() else "")
+    keys = {pron.key(r["term"]) for r in rows}
+    if terms is not None:
+        keys &= {pron.key(t) for t in terms}
+    for part in ("add", "change"):
+        plan[part] = [r for r in plan[part] if pron.key(r["string_to_replace"]) in keys]
+    plan["remove"] = [t for t in plan["remove"] if pron.key(t) in keys]
+    version = plan["remote"]["latest_version_id"]
+    if plan["add"] or plan["change"] or plan["remove"]:
+        version = dictionary_apply(plan, client)["version_id"]
+    return {"id": plan["remote"]["id"], "version_id": version,
+            "set": sorted(r["string_to_replace"] for r in plan["add"] + plan["change"]),
+            "removed": plan["remove"]}
+
+
 def describe_plan(plan: dict) -> list[str]:
     lines = []
     if plan["create"]:
