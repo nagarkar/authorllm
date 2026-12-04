@@ -25,6 +25,8 @@ refresh (2026-11-12), which goes up only while the Doc side has not
 moved; otherwise it is held back and named, with the Merge forms page
 to settle it. Nothing here spends until a
 generate or retake job runs, and each one is the author's tap.
+The Narration view (narration.py) puts several chapters on the same queue
+under one batch number, and can stop them.
 """
 
 from __future__ import annotations
@@ -38,18 +40,20 @@ import time
 import traceback
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 from . import api
 from . import audio
 from . import generation as gen
+from . import narration
 
 # A test injects a stub ElevenLabs client and a stub preview renderer.
 CLIENT_FACTORY: Callable[[], audio.ElevenLabs] | None = None
 PREVIEW_RENDERER: Callable[[Path, dict, str, int], Path] | None = None
 
 METHODS = ("manuscripts", "status", "refresh", "preview", "generate", "retake",
-           "stitch", "jobs", "source", "edit", "push", "pull", "previewVoice")
+           "stitch", "jobs", "source", "edit", "push", "pull", "previewVoice",
+           "narration", "narrationVoices", "generateChapters", "joinChapters", "stop")
 # The page's preview-voice drop-down offers these beside whatever
 # audiobook.toml names (2026-11-16: "the current voice and the Alex voice").
 PREVIEW_VOICE_CHOICES = ("Jamie (Premium)", "Alex")
@@ -140,6 +144,13 @@ class Session:
         # files go to their tabs of the master Doc, and the line under the
         # dropdown reads "pushed <when>" from the stamp push_doc leaves.
         self.account: dict | None = None
+        self.account_read = 0.0       # time.monotonic() of the last read
+        # The Narration view (narration.py): what ElevenLabs said of each
+        # voice, the latest batch's number, and the lock that makes one
+        # confirm one batch.
+        self.voices_seen: dict[str, tuple[float, dict | None]] = {}
+        self.batch = 0
+        self._batch_lock = threading.Lock()
         # What the page knows about a file whose tab it did not push
         # (2026-11-12): file -> {state, message}. Set when an automatic
         # push, a Push or a Pull finds the Doc side moved or forms
@@ -165,6 +176,7 @@ class Session:
         return self._client
 
     def _read_account(self) -> None:
+        self.account_read = time.monotonic()
         try:
             sub = self.client().subscription()
             self.account = {"used": sub["used"], "limit": sub["limit"],
@@ -240,7 +252,7 @@ class Session:
                     "previewUrl": f"/preview/{stem}/{sec['id']}.mp3{m}&v={quote(voice)}",
                     "takeUrl": f"/take/{stem}/{sec['id']}.mp3{m}" if sec["take"] else None,
                 })
-            full["stitchedUrl"] = f"/stitched/{stem}.mp3{m}" if full["stitched"] else None
+            full["stitchedUrl"] = narration.joined_url(self, stem)
             full["inRetailSample"] = [sid for sid in book.get("retailSample", [])
                                       if sid in texts]
             out["chapter"] = full
@@ -382,10 +394,18 @@ class Session:
 
     def jobs(self) -> dict:
         with self._lock:
-            recent = [dict(j) for j in self._jobs[-RECENT_JOBS:]]
-        return {"running": next((j for j in recent if j["state"] == "running"), None),
-                "queued": [j for j in recent if j["state"] == "queued"],
-                "recent": [j for j in recent if j["state"] in ("done", "failed")][-8:]}
+            every = [dict(j) for j in self._jobs]
+        # A batch's paragraph ids stay here: a book's worth of them on
+        # every poll is a lot of phone traffic for nothing it paints.
+        view = [{k: v for k, v in j.items()
+                 if not (j.get("batch") and k in ("ids", "ordinals"))} for j in every]
+        # What runs and waits is found among all the jobs (a batch queues
+        # more than RECENT_JOBS of them); only the past is cut short.
+        return {"running": next((j for j in view if j["state"] == "running"), None),
+                "queued": [j for j in view if j["state"] == "queued"],
+                "recent": [j for j in view[-RECENT_JOBS:]
+                           if j["state"] in ("done", "failed", "stopped")][-8:],
+                "batch": narration.batch_view(every, self.batch)}
 
     def _hold(self, name: str, state: str, message: str,
               job: dict | None = None) -> str:
@@ -422,9 +442,11 @@ class Session:
                                  else "nothing to render")
             job.update(characters=plan["characters"], ids=plan["ids"],
                        of=len(plan["ids"]),
-                       ordinals=[gen.ordinal_of(chapter, i) for i in plan["ids"]])
+                       ordinals=[gen.ordinal_of(chapter, i) for i in plan["ids"]],
+                       charactersDone=0, title=chapter.get("title", params["stem"]))
         elif kind in ("stitch", "push", "pull", "autopush"):
-            gen.load_chapter(root, book, params["stem"])
+            chapter = gen.load_chapter(root, book, params["stem"])
+            job["title"] = chapter.get("title", params["stem"])
             if kind == "autopush":
                 job["file"] = params["file"]
         elif kind in ("refresh", "preview"):
@@ -434,6 +456,8 @@ class Session:
                 job["rebuild"] = bool(params.get("rebuild"))
         else:
             raise ValueError(f"unknown job kind {kind!r}")
+        if params.get("batch"):
+            job["batch"] = params["batch"]
         with self._lock:
             job["id"] = self._next_id
             self._next_id += 1
@@ -481,11 +505,15 @@ class Session:
             job.update(fields)
 
     def _run(self, job: dict) -> None:
-        self._set(job, state="running", startedAt=gen.now_stamp())
+        with self._lock:
+            if job["state"] != "queued":       # stopped while it waited
+                return
+            job.update(state="running", startedAt=gen.now_stamp())
         self.running = job
         try:
             result = getattr(self, f"_job_{job['kind']}")(job)
-            self._set(job, state="done", message=result, finishedAt=gen.now_stamp())
+            self._set(job, state="stopped" if job.get("stopped") else "done",
+                      message=result, finishedAt=gen.now_stamp())
         except Exception as err:  # noqa: BLE001 — a job reports, the worker lives
             from .gdocs import DocChanged
             message = (str(err) if isinstance(err, DocChanged)
@@ -533,23 +561,38 @@ class Session:
                 + (f" · {pv['swept']} swept" if pv["swept"] else ""))
 
     def _job_generate(self, job: dict, retake: bool = False) -> str:
-        done = 0
-
-        def progress(_line: str) -> None:
-            nonlocal done
-            done += 1
-            self._set(job, done=done - 1, message=_line)
-        result = gen.generate(self.manuscript, job["stem"],
-                              spec=",".join(job["ids"]), retake=retake,
-                              client=self.client(), progress=progress)
-        self._set(job, done=len(result["rendered"]))
+        def rendered(take: dict) -> None:
+            self._set(job, done=job["done"] + 1,
+                      charactersDone=job["charactersDone"] + take["characters"])
+        ids = job["ids"]
+        changed = 0
+        if job.get("batch"):
+            ids = narration.still_there(self, job)
+            changed = len(job["ids"]) - len(ids)
+            if not ids:
+                return (f"nothing rendered or spent: all {changed} paragraph(s) changed "
+                        "since you confirmed. Generate again for the new text")
+        try:
+            result = gen.generate(self.manuscript, job["stem"], spec=",".join(ids),
+                                  retake=retake, client=self.client(),
+                                  progress=lambda line: self._set(job, message=line),
+                                  on_rendered=rendered,
+                                  should_stop=lambda: bool(job.get("stop")))
+        except Exception:
+            self._read_account()     # what was finished before the failure is spent
+            raise
         if result["account"]:
             self.account = {**result["account"], "at": gen.now_stamp()}
+            self.account_read = time.monotonic()
         n = len(result["rendered"])
         skipped = len(result["skipped"])
-        return (f"{n} paragraph(s) {'re-rendered' if retake else 'rendered'} · "
+        if result["stopped"]:
+            self._set(job, stopped=True)
+        return ((f"stopped after {n} of {len(ids)}: " if result["stopped"] else "")
+                + f"{n} paragraph(s) {'re-rendered' if retake else 'rendered'} · "
                 f"{result['characters']:,} characters spent"
-                + (f" · {skipped} already had a take" if skipped else ""))
+                + (f" · {skipped} already had a take" if skipped else "")
+                + (f" · {changed} changed since you confirmed and left out" if changed else ""))
 
     def _job_retake(self, job: dict) -> str:
         return self._job_generate(job, retake=True)
@@ -804,6 +847,17 @@ def dispatch(method: str, params: dict[str, Any],
         return s.jobs()
     if method == "previewVoice":
         return s.set_preview_voice(str(params.get("voice") or ""))
+    if method == "narration":
+        return narration.chapters(s)
+    if method == "narrationVoices":
+        return narration.voices(s)
+    if method == "generateChapters":
+        return narration.generate(s, list(params.get("stems") or []),
+                                  int(params.get("characters") or 0))
+    if method == "joinChapters":
+        return narration.join(s, list(params.get("stems") or []))
+    if method == "stop":
+        return narration.stop(s)
     if method == "source":
         return s.source(params["stem"], params["id"])
     if method == "edit":
@@ -841,10 +895,13 @@ def manuscripts(db) -> list[str]:
 def audio_file_for(s: Session, path: str) -> Path | None:
     """Map a GET path to a file under `_audio/`, or None.
     `/preview/<stem>/<id>.mp3` (rendered now if missing),
-    `/take/<stem>/<id>.mp3` (at the book's quality), `/stitched/<stem>.mp3`."""
+    `/take/<stem>/<id>.mp3` (at the book's quality), `/stitched/<stem>.mp3`, and
+    `/voice-sample/<cast key>.mp3` (ElevenLabs' own recording of the voice)."""
     root = s.root
     parts = path.strip("/").split("/")
     try:
+        if parts[0] == "voice-sample" and len(parts) == 2 and parts[1].endswith(".mp3"):
+            return narration.sample_file(s, unquote(parts[1][:-4]))
         if parts[0] == "preview" and len(parts) == 3 and parts[2].endswith(".mp3"):
             stem, sid = parts[1], parts[2][:-4]
             if not _is_id(sid):

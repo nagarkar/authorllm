@@ -442,6 +442,16 @@ stamps `pushed_at` on the tab's entry, which the line reads back. This
 narrows the 2026-09-26 ruling: the page still never *pulls* or
 reconciles — that stays in chat — but it may push what is on disk.
 
+**2026-12-04. Narration: voices and several chapters.** The author, on
+generating the book: "I could generate like one paragraph at a time ...
+but I don't think I could generate the entire book at a time"; "I at
+least need to know which voices will be used and be able to look at
+their samples." The Narration view (`narration.py`, `Narration.tsx`)
+lists the cast rows in use with their free samples, and puts a batch of
+chapters on the same one queue (§3), so the guards of §5 hold unchanged.
+The rules of a batch (what blocks it, what a stop or a failure keeps)
+are in `narration.py`'s docstring.
+
 ## 11. Open questions
 
 - Whether the served page should also host the pronunciation workbench

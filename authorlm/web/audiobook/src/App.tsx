@@ -11,6 +11,7 @@ import { Workbench } from "./Workbench";
 import { DevEdit } from "./DevEdit";
 import { MergeForms, type FormsActions, type FormsTab } from "./MergeForms";
 import { FiltersLenses } from "./FiltersLenses";
+import { BatchProgress, Narration, NarrationDoors, type Batch, type NarrationTab } from "./Narration";
 
 // Mirrors audiobook.Session.status (authorlm/audiobook.py).
 interface ChapterSummary { stem: string; title: string; total: number; generated: number; previewed: number; remaining: number; remainingCharacters: number; stitched: string | null; stitchStale: boolean; }
@@ -22,7 +23,7 @@ interface Section {
   generatedAt: string | null; moved: Moved | null;
 }
 interface Chapter extends ChapterSummary { quality: string; durationSecs: number | null; sections: Section[]; stitchedUrl: string | null; inRetailSample: string[]; }
-interface Job { id: number; kind: string; state: string; message: string; stem?: string | null; characters: number; done: number; of: number; ordinals?: number[]; at: string; finishedAt?: string; held?: boolean; link?: string; }
+interface Job { id: number; kind: string; state: string; message: string; stem?: string | null; characters: number; done: number; of: number; ordinals?: number[]; at: string; finishedAt?: string; held?: boolean; link?: string; batch?: number; stop?: boolean; }
 // A file whose tab the page did not push (the Doc side moved, or forms wait).
 interface Held { file: string; state: string; message: string; }
 interface Status {
@@ -31,7 +32,7 @@ interface Status {
   doc: { state: string; detail: string; at: string | null };
   export: { stale: boolean; changed: string[]; exported: string | null; reason: string };
   account: { remaining: number; used: number; limit: number; at: string } | null;
-  jobs: { running: Job | null; queued: Job[]; recent: Job[] };
+  jobs: { running: Job | null; queued: Job[]; recent: Job[]; batch: Batch | null };
   held?: Held[]; formsLink?: string;
   previewVoice: { current: string; choices: string[]; missing: string[] };
 }
@@ -47,8 +48,8 @@ const when = (iso: string | null | undefined) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 const mmss = (s: number | null | undefined) => s == null ? "" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-type PageMode = "chapters" | "pron" | "devedit" | "forms" | "runs" | "style" | "workflows";
-// #<manuscript>/<stem>, #<manuscript>/pron:<term>, #<manuscript>/devedit, #<manuscript>/forms or
+type PageMode = "chapters" | "narration" | "pron" | "devedit" | "forms" | "runs" | "style" | "workflows";
+// #<manuscript>/<stem>, #<manuscript>/narration[:voices] (Narration.tsx), #<manuscript>/pron:<term>, #<manuscript>/devedit, #<manuscript>/forms or
 // #<manuscript>/runs[:<filter|lens>:<name>] (Filters & lenses, with the open one),
 // #<manuscript>/style[:<level>] (Style laws: all, guide:<name>, file:<name>, defaults),
 // #<manuscript>/workflows[:<essay>/<instance>/<step>] (Workflows); a bare #<stem> opens
@@ -56,6 +57,7 @@ type PageMode = "chapters" | "pron" | "devedit" | "forms" | "runs" | "style" | "
 // Every view, in menu order: its name and one line of what is inside.
 const MODES: [PageMode, string, string][] = [
   ["chapters", "Browse", "Chapters: read, preview and render paragraphs"],
+  ["narration", "Narration", "The paid ElevenLabs voices, and several chapters generated or joined at once"],
   ["pron", "Audio", "Audio settings: pronunciations"],
   ["devedit", "Dev edit", "The developmental edit"],
   ["forms", "Merge", "Merge forms: settle each tab's changes"],
@@ -70,6 +72,7 @@ const parseHash = (): {ms: string; mode: PageMode; stem: string; term: string; t
   const slash = h.indexOf("/");
   if (slash >= 0) { ms = h.slice(0, slash); h = h.slice(slash + 1); }
   if (h.startsWith("pron")) return {ms, mode: "pron", stem: "", term: h.slice(5)};
+  if (h === "narration" || h === "narration:voices") return {ms, mode: "narration", stem: "", term: "", tab: h.slice(10)};
   if (h === "devedit") return {ms, mode: "devedit", stem: "", term: ""};
   if (h === "runs" || h.startsWith("runs:")) return {ms, mode: "runs", stem: "", term: "", item: h.slice(5)};
   if (h === "forms" || h.startsWith("forms:")) return {ms, mode: "forms", stem: "", term: "", tab: h.slice(6)};
@@ -115,7 +118,9 @@ export function App() {
     document.addEventListener("visibilitychange", onVisible);
     return () => { live = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", onVisible); };
   }, [ms, mode]);
-  const [formsTab, setFormsTab] = useState<string>(parseHash().tab || "");
+  const [formsTab, setFormsTab] = useState<string>(parseHash().mode === "forms" ? parseHash().tab || "" : "");
+  // The Narration tab names what is looked at: the hash.
+  const [narTab, setNarTab] = useState<NarrationTab>(parseHash().mode === "narration" && parseHash().tab === "voices" ? "voices" : "chapters");
   const [runsItem, setRunsItem] = useState<string>(parseHash().mode === "runs" ? parseHash().item || "" : "");
   // The Style laws level (or essay) names what is looked at: it lives in the hash.
   const [styleLevel, setStyleLevel] = useState<string>(parseHash().mode === "style" ? parseHash().item || "" : "");
@@ -180,18 +185,21 @@ export function App() {
   }, []);
 
   useEffect(() => { latestStem.current = stem; latestMs.current = ms; load(stem); }, [ms, stem, load]);
+  // Back on Browse: the queue as it is now, not as it was at the last poll.
+  useEffect(() => { if (mode === "chapters") void load(latestStem.current); }, [mode, load]);
   useEffect(() => {
     if (!ms) return;
     // Choices that survive a reload (author's rule 2026-11-21): the view and
     // its tab live in the URL; the last chapter per manuscript in storage.
     const rest = mode === "pron" ? (term ? `pron:${term}` : "pron") : mode === "devedit" ? mode
+      : mode === "narration" ? (narTab === "voices" ? "narration:voices" : "narration")
       : mode === "forms" ? (formsTab ? `forms:${formsTab}` : "forms")
       : mode === "runs" ? (runsItem ? `runs:${runsItem}` : "runs")
       : mode === "style" ? (styleLevel ? `style:${styleLevel}` : "style")
       : mode === "workflows" ? (wfItem ? `workflows:${wfItem}` : "workflows") : chapterHash(stem, now);
     history.replaceState(null, "", `#${encodeURIComponent(ms)}/${rest}`);
     if (mode === "chapters" && stem) remember(`authorlm.lastStem.${ms}`, stem);
-  }, [ms, stem, mode, term, formsTab, runsItem, styleLevel, wfItem, now]);
+  }, [ms, stem, mode, term, formsTab, runsItem, styleLevel, wfItem, narTab, now]);
   const switchManuscript = useCallback((name: string) => {
     audioRef.current?.pause();
     setNow(null);
@@ -206,6 +214,7 @@ export function App() {
     setMs(name);
   }, []);
   const openWord = useCallback((t: string) => { setTerm(t); setMode("pron"); window.scrollTo({top: 0}); }, []);
+  const openNarration = useCallback((t: NarrationTab) => { audioRef.current?.pause(); setSoundOpen(false); setNarTab(t); setMode("narration"); }, []);
   const openForms = useCallback(() => { setMode("forms"); window.scrollTo({top: 0}); }, []);
   useEffect(() => {
     const t = setInterval(() => load(stem), busy ? 2000 : 10000);
@@ -392,7 +401,7 @@ export function App() {
             {soundOpen && <>
               <div className="pop-backdrop" onClick={() => setSoundOpen(false)} />
               <div className="popover" role="dialog" aria-label="Voice and volume">
-                {mode === "chapters" && <label className="pop-row"><span>Preview voice</span><select className="voice-pick" value={status.previewVoice.current} aria-label="Preview voice"
+                {mode === "chapters" && <label className="pop-row"><span>Preview voice: free, this Mac</span><select className="voice-pick" value={status.previewVoice.current} aria-label="Preview voice"
                   onChange={async e => {
                     audioRef.current?.pause();
                     setNow(null);
@@ -404,6 +413,7 @@ export function App() {
                     return <option key={v} value={v} disabled={missing}>{missing ? `${v} (not installed on this Mac)` : v}</option>;
                   })}
                 </select></label>}
+                {mode === "chapters" && <button className="btn" onClick={() => openNarration("voices")}>🎙 Narration voices: paid, ElevenLabs</button>}
                 {(mode === "forms" || mode === "devedit") && <label className="pop-row"><span>Listen voice</span><VoicePicker manuscript={ms} /></label>}
                 {mode === "workflows" && <label className="pop-row"><span>Listen voice</span><WorkflowVoicePicker manuscript={ms} /></label>}
                 <VolumeSlider />
@@ -481,7 +491,10 @@ export function App() {
       {mode === "workflows" && <Workflows key={ms} transport={workflowTransport} lintTransport={runsTransport} manuscript={ms} route={parseRoute(wfItem)}
         onRoute={r => setWfItem(routeItem(r))} />}
       {mode === "runs" && <FiltersLenses key={ms} transport={runsTransport} manuscript={ms} open={runsItem} onOpen={setRunsItem} />}
-      {mode === "chapters" && <JobStrip jobs={jobs} held={status.held || []} onForms={openForms} />}
+      {mode === "chapters" && <JobStrip jobs={jobs} held={status.held || []} onForms={openForms} onStop={() => act("stop", {})} />}
+      {mode === "narration" && <Narration key={ms} manuscript={ms} tab={narTab} onTab={setNarTab}
+        onChapter={s => { setNow(null); setStem(s); setMode("chapters"); window.scrollTo({top: 0}); }} />}
+      {mode === "chapters" && <NarrationDoors key={`doors-${ms}`} onOpen={openNarration} />}
 
       {mode === "chapters" && chapter && cur && (
         <ChapterBar chapter={chapter}
@@ -545,19 +558,24 @@ function FormsLink({href, onForms}: {href?: string; onForms: () => void}) {
 }
 const jobName = (kind: string) => kind === "autopush" ? "push after edit" : kind;
 
-function JobStrip({jobs, held, onForms}: {jobs: Status["jobs"]; held: Held[]; onForms: () => void}) {
-  const r = jobs.running;
+function JobStrip({jobs, held, onForms, onStop}: {jobs: Status["jobs"]; held: Held[]; onForms: () => void; onStop: () => void}) {
+  // A batch from the Narration view has its own strip; its jobs are not listed twice.
+  const batch = jobs.batch?.active ? jobs.batch : null;
+  const r = batch && jobs.running?.batch ? null : jobs.running;
+  const queued = batch ? jobs.queued.filter(j => !j.batch) : jobs.queued;
   const last = jobs.recent[jobs.recent.length - 1];
   const notes = held.filter(h => !(last && last.held && last.message === h.message));
-  if (!r && !jobs.queued.length && !last && !notes.length) return null;
+  if (!batch && !r && !queued.length && !last && !notes.length) return null;
   return (
     <div className="jobs">
+      {batch && <BatchProgress batch={batch} onStop={onStop} />}
       {r && <div className="job running">
+        {(r.kind === "generate" || r.kind === "retake") && <button className="btn retake" disabled={r.stop} title="Finishes the paragraph being read, keeps every finished one, and starts no other" onClick={onStop}>{r.stop ? "Stopping…" : "■ Stop"}</button>}
         <span className="spin" /> <b>{jobName(r.kind)}</b>{r.stem ? ` ${r.stem}` : ""}{r.of ? ` ${r.done}/${r.of}` : ""}{r.characters ? ` · ${fmt(r.characters)} chars` : ""}
         {r.message ? <span className="small"> — {r.message}</span> : null}
       </div>}
-      {jobs.queued.length > 0 && <div className="job small">{jobs.queued.length} queued: {jobs.queued.map(j => `${jobName(j.kind)}${j.ordinals ? " ¶ " + j.ordinals.join(",") : ""}`).join(" · ")}</div>}
-      {!r && last && <div className={`job small ${last.state === "failed" ? "bad" : last.held ? "warn" : "ok"}`}>
+      {queued.length > 0 && <div className="job small">{queued.length} queued: {queued.map(j => `${jobName(j.kind)}${j.ordinals ? " ¶ " + j.ordinals.join(",") : ""}`).join(" · ")}</div>}
+      {!r && !batch && last && <div className={`job small ${last.state === "failed" ? "bad" : last.held ? "warn" : "ok"}`}>
         {jobName(last.kind)}{last.stem ? ` ${last.stem}` : ""}{last.ordinals ? ` ¶ ${last.ordinals.join(",")}` : ""}: {last.message} ({when(last.finishedAt)})
         {last.link && <FormsLink href={last.link} onForms={onForms} />}
       </div>}
@@ -581,7 +599,8 @@ function ChapterBar({chapter, onGenerateAll, onStitch}: {chapter: Chapter; onGen
           {chapter.stitched ? (chapter.stitchStale ? "Re-stitch (stale)" : "Re-stitch") : "Stitch"}
         </button>
       </div>
-      {chapter.stitchedUrl && <audio className="stitched" controls preload="none" src={chapter.stitchedUrl} />}
+      {chapter.stitchedUrl && <div className="stitched-row"><audio className="stitched" controls preload="none" src={chapter.stitchedUrl} />
+        <a className="pill" href={`${chapter.stitchedUrl}&download=1`} download>⤓ Download</a></div>}
     </div>
   );
 }

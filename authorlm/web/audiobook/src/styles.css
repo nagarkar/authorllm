@@ -590,3 +590,59 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .wf-discuss-close{padding:6px 0}
 .wf .wf-reason-fold:focus-visible,.wf .wf-nav-line:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .wf-reason-folds .wf-fold-title{flex:none;white-space:nowrap}
+
+/* Narration (Narration.tsx): the paid voices, and several chapters at once. */
+.nar-doors{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:12px 10px 0}
+.nar-door{display:flex;flex-direction:column;gap:2px;min-height:64px;padding:10px 12px;border:2px solid var(--band);border-radius:12px;background:var(--panel);color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.nar-door b{font-size:15px;color:var(--focus)}
+.nar-door span{font-size:13px;color:var(--muted)}
+.nar-door span.bad{color:var(--bad)}
+.nar{padding-bottom:9rem}
+.nar .small{font-size:13px;color:var(--muted);margin:4px 0 0}
+.nar .small.bad,.nar-batch .small.bad{color:var(--bad)} .nar .small.ok{color:var(--good)}
+.nar p{margin:6px 0 0}
+.nar .pill{display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
+.nar-tabs{display:flex;gap:8px;margin:12px 10px 0}
+.nar-tabs .pill{flex:1 1 0;justify-content:center;font-size:15px}
+.nar-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:6px}
+.nar-h{font-size:18px;margin:0}
+.nar-batch{margin:12px 10px 0;padding:10px 14px;border-radius:12px;background:var(--chip);border:2px solid var(--band)}
+.nar-batch .small{font-size:13px;color:var(--muted);margin-top:4px;overflow-wrap:anywhere}
+.nar-batch-head{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.nar-batch progress{width:100%;height:12px;margin-top:8px;accent-color:var(--green)}
+.nar-row{border-top:1px solid var(--line);padding:4px 0 8px}
+.nar-row.nested{padding-left:22px}
+.nar-row.on{background:linear-gradient(90deg,var(--chip),transparent)}
+.nar-row-head{display:flex;gap:8px;align-items:center}
+.nar-row label{flex:1 1 0;min-width:0;display:flex;gap:10px;align-items:flex-start;min-height:48px;padding:8px 0;cursor:pointer}
+.nar-row input{flex:0 0 auto;width:24px;height:24px;margin:0 0 0 4px;accent-color:var(--band)}
+.nar-what{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.nar-row-actions{display:flex;flex-wrap:wrap;gap:8px;padding-left:38px}
+.nar-job.running,.nar-job.queued{color:var(--warn)} .nar .nar-job.failed{color:var(--bad)}
+.nar-scope{display:grid;gap:2px;flex:1 1 12rem}
+.nar-scope select{flex:none;width:100%;background:var(--ground);color:var(--ink);border:1.5px solid var(--line)}
+.nar-voice h3{margin:8px 0 0;font-size:20px}
+.nar-role{font-family:Quicksand,"Segoe UI",system-ui,sans-serif;font-size:15px;font-weight:700;color:var(--muted)}
+.nar-voice-head{display:flex;gap:10px;align-items:center}
+.nar-voice.lost{border:2px solid var(--bad)}
+.nar-voice.free{border-style:dashed}
+.nar-tag{padding:2px 10px;border-radius:999px;font-size:12px;font-weight:700;letter-spacing:.3px;background:var(--good-soft);color:var(--good)}
+.nar-tag.paid{background:var(--yellow);color:var(--yellow-ink)}
+.nar-count{font-size:15px}
+.nar-foot>div{max-width:640px;margin-inline:auto}
+.nar-player audio{margin-top:2px;height:40px}
+.nar-player.off,footer.nar-foot.empty{display:none}
+.nar-sum{font-size:15px;margin-top:4px}
+.nar-buttons{display:flex;gap:8px;margin-top:8px}
+.nar-buttons .btn{flex:1 1 0;min-width:0;white-space:normal}
+.nar-confirm{position:fixed;inset:0;z-index:45;background:rgba(20,10,30,.55);display:flex;align-items:flex-start;justify-content:center;padding:max(16px,env(safe-area-inset-top)) 12px 16px}
+.nar-confirm .overlay-box{width:min(520px,100%);max-height:calc(100dvh - 32px)}
+.nar-confirm-body{overflow:auto;margin-top:8px}
+.nar-confirm table{width:100%;border-collapse:collapse;font-size:15px}
+.nar-confirm td{padding:5px 0;border-top:1px solid var(--line);vertical-align:top}
+.nar-confirm td:not(:first-child){text-align:right;padding-left:10px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.nar-confirm .total td{font-weight:700;border-top:2px solid var(--ink)}
+.stitched-row{display:flex;gap:8px;align-items:center;margin-top:10px}
+.stitched-row audio{flex:1 1 0;min-width:0;margin-top:0}
+.stitched-row .pill{display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
+.job.running .btn{float:right;min-height:40px;padding:6px 12px;margin-left:8px}

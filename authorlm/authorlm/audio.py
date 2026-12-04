@@ -1627,6 +1627,35 @@ class ElevenLabs:
                 break
         return sorted(out, key=lambda v: v["name"].casefold())
 
+    def voice(self, voice_id: str) -> dict | None:
+        """One voice as the account sees it, or None when ElevenLabs says
+        there is no such voice for this account (withdrawn from the
+        library, or removed from the account). Any other failure is the
+        AudioError it was, so a lost connection never reads as a lost
+        voice. Free: no characters are used."""
+        try:
+            data, _h = self._request(
+                "GET", "/voices/" + urllib.parse.quote(voice_id, safe=""))
+        except AudioError as err:
+            if "voice_not_found" in str(err) or "voice_does_not_exist" in str(err):
+                return None
+            raise
+        return {"voice_id": data.get("voice_id", ""), "name": data.get("name", ""),
+                "category": data.get("category", ""),
+                "preview_url": data.get("preview_url") or "",
+                "models": data.get("high_quality_base_model_ids") or []}
+
+    def voice_sample(self, preview_url: str) -> bytes:
+        """ElevenLabs' own recording for a voice (`preview_url`): a public
+        file on its storage, so it costs nothing and the key is not sent."""
+        if not preview_url.startswith("https://"):
+            raise AudioError("ElevenLabs gives no sample for this voice")
+        try:
+            with self._open(urllib.request.Request(preview_url), timeout=30) as resp:
+                return resp.read()
+        except (urllib.error.URLError, TimeoutError) as err:
+            raise AudioError(f"the voice's sample did not download: {err}") from None
+
     def library_voices(self, search: str, page_size: int = 20) -> list[dict]:
         q = urllib.parse.urlencode({"search": search, "page_size": page_size})
         data, _h = self._request("GET", f"/shared-voices?{q}")

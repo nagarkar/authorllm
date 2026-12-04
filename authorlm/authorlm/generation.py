@@ -421,12 +421,17 @@ def render_one(root: Path, book: dict, chapter: dict, section_id: str,
 def generate(manuscript: dict, stem: str, spec: str | None = None,
              remaining: bool = False, retake: bool = False,
              dry_run: bool = False, client=None,
-             progress: Progress | None = None) -> dict:
+             progress: Progress | None = None,
+             on_rendered: Callable[[dict], None] | None = None,
+             should_stop: Callable[[], bool] | None = None) -> dict:
     """Render the named paragraphs (or every one without a take) at the
     book's quality. `generate` never touches a done id; `retake` does
     exactly that, and only that. Returns `{rendered, skipped, characters,
-    quality, stem, account}` where `account` is the subscription after
-    the calls (None when nothing was spent or the call failed)."""
+    quality, stem, account, stopped}` where `account` is the subscription
+    after the calls (None when nothing was spent or the call failed).
+    `on_rendered` hears of each take once it is on disk and in the state.
+    `should_stop` is asked before each paragraph: true ends the run there,
+    every take so far kept, and `stopped` says so."""
     root = audio.audio_dir(manuscript)
     book = load_book(root)
     chapter = load_chapter(root, book, stem)
@@ -442,11 +447,15 @@ def generate(manuscript: dict, stem: str, spec: str | None = None,
                           for sid in p["ids"]],
               "skipped": [{"id": sid, "ordinal": ordinal_of(chapter, sid)}
                           for sid in p["skipped"]],
-              "rendered": [], "account": None, "dry_run": dry_run}
+              "rendered": [], "account": None, "dry_run": dry_run,
+              "stopped": False}
     if dry_run or not p["ids"]:
         return result
     client = client or audio.ElevenLabs(audio.api_key())
     for n, sid in enumerate(p["ids"], start=1):
+        if should_stop and should_stop():
+            result["stopped"] = True
+            break
         # Guard 2, per render: the state may have moved under us.
         if not retake and take_of(root, load_state(root, stem), sid, p["quality"]):
             result["skipped"].append({"id": sid, "ordinal": ordinal_of(chapter, sid)})
@@ -455,6 +464,8 @@ def generate(manuscript: dict, stem: str, spec: str | None = None,
             progress(f"{stem} ¶ {ordinal_of(chapter, sid)} ({n}/{len(p['ids'])})")
         result["rendered"].append(render_one(root, book, chapter, sid, client,
                                              p["quality"]))
+        if on_rendered:
+            on_rendered(result["rendered"][-1])
     result["characters"] = sum(r["characters"] for r in result["rendered"])
     try:
         sub = client.subscription()

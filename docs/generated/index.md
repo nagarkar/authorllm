@@ -464,6 +464,12 @@ The podcast media tags as text: `[Clip: …]`, `[Collage: …]` and `[Montage: �
 
 Morph — combined-call paragraph-defect detection and correction (design: docs/morph-design.md).
 
+## `authorlm.narration`
+
+`authorlm/authorlm/narration.py`
+
+The audiobook page's Narration view: which paid ElevenLabs voices read the book, and several chapters generated or joined in one go.
+
 ## `authorlm.normalize`
 
 `authorlm/authorlm/normalize.py`
@@ -1427,6 +1433,12 @@ Pure helpers behind Veo clip generation: duration buckets, day spend, prompt com
 `authorlm/tests/test_morph_targets.py`
 
 `morph.targets` decides which paragraphs `morph run` sends to the model, and so which paragraphs it may stage edits against.
+
+## `tests.test_narration`
+
+`authorlm/tests/test_narration.py`
+
+The audiobook page's Narration view (authorlm/narration.py), hermetic.
 
 ## `tests.test_near_duplicate`
 

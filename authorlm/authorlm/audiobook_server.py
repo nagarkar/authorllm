@@ -10,7 +10,9 @@ forms mode, `/api/runs`, `runs_page.dispatch`, the Filters and lenses
 mode, `/api/style`, `style_page.dispatch`, the Style laws mode, and
 `/api/workflow`, `workflow_page.dispatch`, the Workflows mode), and streams audio from
 `/preview/<stem>/<id>.mp3` (rendered on the request when missing — the
-lazy listen), `/take/<stem>/<id>.mp3` and `/stitched/<stem>.mp3`
+lazy listen), `/take/<stem>/<id>.mp3`, `/stitched/<stem>.mp3` (with
+`&download=1` a file to keep) and `/voice-sample/<cast key>.mp3`
+(ElevenLabs' free recording of a narration voice)
 with HTTP ranges honoured so a phone can seek, and the brand icons
 (`branding.py`). Any manuscript with an
 audio export can be open: the page names it on every request (`params.
@@ -53,7 +55,8 @@ def make_handler(workspace: str | None, manuscript: str | None):
             self.end_headers()
             self.wfile.write(payload)
 
-        def _file(self, path: Path, head: bool = False) -> None:
+        def _file(self, path: Path, head: bool = False,
+                  save_as: str | None = None) -> None:
             """The whole file, or the byte range the client asked for."""
             size = path.stat().st_size
             start, end = 0, size - 1
@@ -79,6 +82,10 @@ def make_handler(workspace: str | None, manuscript: str | None):
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(length))
             self.send_header("Cache-Control", "no-cache")
+            if save_as:
+                # A header is Latin-1; a manuscript's name may not be.
+                plain = re.sub(r"[^A-Za-z0-9._-]+", "-", save_as)
+                self.send_header("Content-Disposition", f'attachment; filename="{plain}"')
             if partial:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             self.end_headers()
@@ -119,7 +126,8 @@ def make_handler(workspace: str | None, manuscript: str | None):
                 return
             if branding.send(self, path, head=head):
                 return
-            if path.startswith(("/preview/", "/take/", "/stitched/")):
+            if path.startswith(("/preview/", "/take/", "/stitched/",
+                                "/voice-sample/")):
                 named = (parse_qs(query).get("m") or [None])[0]
                 try:
                     s = audiobook.session(workspace, named or manuscript)
@@ -133,7 +141,9 @@ def make_handler(workspace: str | None, manuscript: str | None):
                 if target is None or not target.exists():
                     self.send_error(404)
                     return
-                self._file(target, head=head)
+                keep = path.startswith("/stitched/") and "download" in parse_qs(query)
+                self._file(target, head=head, save_as=(
+                    f"{s.manuscript['name']}-{Path(path).name}" if keep else None))
                 return
             self.send_error(404)
 
