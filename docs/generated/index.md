@@ -1794,6 +1794,12 @@ Phone typing (`web/audiobook/src/typingFocus.ts`), run under node with a fake br
 
 `gdocs.unchanged_since_push` is the audiobook page's Push skip door.
 
+## `tests.test_unit_lines`
+
+`authorlm/tests/test_unit_lines.py`
+
+Unit pins for changes._unit_lines: paragraph-placed findings → file lines.
+
 ## `tests.test_usage_four`
 
 `authorlm/tests/test_usage_four.py`
@@ -1854,6 +1860,12 @@ The filters draft the next section ahead (issue #563).
 
 Change kinds in place (`authorlm.workflow.edits`): replace, insert, cut and move as the forms of construction, and beats inserted, not replacing.
 
+## `tests.test_workflow_discuss_edit`
+
+`authorlm/tests/test_workflow_discuss_edit.py`
+
+Unit pins for discuss/restore doors and filter edit-on-author-text.
+
 ## `tests.test_workflow_drive`
 
 `authorlm/tests/test_workflow_drive.py`
@@ -1895,6 +1907,12 @@ Promoting a workflow decision to a style law (authorlm/workflow/promote.py, naga
 `authorlm/tests/test_workflow_revision.py`
 
 Revising the letter, starting over, and the `earlier_instances` request.
+
+## `tests.test_workflow_walk_helpers`
+
+`authorlm/tests/test_workflow_walk_helpers.py`
+
+Unit pins for workflow_page's working-text walk helpers.
 
 ## `tests.test_write_accept_idempotent`
 
