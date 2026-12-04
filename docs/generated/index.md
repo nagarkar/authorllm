@@ -834,6 +834,12 @@ Offline checks for tools/author_watch.py: the one watcher for the Dev edit and M
 
 Beat-by-beat repetition: the drafter is shown what earlier essays already say about the beat's concepts, the critic and the lint read only the book (never the files toc.toml declares outside), and a borrowed term set in italics once stays italic.
 
+## `tests.test_beats_walk`
+
+`authorlm/tests/test_beats_walk.py`
+
+Unit pins for workflow_page._beats_walk: beat-by-beat construction.
+
 ## `tests.test_book_changes`
 
 `authorlm/tests/test_book_changes.py`
@@ -1854,6 +1860,12 @@ The filters draft the next section ahead (issue #563).
 
 Change kinds in place (`authorlm.workflow.edits`): replace, insert, cut and move as the forms of construction, and beats inserted, not replacing.
 
+## `tests.test_workflow_discuss_messages`
+
+`authorlm/tests/test_workflow_discuss_messages.py`
+
+Unit pins for discuss/edit/redo message doors and revisability.
+
 ## `tests.test_workflow_drive`
 
 `authorlm/tests/test_workflow_drive.py`
@@ -1895,6 +1907,12 @@ Promoting a workflow decision to a style law (authorlm/workflow/promote.py, naga
 `authorlm/tests/test_workflow_revision.py`
 
 Revising the letter, starting over, and the `earlier_instances` request.
+
+## `tests.test_workflow_segments`
+
+`authorlm/tests/test_workflow_segments.py`
+
+Unit pins for workflow_page._segments: stretch cuts at unit switches.
 
 ## `tests.test_write_accept_idempotent`
 
