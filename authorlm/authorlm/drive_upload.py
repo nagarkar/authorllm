@@ -267,12 +267,14 @@ def _upload_tabs(db: Database, manuscript: dict, path: Path, service,
         created = False
         if entry.get("file_id"):
             try:
-                _execute(service.files().get(fileId=entry["file_id"],
-                                             fields="id"))
+                gone = _execute(service.files().get(
+                    fileId=entry["file_id"], fields="trashed")).get("trashed")
             except Exception as err:
                 if not _doc_gone(err):
                     raise
-                entry.update(file_id=None, tabs={})   # deleted in Drive
+                gone = True
+            if gone:
+                entry.update(file_id=None, tabs={})
         if not entry.get("file_id"):
             entry["file_id"] = _new_doc(manuscript, meta, service, path.stem,
                                         watermark)

@@ -366,13 +366,15 @@ class DocTabsTests(unittest.TestCase):
         self.assertNotIn("whole old book", json.dumps(self.google.render(old)))
         self.assertEqual([t for t in self.google.outline(old)][0], (0, "The Little Book"))
 
-    def test_a_doc_deleted_on_drive_is_made_again(self):
-        doc, _ = self.to_doc()
-        del self.google.docs[doc]
-        again, out = self.to_doc()
-        self.assertNotEqual(again, doc)
-        self.assertIn("Uploaded on Drive", out)
-        self.assertEqual(len(self.google.outline(again)), 8)
+    def test_a_doc_deleted_or_binned_on_drive_is_made_again(self):
+        for lose in (lambda doc: self.google.docs[doc].update(trashed=True),
+                     lambda doc: self.google.docs.pop(doc)):
+            doc, _ = self.to_doc()
+            lose(doc)
+            again, out = self.to_doc()
+            self.assertNotEqual(again, doc)
+            self.assertIn("Uploaded on Drive", out)
+            self.assertEqual(len(self.google.outline(again)), 8)
 
     def test_a_run_that_broke_off_is_finished_in_the_same_doc(self):
         real, count = self.google.update, [0]

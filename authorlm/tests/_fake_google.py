@@ -230,8 +230,8 @@ class _Files:
 
     def get(self, fileId=None, fields=None):
         def run():
-            self.fake.get(fileId)
-            return {"id": fileId}
+            return {"id": fileId,
+                    "trashed": self.fake.get(fileId).get("trashed", False)}
         return _Call(run)
 
     def delete(self, fileId=None):
