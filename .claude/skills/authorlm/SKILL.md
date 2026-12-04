@@ -3603,5 +3603,5 @@ do all three in the same turn:
 
 ## Merging
 
-- Standing authorization (owner, 2026-10-25): this repo has one owner, so the agent merges its own PR once the pre-commit hooks and the test suite pass. It still waits for the owner's word on a PR that changes a rule marked `(owner)` or a metalm guideline, and on one whose first run spends money or migrates live data.
+- Standing authorization (owner, 2026-10-25): this repo has one owner, so the agent merges its own PR once the pre-commit hooks and the test suite pass. It still waits for the owner's word on a PR that changes a rule marked `(owner)` or a metalm guideline, and on one whose first run spends money or migrates live data. A purely additive schema change (a nullable column, a new table or index, no existing row changed) is not a live-data migration and does not wait; one that rewrites, moves or drops existing rows or columns does.
 - Revisit trigger: when this repo gets a second contributor, a second user, or runs as a shared service, stop merging on this authorization and ask the owner to update this section.
