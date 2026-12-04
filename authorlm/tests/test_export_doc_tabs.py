@@ -197,6 +197,38 @@ class DocTabsTests(unittest.TestCase):
         self.assertLessEqual(len(long), 101)
         self.assertTrue(long.endswith("word…"))
 
+    def test_the_contents_can_name_a_tab_whose_first_heading_does_not(self):
+        path = self.ms / "toc.toml"
+        path.write_text(path.read_text().replace(
+            'file = "wood.md"\n', 'file = "wood.md"\ntab_title = "The Trees"\n'))
+        doc, _ = self.to_doc("--chapters", "part1")
+        self.assertEqual(self.google.outline(doc)[:2],
+                         [(0, "Part One"), (1, "The Trees")])
+        self.assertEqual(self.google.paragraphs(doc, "The Trees")[0],
+                         ("HEADING_1", "The Wood"))       # the text is as written
+
+    def test_each_further_chapter_in_a_tab_starts_a_page(self):
+        (self.ms / "part2.md").write_text(
+            "Someone\n\n# One\n\na\n\n# Two\n\nb\n\n## Under\n\nc\n\n# Three\n\nd\n")
+        doc, _ = self.to_doc("--chapters", "part2,preface")
+        body = doc_tabs.flat_tabs(self.google.render(doc))[1]["body"]["body"]
+        self.assertEqual([
+            "".join(e.get("textRun", {}).get("content", "")
+                    for e in c["paragraph"]["elements"]).strip()
+            for c in body["content"] if c.get("paragraph", {}).get(
+                "paragraphStyle", {}).get("pageBreakBefore")], ["Two", "Three"])
+
+    def test_the_docs_name_is_for_its_readers(self):
+        doc, _ = self.to_doc("--chapters", "title,preface", "--watermark", MARK)
+        self.assertEqual(self.google.docs[doc]["name"], f"Little - {MARK}")
+        self.to_doc("--chapters", "title,preface", "--watermark", MARK,
+                    "--doc-name", "Little, the opening (for Ann)")
+        again, _ = self.to_doc("--chapters", "title,preface", "--watermark", MARK)
+        self.assertEqual(again, doc)
+        self.assertEqual(self.google.docs[doc]["name"], "Little, the opening (for Ann)")
+        self.assertIn("--doc-name goes with", self.cli(
+            "export", "docx", "--doc-name", "x", code=1))
+
     # -- pages the book does not have
 
     def test_a_page_goes_where_it_is_asked_to(self):

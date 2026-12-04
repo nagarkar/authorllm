@@ -189,6 +189,7 @@ class Segment:
         self._texts: list[tuple[int, int, dict]] = []
         self._lists: list[tuple[int, list[dict]]] = []
         self._break_next = False
+        self._chapters = 0       # level-1 headings written so far
 
     def _range(self, start: int, end: int) -> dict:
         return {**self.where, "startIndex": start, "endIndex": end}
@@ -275,6 +276,13 @@ class Segment:
                 self.lost[kind] += 1
         if breaks:
             style["pageBreakBefore"] = True
+        if self.in_body and not in_table and shown.strip() and (
+                style.get("namedStyleType") == "HEADING_1"):
+            # A file of several chapters starts each on a new page; what
+            # stands above the first one (a title page's author) stays.
+            if self._chapters:
+                style["pageBreakBefore"] = True
+            self._chapters += 1
         if first:     # the tab itself starts the page
             style["pageBreakBefore"] = False
         # A marker request reads an indent as nesting, so a list item takes

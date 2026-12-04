@@ -629,9 +629,10 @@ def publish_pages(manuscript: dict, variant: str,
             raise LookupError(f"--page {page.path}: '{page.anchor}' is not in "
                               f"this export (it has: {', '.join(order)})")
         place_page(order, parents, page.path, page.where, page.anchor)
-    from .structure import matter_map
+    from .structure import TOC_FILENAME, matter_map, tab_titles
 
     matter = matter_map(files)
+    named = tab_titles(files.get(TOC_FILENAME) or "")
     level = continuation_level(manuscript)
     outputs = publish_outputs(fmt, variant)
     author = (manuscript.get("author") or "").strip() or (
@@ -695,7 +696,7 @@ def publish_pages(manuscript: dict, variant: str,
                     lines.append(f"![{caption}]({ILLUS_DIR}/{target})")
             text = normalize_markdown("\n".join(lines)).rstrip("\n")
         if text:
-            title = page_title(text)
+            title = named.get(name) or page_title(text)
             text = namespace_footnotes(text, tokens[name])
             if semantic_sections:
                 role = ("authorlm-title-page" if name == "title.md"

@@ -214,8 +214,9 @@ class _Files:
         def run():
             doc = self.fake.get(fileId)
             self.fake.log.append(("update", fileId, None))
-            if doc["tabs"]:
+            if doc["tabs"] and media_body is not None:
                 doc["tabs"] = self._read(media_body)
+            doc["name"] = (body or {}).get("name", doc["name"])
             return {"id": fileId, "webViewLink": f"https://drive.example/{fileId}"}
         return _Call(run)
 

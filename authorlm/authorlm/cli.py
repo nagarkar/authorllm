@@ -6670,6 +6670,8 @@ def cmd_export(args):
                                    f"{args.action}"))
     if args.force and not args.as_doc:
         raise SystemExit(ui.yellow("--force goes with --upload --as-doc"))
+    if args.doc_name and not args.as_doc:
+        raise SystemExit(ui.yellow("--doc-name goes with --upload --as-doc"))
     if args.page and args.action == "teleprompter":
         raise SystemExit(ui.yellow("--page goes with md, docx, epub and pdf"))
 
@@ -6794,7 +6796,8 @@ def _export_upload(args, db, manuscript: dict, path: str,
             up = drive_upload.upload_doc(
                 db, manuscript, Path(path), service, docs_service,
                 pages=pages, doc_build=doc_build, watermark=args.watermark,
-                drive_id=args.drive_id, force=args.force)
+                drive_id=args.drive_id, force=args.force,
+                name=args.doc_name)
         else:
             up = drive_upload.upload_export(db, manuscript, Path(path),
                                             service, drive_id=args.drive_id)
@@ -11806,6 +11809,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="teleprompter only: the whole file read on camera "
                         "— the narrated prose as Body between the "
                         "'voice: author' clips")
+    p.add_argument("--doc-name", metavar="TEXT",
+                   help="with --as-doc: the Google Doc's name, which its "
+                        "readers see; a later export without it keeps the "
+                        "name (default: the book's title and the watermark)")
     p.add_argument("--as-doc", action="store_true",
                    help="with --upload, docx/teleprompter only: a Google "
                         "Doc instead of the .docx, with a tab per file of "
