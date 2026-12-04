@@ -5,8 +5,10 @@ to a new name, and the mechanical edits (add, retire, revive; RFC §16.1
 Level 3).
 
 Every other record still names a chapter by its relpath, so a rename, by
-the `doc rename` verb or one made in
-Finder or Obsidian and detected at the next collect, carries those
+the `doc rename` verb, one made in
+Finder or Obsidian and detected at the next collect, or one made by
+retitling the chapter's tab in the Google Doc and detected at the next
+`doc pull` (`gdocs.carry_tab_renames`), carries those
 records to the new name through one function, `carry_rename`: the tables
 in NAME_COLUMNS, NAME_DERIVED_COLUMNS and NAME_JSON_COLUMNS, the Doc link
 (same tab), toc.toml, the audio and merge files named by the file's stem,
@@ -60,6 +62,10 @@ Decisions:
   state tied to the name while it runs. A rename made outside AuthorLM in
   one of those states cannot be declined and is carried all the same.
   Enforced by: tests/test_document_identity.py::RenameDeclinedTests.
+- Retitling a chapter's tab in the Doc renames the chapter at the next
+  `doc pull`, checked out or not. When the rename cannot be made safely
+  neither the file nor the tab changes, and the pull says why. Enforced
+  by: tests/test_document_identity.py::RenameInTheDocTests.
 """
 
 from __future__ import annotations
@@ -940,7 +946,8 @@ def _name_already_used(db: Database, manuscript: dict, new: str) -> list[str]:
 
 
 def check_rename(db: Database, manuscript: dict, query: str, new_name: str,
-                 force: bool = False) -> tuple[str, str]:
+                 force: bool = False,
+                 from_doc: bool = False) -> tuple[str, str]:
     """Resolve and vet a rename; returns `(old relpath, new relpath)` and
     writes nothing. Declined, each with its fix, when: the manuscript's
     `document_ids` setting is off; the file is the
@@ -949,7 +956,11 @@ def check_rename(db: Database, manuscript: dict, query: str, new_name: str,
     writeup in flight, pending `<<old>>{{new}}` forms, or is checked out
     to Google Docs (each holds state tied to the name while it runs, and
     carrying a run mid-flight is not proven safe); or an earlier file of
-    the new name left records behind, which `force` carries past."""
+    the new name left records behind, which `force` carries past.
+
+    `from_doc`: the author renamed the chapter's tab in the Doc
+    (`gdocs.carry_tab_renames`), so being checked out there is no
+    obstacle."""
     from . import gdocs, staging
     from .structure import TOC_FILENAME, is_sidecar
 
@@ -991,7 +1002,8 @@ def check_rename(db: Database, manuscript: dict, query: str, new_name: str,
             f"{old} has a writeup in flight. Finish it ('authorlm write "
             "complete') or drop it ('authorlm write abandon'), then rename.")
     link = gdocs.doc_status(db, manuscript).get(old)
-    if isinstance(link, dict) and link.get("checked_out"):
+    if (isinstance(link, dict) and link.get("checked_out")
+            and not from_doc):
         raise ValueError(
             f"{old} is checked out to Google Docs. Bring it back first: "
             f"authorlm doc pull {old}")
@@ -1004,8 +1016,10 @@ def check_rename(db: Database, manuscript: dict, query: str, new_name: str,
         raise ValueError(
             f"an earlier file named {new} left records behind ("
             + ", ".join(used) + "), and this chapter's would be mixed with "
-            "them. Pick another name, or pass --force to rename anyway: "
-            "records that collide stay under the old name and are listed.")
+            "them. Pick another name"
+            + ("." if from_doc else
+               ", or pass --force to rename anyway: records that collide "
+               "stay under the old name and are listed."))
     return old, new
 
 

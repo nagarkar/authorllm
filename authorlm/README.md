@@ -288,8 +288,10 @@ protects the affected concept from automatic retirement.
 
 ## Google Docs bridge (Doc road)
 
-One master Doc per manuscript, one tab per chapter file (tab titles must
-stay exact filenames). `doc push` normalizes the local file and updates
+One master Doc per manuscript, one tab per chapter file, titled with the
+file's name. Retitle a tab and the next `doc pull` renames the file, with
+everything recorded about it (the manuscript's `document_ids` setting must
+be on). `doc push` normalizes the local file and updates
 its tab inside an auto-created Drive folder ("AuthorLM — \<name\>"; move
 it anywhere, links are id-based), then marks the file **checked out** —
 edit in the Doc, then `doc pull`. `doc pull` exports, normalizes away

@@ -652,7 +652,9 @@ class Session:
             # (2026-10-26: Google's export dropped the tab titles and the
             # page said all was well while nothing came down).
             raise LookupError(f"nothing pulled for {', '.join(missing)}: its "
-                              "tab could not be found in the Doc's export")
+                              "tab could not be found in the Doc's export. "
+                              "If you renamed the tab, 'authorlm doc pull' "
+                              "renames the chapter to match")
         if pulled:
             api.collect(db, self.manuscript, config, source="audiobook-pull")
         self._set(job, message="exporting")

@@ -978,7 +978,18 @@ def ensure_master(db: Database, manuscript: dict, meta: dict,
         # Each new incarnation of the master Doc bumps the doc version.
         entry["_doc_version"] = entry.get("_doc_version", 0) + 1
     _retitle_tabs(docs_service, master_id, entry)
-    existing = {title: tid for tid, title in _doc_tabs(docs_service, master_id)}
+    # A linked file's tab is found by its tab id, whatever its title is
+    # now: the author may have retitled it in the Doc, and finding it by
+    # title alone added a second, blank tab and moved the link to it. The
+    # next `doc pull` renames the file (`carry_tab_renames`). Titles find
+    # only tabs no file is linked to.
+    tabs = _doc_tabs(docs_service, master_id)
+    live = {tid for tid, _ in tabs}
+    linked = {name: e["tab_id"] for name, e in entry.items()
+              if isinstance(e, dict) and e.get("tab_id") in live}
+    taken = set(linked.values())
+    existing = {title: tid for tid, title in tabs if tid not in taken}
+    existing.update(linked)
     order = _reading_order_files(bridge)
 
     # The container tab: one protected root tab named exactly the
@@ -1655,6 +1666,83 @@ def _retitle_tabs(docs_service, master_id: str, entry: dict) -> list[str]:
     return retitled
 
 
+def carry_tab_renames(db: Database, manuscript: dict, docs_service) -> dict:
+    """Rename each chapter whose tab the author retitled in the master
+    Doc: the file takes the tab's title and its records follow
+    (`docs.carry_rename`). `doc pull` calls this before it reads the text,
+    so the tab is then found under its new name. A title without `.md` is
+    read as the file name without its extension; the pull that follows
+    puts the `.md` back on the tab.
+
+    A checked-out file is renamed like any other: the Doc is where it was
+    renamed. Everything else `docs.check_rename` will not rename past is
+    left as it is, file and tab, and reported. A file that was itself
+    renamed since the last push keeps that name, and its tab takes it
+    (`_retitle_tabs`). Does nothing while the manuscript's `document_ids`
+    setting is off, or for tabs of the illustrations subtree.
+
+    Returns `{renamed: [carry report], declined: [{file, title, reason}]}`.
+    The caller collects before (so the text as it stood is in a snapshot)
+    and after (so the rename is observed)."""
+    from collections import Counter
+
+    from . import docs
+    from .revisions import ordered_renames
+
+    report: dict = {"renamed": [], "declined": []}
+    links = _mapping(db, manuscript).get("gdocs", {})
+    master_id = links.get("_master_id")
+    if (not master_id or docs_service is None
+            or not docs.document_ids_enabled(db, manuscript)):
+        return report
+    try:
+        tabs = master_doc(docs_service, master_id).get("tabs", [])
+    except Exception:  # noqa: BLE001 — the pull that follows reports it
+        return report
+    tab_props: list[tuple[str, str]] = []
+    walk_tabs(tabs, tab_props, [])
+    title_of = dict(tab_props)
+    times_used = Counter(title for _, title in tab_props)
+    at_root = {t.get("tabProperties", {}).get("tabId") for t in tabs}
+    reserved = {MANIFEST_TITLE, OLD_READER_LOAD_TITLE, ILLUS_TAB_TITLE,
+                manuscript["name"]}
+
+    def declined(name: str, title: str, reason: str) -> None:
+        report["declined"].append(
+            {"file": name, "title": title, "reason": reason})
+
+    wanted: dict[str, str] = {}
+    for name in mapped_files(links, Path(manuscript["path"])):
+        entry = links[name]
+        title = title_of.get(entry["tab_id"])
+        if title is None or title == name or entry.get("tab_title"):
+            continue
+        new = title.strip()
+        if times_used[title] > 1:
+            declined(name, title, "another tab has the same title")
+        elif not new or new in reserved:
+            declined(name, title, "AuthorLM uses that title itself")
+        elif new.endswith(".md"):
+            wanted[name] = new
+        elif ".md" in new or "/" in new:
+            declined(name, title, "the title is not a file name ending in "
+                                  "'.md'")
+        elif entry["tab_id"] in at_root:
+            declined(name, title, "a tab outside the manuscript's own tab "
+                     f"needs the whole file name: title it '{new}.md'")
+        else:
+            wanted[name] = new + ".md"
+    for name, new in ordered_renames(wanted):
+        try:
+            old, new = docs.check_rename(db, manuscript, name, new,
+                                         from_doc=True)
+            report["renamed"].append(docs.carry_rename(
+                db, manuscript, old, new, move_file=True))
+        except (LookupError, ValueError, OSError) as err:
+            declined(name, title_of[links[name]["tab_id"]], str(err))
+    return report
+
+
 def doc_status(db: Database, manuscript: dict) -> dict:
     """relpath → {doc_id, checked_out, …} for every linked file."""
     return _mapping(db, manuscript).get("gdocs", {})
@@ -1869,7 +1957,14 @@ def push_doc(db: Database, manuscript: dict, query: str,
     relpath, path = _resolve(bridge, query)
     if not rebuild:
         _refuse_overlap_early(db, manuscript, bridge, relpath, path)
-    links_now = _mapping(db, manuscript).get(bridge.meta_key, {})
+    meta_now = _mapping(db, manuscript)
+    links_now = meta_now.get(bridge.meta_key, {})
+    if (docs_service is not None and links_now.get("_master_id")
+            and (links_now.get(relpath) or {}).get("tab_title")):
+        # Renamed since the last push: the guard and the paragraph diff
+        # both find the tab's text by its title, so it is settled first.
+        _retitle_tabs(docs_service, links_now["_master_id"], links_now)
+        _save_mapping(db, manuscript, meta_now)
     margin = Margin(service, links_now.get("_master_id"))
     seen = (_refuse_doc_changed(db, manuscript, bridge, relpath, service,
                                 docs_service) if guard else None)
@@ -2283,7 +2378,7 @@ def classify_tabs(tabs: list[tuple[str, str]], links: dict,
     """Classify the master Doc's tabs against the mapping. The stable key is
     the tab ID (permanent, survives renames); titles are display names.
 
-    - known id, changed title      → renamed (warn: titles must stay filenames)
+    - known id, changed title      → renamed (`carry_tab_renames` left it)
     - unknown id, '*.md' title, no local file or link → adopted (new essay)
     - unknown id, '*.md' title, existing file/link    → readopted (relink;
       content drift is the author's call — no push-base survives a relink)
@@ -3630,6 +3725,13 @@ def reconcile(db: Database, manuscript: dict, service,
             # empty — session-start data loss (pull_doc already guards
             # with membership; prompts below do too).
             if relpath not in sections:
+                title = dict(tab_props).get(entry.get("tab_id"))
+                if title is not None and title != relpath:
+                    report["errors"].append({
+                        "file": relpath,
+                        "error": f"its tab is now titled '{title}' — "
+                                 "'doc pull' renames the file to match"})
+                    continue
                 report["errors"].append({
                     "file": relpath,
                     "error": "tab missing from the Doc export — local "

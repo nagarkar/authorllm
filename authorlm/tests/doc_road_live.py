@@ -521,6 +521,57 @@ def s5b(env):
              "Habit, edited locally" in text or res.get("held"), text)
 
 
+def s6(env):
+    """A chapter renamed from each side. `doc rename`, then a push: the
+    tab nested under the container takes the new title. Then the author
+    retitles the tab, leaving the `.md` off: the pull renames the file
+    and puts the `.md` back. Ends on the file's first name, so the next
+    run finds its tab."""
+    svc, docs, doc_id, db, manuscript, ms = env
+    tab = tab_of(db, manuscript, "s1a.md")
+
+    def titles() -> list[str]:
+        return [t for _, t in gdocs._doc_tabs(docs, doc_id)]
+
+    def retitle(title: str) -> None:
+        docs.documents().batchUpdate(documentId=doc_id, body={"requests": [
+            {"updateDocumentTabProperties": {
+                "tabProperties": {"tabId": tab, "title": title},
+                "fields": "title"}}]}).execute()
+
+    before = len(titles())
+    try:
+        _quiet(gdocs.pull_doc, db, manuscript, "s1a.md", service=svc,
+               docs_service=docs, with_comments=False)
+        _quiet(api.rename_document, db, manuscript, {}, "s1a.md", "s6.md")
+        (ms / "s6.md").write_text((ms / "s6.md").read_text().replace(
+            "Habit carries", "Habit, after the rename, carries"))
+        gdocs.push_doc(db, manuscript, "s6.md", service=svc,
+                       docs_service=docs, guard=True)
+        F.expect("the push retitled the same tab",
+                 dict(gdocs._doc_tabs(docs, doc_id))[tab] == "s6.md"
+                 and len(titles()) == before, str(titles()))
+        snapshot(svc, docs, doc_id, "s6.md retitled by a push")
+
+        retitle("s1a")
+        snapshot(svc, docs, doc_id, "s6.md retitled by the author")
+        report = _quiet(api.carry_tab_renames, db, manuscript, {}, docs)
+        F.expect("the file took the tab's title",
+                 [(r["from"], r["to"]) for r in report["renamed"]]
+                 == [("s6.md", "s1a.md")] and not report["declined"],
+                 json.dumps(report, default=str)[:800])
+        pulled = _quiet(gdocs.pull_doc, db, manuscript, "s1a.md", service=svc,
+                        docs_service=docs, with_comments=False)
+        F.expect("the pull reads the renamed tab and puts '.md' back",
+                 not pulled["missing"]
+                 and dict(gdocs._doc_tabs(docs, doc_id))[tab] == "s1a.md"
+                 and "after the rename" in (ms / "s1a.md").read_text()
+                 and len(titles()) == before,
+                 json.dumps(pulled, default=str)[:800])
+    finally:
+        retitle("s1a.md")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--record", action="store_true",
@@ -540,7 +591,7 @@ def main() -> int:
         env = (svc, docs, doc_id, db, manuscript, ms)
         for name, fn in (("1a", s1a), ("1b", s1b), ("1c", s1c), ("2", s2),
                          ("3a", s3a), ("3b", s3b), ("3c", s3c), ("4", s4),
-                         ("5a", s5a), ("5b", s5b)):
+                         ("5a", s5a), ("5b", s5b), ("6", s6)):
             if args.only and name not in args.only:
                 continue
             run(name, fn, env)
