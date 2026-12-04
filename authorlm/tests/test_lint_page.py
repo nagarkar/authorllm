@@ -865,6 +865,37 @@ def doc_edits_come_down_before_the_first_write(root: Path) -> None:
           and "Omega, in the Doc, opens" in fake.tab_text("two.md"), out)
 
 
+def withdraw_after_failed_reapply_restores_pre_fix(root: Path) -> None:
+    """Sync recovery puts the file back, pulls a Doc that no longer holds
+    the fix's words, then re-apply finds nothing: the file must be the
+    pre-fix text again, not the pulled Doc (otherwise withdrawn lies
+    and the local apply is silently replaced by the Doc)."""
+    print("withdraw after a failed re-apply keeps the pre-fix file:")
+    ws, db, _manuscript, ms, fake = _linked_two(root, "pull-withdraw-ws")
+    base = (ms / "solo.md").read_text()
+    fake.edit("tab-2", "Alpha stays as it is.",
+              "The opening stands rewritten in the Doc.")
+    out = _lint(ws, "apply", fake,
+                fixes=[_word("a", "solo.md", "Alpha", "Alfa")])
+    text = (ms / "solo.md").read_text()
+    check("the click still wrote the fix (Doc edits land on the sync)",
+          out["applied"] == 1 and out["tabs"][0]["changes"]
+          and out["tabs"][0]["changes"][0]["after"] == "Alfa stays as it is.",
+          out)
+    check("when re-apply after the Doc pull finds nothing, the file is "
+          "restored to before the fix — not left as the pulled Doc",
+          text == base and "Alpha stays as it is." in text
+          and "rewritten" not in text
+          and out["doc"]["a"]["state"] == "withdrawn"
+          and "no longer in the file" in out["doc"]["a"]["reason"],
+          (text, out.get("doc"), fake.tab_text("solo.md")))
+    check("the Doc still has the author's rewrite; nothing was pushed "
+          "over it",
+          "rewritten in the Doc" in fake.tab_text("solo.md")
+          and "Alfa" not in fake.tab_text("solo.md"),
+          fake.tab_text("solo.md"))
+
+
 def paragraph_edits_survive_bulk_fixes(root: Path) -> None:
     """The owner's live case (2026-11-28): paragraph edits queued from one
     lint run, quote-style then applied in bulk on the same paragraphs,
@@ -1006,6 +1037,7 @@ def main() -> None:
                one_by_one_writes_now_and_pushes_once,
                a_split_paragraph_lands_pushes_and_undoes,
                doc_edits_come_down_before_the_first_write,
+               withdraw_after_failed_reapply_restores_pre_fix,
                paragraph_edits_survive_bulk_fixes,
                findings_are_placed_and_omit_is_left_alone):
         fn(root)
