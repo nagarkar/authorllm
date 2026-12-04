@@ -2,10 +2,13 @@
 
 Both remember their Drive ids in the manuscript's `metadata.gdocs` and replace
 the same file in place on every later run; a file deleted in Drive is created
-anew. `export` below this module writes the files locally and knows nothing of
-Drive or of that metadata; `export_manuscript` is the one workflow that wraps
-its local half, because the name of the last combined file is kept beside the
-Doc id even when no service is given.
+anew. An upload as a Google Doc gets a tab per file of the export
+(`upload_doc`, which `doc_tabs` writes), and stops before it would replace a
+Doc that holds readers' comments or suggestions. `export` below this module
+writes the files locally and knows nothing of Drive or of that metadata;
+`export_manuscript` is the one workflow that wraps its local half, because the
+name of the last combined file is kept beside the Doc id even when no service
+is given.
 """
 
 from __future__ import annotations
@@ -13,8 +16,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from .db import Database
-from .export import DOCX_MIME, build_docx, load_settings, write_combined_export
-from .gdocs import GDOC_MIME, _ensure_folder, _execute, _mapping, _save_mapping
+from .export import (DOCX_MIME, DocPage, build_docx, load_settings,
+                     set_setting, write_combined_export)
+from .gdocs import (GDOC_MIME, _ensure_folder, _execute, _mapping,
+                    _save_mapping, parse_doc_id)
 
 EXPORT_KEY = "_export"  # metadata.gdocs key; '_' keeps reconcile/pull away
 
@@ -130,3 +135,219 @@ def upload_export(db: Database, manuscript: dict, path: Path, service,
            else (info or {}).get("webViewLink")
            or f"https://drive.google.com/file/d/{fid}/view")
     return {"file_id": fid, "url": url, "created": created, "name": key}
+
+
+# ------------------------------------------------------- Google Doc uploads
+
+def _doc_url(doc_id: str) -> str:
+    return f"https://docs.google.com/document/d/{doc_id}/edit"
+
+
+def reader_marks(service, doc_id: str, docs_service=None) -> dict[str, int]:
+    """What readers have left on a Doc: every comment (a resolved one
+    too: its words are the reader's) and, given a Docs service, every
+    suggested edit. Empty for a Doc deleted in Drive."""
+    found = {"comment": 0, "suggestion": 0}
+    token = None
+    try:
+        while True:
+            reply = _execute(service.comments().list(
+                fileId=doc_id, pageToken=token, includeDeleted=False,
+                pageSize=100, fields="nextPageToken,comments(id)"))
+            found["comment"] += len(reply.get("comments", []))
+            token = reply.get("nextPageToken")
+            if not token:
+                break
+        if docs_service is not None:
+            ids: set[str] = set()
+
+            def walk(node) -> None:
+                if isinstance(node, list):
+                    for item in node:
+                        walk(item)
+                elif isinstance(node, dict):
+                    for key, value in node.items():
+                        if key in ("suggestedInsertionIds",
+                                   "suggestedDeletionIds"):
+                            ids.update(value)
+                        elif key.startswith("suggested") and isinstance(value, dict):
+                            ids.update(value)
+                        else:
+                            walk(value)
+
+            walk(_execute(docs_service.documents().get(
+                documentId=doc_id, includeTabsContent=True)))
+            found["suggestion"] = len(ids)
+    except Exception as err:
+        if not _doc_gone(err):
+            raise
+    return {kind: n for kind, n in found.items() if n}
+
+
+def _guard_readers(service, doc_id: str, docs_service, force: bool) -> str:
+    """Stop before a Doc that holds readers' comments is replaced. With
+    `force`, what was overridden, in words ("" when nothing was)."""
+    marks = reader_marks(service, doc_id, docs_service)
+    if not marks:
+        return ""
+    words = " and ".join(f"{n} {kind}{'s' if n > 1 else ''}"
+                         for kind, n in marks.items())
+    if not force:
+        raise ValueError(
+            f"the Doc has {words} from its readers, and replacing its text "
+            f"takes away the passages they are attached to: {_doc_url(doc_id)} "
+            "Nothing on Drive was changed. Read them first; --force replaces "
+            "the Doc anyway")
+    return f"replaced a Doc with {words} (--force)"
+
+
+def stored_doc(db: Database, manuscript: dict, name: str) -> str | None:
+    """The Drive id remembered for an export's Google Doc."""
+    uploads = _mapping(db, manuscript).get("gdocs", {}).get(UPLOADS_KEY, {})
+    return uploads.get(f"{name} (Google Doc)", {}).get("file_id")
+
+
+def upload_doc(db: Database, manuscript: dict, path: Path, service,
+               docs_service=None, pages: list[DocPage] | None = None,
+               doc_build: str | None = None, watermark: str | None = None,
+               drive_id: str | None = None, force: bool = False) -> dict:
+    """An exported .docx as a Google Doc, replaced in place like any other
+    upload. `pages` with their `doc_build` (`export.export_published`)
+    give it a tab each. With one page or none Google's own import is the
+    Doc, which keeps everything a .docx can carry; its one tab takes the
+    page's title."""
+    path = Path(path)
+    known = drive_id or stored_doc(db, manuscript, path.name)
+    notes: list[str] = []
+    if known:
+        note = _guard_readers(service, known, docs_service, force)
+        notes += [note] if note else []
+    if not pages or len(pages) < 2:
+        up = upload_export(db, manuscript, path, service, as_doc=True,
+                           drive_id=drive_id)
+        tabs: list[tuple[int, str]] = []
+        if pages:
+            from . import doc_tabs
+            tab = doc_tabs.flat_tabs(_execute(docs_service.documents().get(
+                documentId=up["file_id"], includeTabsContent=True)))[0]
+            _execute(docs_service.documents().batchUpdate(
+                documentId=up["file_id"], body={"requests": [
+                    {"updateDocumentTabProperties": {
+                        "tabProperties": {"tabId": tab["id"],
+                                          "title": pages[0].title},
+                        "fields": "title"}}]}))
+            tabs = [(0, pages[0].title)]
+        return {**up, "tabs": tabs, "notes": notes}
+    return _upload_tabs(db, manuscript, path, service, docs_service, pages,
+                        doc_build, (watermark or "").strip(), drive_id, notes)
+
+
+def _upload_tabs(db: Database, manuscript: dict, path: Path, service,
+                 docs_service, pages: list[DocPage], doc_build: str,
+                 watermark: str, drive_id: str | None,
+                 notes: list[str]) -> dict:
+    from googleapiclient.http import MediaFileUpload
+
+    from . import doc_tabs
+
+    key = f"{path.name} (Google Doc)"
+    meta = _mapping(db, manuscript)
+    entry = meta.setdefault("gdocs", {}).setdefault(
+        UPLOADS_KEY, {}).setdefault(key, {})
+    if drive_id and drive_id != entry.get("file_id"):
+        entry.update(file_id=drive_id, tabs={})
+    # The throwaway import lives until its pictures have been copied.
+    temp = _execute(service.files().create(
+        body={"name": f"authorlm-temp-{path.stem}"[:100], "mimeType": GDOC_MIME},
+        media_body=MediaFileUpload(str(doc_build), mimetype=DOCX_MIME,
+                                   resumable=False), fields="id"))["id"]
+    try:
+        imported = _execute(docs_service.documents().get(
+            documentId=temp, includeTabsContent=True))
+        created = False
+        if entry.get("file_id"):
+            try:
+                _execute(service.files().get(fileId=entry["file_id"],
+                                             fields="id"))
+            except Exception as err:
+                if not _doc_gone(err):
+                    raise
+                entry.update(file_id=None, tabs={})   # deleted in Drive
+        if not entry.get("file_id"):
+            entry["file_id"] = _new_doc(manuscript, meta, service, path.stem,
+                                        watermark)
+            entry["tabs"], created = {}, True
+        entry["as_doc"] = True
+        # Remembered before it is filled: a run that stops half way is
+        # finished by the next one, in the same Doc.
+        _save_mapping(db, manuscript, meta)
+        written = doc_tabs.write_doc(docs_service, entry["file_id"], imported,
+                                     pages, watermark, entry.get("tabs") or {})
+    finally:
+        _execute(service.files().delete(fileId=temp))
+    entry["tabs"] = written.tab_ids
+    _save_mapping(db, manuscript, meta)
+    notes += [f"not kept in the Doc: {n} × {what}"
+              for what, n in written.lost.items()]
+    how = ("a new Doc from a template with a tab for every file has them "
+           "('authorlm export doc-template' makes one or counts its tabs)")
+    for what, titles in (("page number", written.no_number),
+                         ("diagonal watermark", written.no_diagonal)):
+        if titles:
+            notes.append(f"no {what} on {len(titles)} of {len(written.tabs)} "
+                         f"tabs ({', '.join(titles)}): Google's API cannot add "
+                         f"one; {how}")
+    return {"file_id": entry["file_id"], "url": _doc_url(entry["file_id"]),
+            "created": created, "name": key, "tabs": list(written.tabs),
+            "notes": notes}
+
+
+def _new_doc(manuscript: dict, meta: dict, service, name: str,
+             watermark: str) -> str:
+    """A Doc to write tabs into: a copy of the template when its page
+    marks are wanted, else a blank one."""
+    parents = [_ensure_folder(manuscript, meta, service)]
+    template = load_settings(manuscript)["doc_template"].strip()
+    if not (watermark and template):
+        return _execute(service.files().create(
+            body={"name": name, "mimeType": GDOC_MIME, "parents": parents},
+            fields="id"))["id"]
+    try:
+        return _execute(service.files().copy(
+            fileId=parse_doc_id(template), fields="id",
+            body={"name": name, "parents": parents}))["id"]
+    except Exception as err:
+        if not _doc_gone(err):
+            raise
+        raise ValueError(
+            f"the template Doc {template} is not on Drive any more: "
+            "'authorlm export set doc_template \"\"' forgets it, "
+            "'authorlm export doc-template' makes a new one") from err
+
+
+def doc_template(manuscript: dict, db: Database, service, docs_service,
+                 workdir: Path) -> dict:
+    """The manuscript's template Doc: made (one blank tab with both page
+    marks) and remembered in the export settings when there is none, else
+    counted. Its tabs are duplicated by hand: no API request does that."""
+    from googleapiclient.http import MediaFileUpload
+
+    from . import doc_tabs
+
+    stored = load_settings(manuscript)["doc_template"].strip()
+    created = not stored
+    if created:
+        path = workdir / "template.docx"
+        doc_tabs.build_template(path)
+        meta = _mapping(db, manuscript)
+        stored = _execute(service.files().create(
+            body={"name": "AuthorLM export template", "mimeType": GDOC_MIME,
+                  "parents": [_ensure_folder(manuscript, meta, service)]},
+            media_body=MediaFileUpload(str(path), mimetype=DOCX_MIME,
+                                       resumable=False), fields="id"))["id"]
+        _save_mapping(db, manuscript, meta)
+        set_setting(manuscript, "doc_template", stored)
+    doc_id = parse_doc_id(stored)
+    tabs = doc_tabs.template_tabs(_execute(docs_service.documents().get(
+        documentId=doc_id, includeTabsContent=True)))
+    return {"url": _doc_url(doc_id), "created": created, "tabs": tabs}

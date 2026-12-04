@@ -204,6 +204,50 @@ def watermark_parts(text: str, font: str = "Times New Roman") -> tuple[str, str]
     return hdr, ftr
 
 
+MARK_PT = 468      # side of the square the mark is drawn in, on a Doc's page
+
+
+def draw_watermark(text: str, path: Path) -> None:
+    """The diagonal mark as a transparent PNG: faint and whole. Long words
+    go on up to three lines, broken at their " · " where that is enough.
+    Needs Pillow."""
+    import textwrap
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    side = 4 * MARK_PT       # four pixels to the point
+
+    def font(size: int):
+        for name in ("Times New Roman.ttf", "DejaVuSerif.ttf"):
+            try:
+                return ImageFont.truetype(name, size)
+            except OSError:
+                continue
+        return ImageFont.load_default(size)
+
+    canvas = Image.new("RGBA", (2 * side, 2 * side), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    def spread(block: str) -> float:
+        """Side of the square the block needs once turned, at size 100."""
+        left, top, right, bottom = draw.multiline_textbbox(
+            (0, 0), block, font=font(100), anchor="mm", align="center")
+        return (right - left + bottom - top) / 2 ** 0.5
+
+    parts = text.split(" · ")
+    if len(text) <= 28 or len(parts) in (2, 3):
+        block = "\n".join(parts)
+    else:
+        wraps = [textwrap.wrap(text, width, break_long_words=False)
+                 for width in range(16, len(text) + 1)]
+        block = min(("\n".join(w) for w in wraps if len(w) <= 3), key=spread)
+    size = min(int(100 * 0.94 * side / spread(block)), 4 * 60)
+    draw.multiline_text((side, side), block, font=font(size),
+                        fill=(0xee, 0xee, 0xee, 255), anchor="mm", align="center")
+    canvas.rotate(45).crop((side // 2, side // 2, side // 2 + side,
+                            side // 2 + side)).save(path)
+
+
 # The schema's order for a section's properties (ECMA-376 CT_SectPr):
 # Word reports a file out of order as unreadable.
 _SECT_ORDER = ("headerReference", "footerReference", "footnotePr",

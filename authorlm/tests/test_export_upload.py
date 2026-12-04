@@ -106,15 +106,21 @@ class FakeDrive:
 
         return _Files()
 
+    def comments(self):
+        reply = type("Req", (), {"execute": lambda self: {"comments": []}})()
+        return type("Comments", (), {"list": lambda self, **k: reply})()
+
 
 @contextlib.contextmanager
 def _google(fake):
-    saved = gdocs.get_service
+    """Drive only: a Doc's tabs are test_export_doc_tabs.py's business."""
+    saved = gdocs.get_service, gdocs.get_docs_service
     gdocs.get_service = lambda *a, **k: fake
+    gdocs.get_docs_service = lambda *a, **k: None
     try:
         yield
     finally:
-        gdocs.get_service = saved
+        gdocs.get_service, gdocs.get_docs_service = saved
 
 
 def _run(argv: list[str]) -> tuple[int, str, str]:

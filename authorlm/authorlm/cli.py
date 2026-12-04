@@ -6648,6 +6648,10 @@ def cmd_export(args):
         print(f"{args.key} = {settings[args.key]}")
         return
 
+    if args.action == "doc-template":
+        _export_doc_template(args, db, manuscript)
+        return
+
     if args.action == "check":
         problems = ex.check_manuscript(manuscript)
         if not problems:
@@ -6664,6 +6668,10 @@ def cmd_export(args):
         raise SystemExit(ui.yellow("--as-doc converts a docx export to a "
                                    "Google Doc; this export is "
                                    f"{args.action}"))
+    if args.force and not args.as_doc:
+        raise SystemExit(ui.yellow("--force goes with --upload --as-doc"))
+    if args.page and args.action == "teleprompter":
+        raise SystemExit(ui.yellow("--page goes with md, docx, epub and pdf"))
 
     if args.action == "teleprompter":
         if not args.file:
@@ -6682,6 +6690,17 @@ def cmd_export(args):
         _export_upload(args, db, manuscript, result["docx"])
         return
 
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="authorlm-doc-") as build:
+        _export_build(args, db, manuscript,
+                      Path(build) if args.as_doc else None)
+
+
+def _export_build(args, db, manuscript: dict, doc_build: Path | None) -> None:
+    """Write one md, docx, epub or pdf, say what was written, upload it."""
+    from . import export as ex
+
     try:
         chapters = [c for part in (args.chapters or [])
                     for c in part.split(",") if c.strip()]
@@ -6694,7 +6713,10 @@ def cmd_export(args):
                                      notice=args.notice,
                                      watermark=args.watermark,
                                      docx_format=args.format,
-                                     publishing_format=args.publishing_format)
+                                     publishing_format=args.publishing_format,
+                                     added=[ex.parse_page(p)
+                                            for p in args.page or []],
+                                     doc_build=doc_build)
     except (RuntimeError, LookupError, ValueError) as err:
         raise SystemExit(ui.yellow(f"export failed: {err}"))
     print(f"Wrote {result['markdown']} (variant: {result['variant']}).")
@@ -6705,17 +6727,49 @@ def cmd_export(args):
         if result.get("pages"):
             print(ui.dim(f"  pages: {result['pages']}  "
                          f"geometry: {result.get('geometry', '')}"))
-    if chapters:
+    if chapters or args.page:
         print(ui.dim(f"  chapters: {', '.join(result['files'])}"))
     if args.action in result:
         print(f"Wrote {result[args.action]}.")
     for warning in result["warnings"]:
         print(ui.yellow(f"warning: {warning}"))
     _export_upload(args, db, manuscript,
-                   result.get(args.action) or result["markdown"])
+                   result.get(args.action) or result["markdown"],
+                   result.get("doc_pages"), result.get("doc_build"))
+    if args.as_doc and args.publishing_format:
+        print(ui.dim("  one tab: a publishing format lays out one continuous "
+                     "manuscript, with a page-numbered header"))
 
 
-def _export_upload(args, db, manuscript: dict, path: str) -> None:
+def _export_doc_template(args, db, manuscript: dict) -> None:
+    import tempfile
+
+    from . import drive_upload, gdocs
+
+    config = _load_config(args)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            made = drive_upload.doc_template(
+                manuscript, db,
+                gdocs.get_service(config, args.workspace, interactive=False),
+                gdocs.get_docs_service(config, args.workspace,
+                                       interactive=False), Path(tmp))
+    except ImportError:
+        raise SystemExit(ui.yellow("the template needs Pillow: "
+                                   "pip install pillow"))
+    except (ValueError, RuntimeError) as err:
+        raise SystemExit(ui.yellow(f"export doc-template failed: {err}"))
+    print(f"{'Made' if made['created'] else 'Template'}: {made['url']}")
+    print(f"  tabs ready: {made['tabs']}")
+    print(ui.dim("  A watermarked Google Doc export is a copy of it, so it "
+                 "needs a tab for each file you export. To add one: open it, "
+                 "then Tab 1 > ⋮ > Duplicate (Google's API cannot). Run this "
+                 "again to count them."))
+
+
+def _export_upload(args, db, manuscript: dict, path: str,
+                   pages: list | None = None,
+                   doc_build: str | None = None) -> None:
     """--upload: the written file to the author's Drive, replaced in
     place on every later upload of the same output."""
     if not args.upload:
@@ -6723,22 +6777,35 @@ def _export_upload(args, db, manuscript: dict, path: str) -> None:
     from . import drive_upload
     from . import gdocs
 
+    docs_service = None
     try:
         service = gdocs.get_service(_load_config(args), args.workspace,
                                     interactive=False)
+        if args.as_doc:
+            docs_service = gdocs.get_docs_service(
+                _load_config(args), args.workspace, interactive=False)
     except ValueError as err:
         raise SystemExit(ui.yellow(
             f"upload skipped: {err} — 'authorlm doc auth' renews the "
             "Google token (it opens a consent page); the export itself "
             "is written"))
     try:
-        up = drive_upload.upload_export(db, manuscript, Path(path), service,
-                                        as_doc=args.as_doc,
-                                        drive_id=args.drive_id)
-    except ValueError as err:
+        if args.as_doc:
+            up = drive_upload.upload_doc(
+                db, manuscript, Path(path), service, docs_service,
+                pages=pages, doc_build=doc_build, watermark=args.watermark,
+                drive_id=args.drive_id, force=args.force)
+        else:
+            up = drive_upload.upload_export(db, manuscript, Path(path),
+                                            service, drive_id=args.drive_id)
+    except (ValueError, RuntimeError) as err:
         raise SystemExit(ui.yellow(f"upload failed: {err}"))
     verb = "Uploaded" if up["created"] else "Replaced"
     print(f"{verb} on Drive: {up['url']}")
+    for depth, title in up.get("tabs", []):
+        print(ui.dim(f"  tab: {'  ' * depth}{title}"))
+    for note in up.get("notes", []):
+        print(ui.yellow(f"warning: {note}"))
 
 
 # The audio actions that spend or send: they preview unless --live.
@@ -10049,9 +10116,10 @@ def cmd_doctor(args):
     from .engines import claude_headless
     from .workflow import promote
 
-    from . import publishing_format
+    from . import doc_tabs, publishing_format
     checks = web_pages.doctor_checks() + [claude_headless.doctor_check(),
-                                          publishing_format.doctor_check()]
+                                          publishing_format.doctor_check(),
+                                          doc_tabs.doctor_check()]
     if getattr(args, "workspace", None):
         checks.append(promote.doctor_check(api.db_path(str(_workspace(args)))))
     ok = all(c["ok"] for c in checks)
@@ -11635,10 +11703,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="publishing exports: md/docx/epub/pdf built locally (pandoc) "
              "with picked illustrations embedded, or a teleprompter docx "
              "of one file's 'voice: author' clips; --upload puts the "
-             "result on Drive; settings in _exports/settings.toml")
+             "result on Drive, and --as-doc makes it a Google Doc with a "
+             "tab per file; settings in _exports/settings.toml",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="examples:\n"
+               "  export docx --upload --as-doc      the book as a Google "
+               "Doc, a tab per file, nested as in toc.toml\n"
+               "  export docx --chapters title,preface,chapter1 "
+               "--page _drafts/note.md:after=title \\\n"
+               "      --watermark 'Review copy for X' --upload --as-doc   "
+               "one part, with a page the book does not have\n"
+               "  export doc-template                make (or count the tabs "
+               "of) the Doc that gives those copies\n"
+               "      their page numbers and diagonal watermark")
     p.add_argument("action",
                    choices=["show", "set", "check", "md", "docx", "epub",
-                            "pdf", "teleprompter"])
+                            "pdf", "teleprompter", "doc-template"])
     p.add_argument("key", nargs="?", help="setting name (set)")
     p.add_argument("value", nargs="?", help="setting value (set)")
     p.add_argument("--variant", choices=["images", "slots", "stripped"],
@@ -11652,7 +11732,15 @@ def build_parser() -> argparse.ArgumentParser:
                         "papers/0-axioms.md), or a one-off markdown file "
                         "under the manuscript root that is not part of "
                         "the book (e.g. _drafts/excerpt.md); output named "
-                        "by its stem")
+                        "by its stem (as a Google Doc, one tab)")
+    p.add_argument("--page", action="append", metavar="PATH[:WHERE=FILE]",
+                   help="add a markdown file the selection does not have "
+                        "(under the manuscript folder, e.g. a note in "
+                        "_drafts/) as a section of its own: "
+                        "PATH:after=FILE, PATH:before=FILE, or PATH:for=FILE "
+                        "to stand in for a file of the book; PATH alone goes "
+                        "first. Repeatable; with --chapters or the whole "
+                        "book")
     p.add_argument("--notice", metavar="TEXT",
                    help="review PDF only: a recipient-specific "
                         "confidentiality line, shown on the notice page "
@@ -11690,8 +11778,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "— the narrated prose as Body between the "
                         "'voice: author' clips")
     p.add_argument("--as-doc", action="store_true",
-                   help="with --upload, docx/teleprompter only: convert "
-                        "to a Google Doc instead of keeping the .docx")
+                   help="with --upload, docx/teleprompter only: a Google "
+                        "Doc instead of the .docx, with a tab per file of "
+                        "the export, nested as in toc.toml and named by its "
+                        "heading (one tab with --file, teleprompter or "
+                        "--publishing-format)")
+    p.add_argument("--force", action="store_true",
+                   help="with --upload --as-doc: replace the Doc even though "
+                        "readers have left comments or suggestions on it")
     p.add_argument("--drive-id", metavar="ID",
                    help="with --upload: replace this existing Drive file "
                         "(one uploaded by hand) and remember it for this "

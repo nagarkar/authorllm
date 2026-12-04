@@ -2737,13 +2737,45 @@ footnote and math normalisation, and the review furniture. Exclusive with
 file goes to the manuscript's Drive folder through the Doc bridge's token
 (non-interactive; an expired token says to run `authorlm doc auth`, which
 runs only on the author's word, and the local file is still written).
-PDF, EPUB and MD go up as-is; DOCX too, unless `--as-doc` converts it to a
-Google Doc (a separate Drive file from the plain .docx). Re-exporting
+PDF, EPUB and MD go up as-is; DOCX too, unless `--as-doc` makes it a
+Google Doc (a separate Drive file from the plain .docx; next section).
+Re-exporting
 replaces the same Drive file in place — same id, same link — remembered per
 output in the manuscript's link store (`gdocs._uploads`). `--drive-id <id>`
 adopts a file already on Drive (one uploaded by hand) as that output's
 target. Print the link the verb prints; never hand-roll Drive uploads.
 For a monologue PDF meant for reading on camera, pass `--print-ready`.
+
+**Google Doc copies have tabs (#599).** `export docx --upload --as-doc` makes a
+Doc with a tab per file, nested as in `toc.toml` (Google nests three deep; a
+deeper file sits beside its parent) and named by the file's own first heading,
+because Google's phone view prints tab names inside the text. `--chapters`
+gives that selection's tabs only. Text, styles, real footnotes, pictures, lists
+and tables are kept; what is not (an equation becomes its TeX, a nested list
+Google's own markers) is printed as a warning. Never build tabs by hand.
+
+- A page the book does not have: `--page PATH[:after=FILE|:before=FILE|:for=FILE]`,
+  repeatable, for any markdown file under the manuscript folder. `for` stands
+  in for a file of the book; a bare PATH goes first. It works for md, docx, epub
+  and pdf too. Part I for a beta reader, with its own note in place of the
+  book's:
+  `authorlm export docx --chapters title,preface,chapter1 --page
+  _drafts/note.md:after=title --watermark "Beta copy for X" --upload --as-doc`.
+- `--file X --as-doc` is one page, so one tab, a one-off draft included. So are
+  `teleprompter` and `--publishing-format` (one continuous manuscript).
+- Page number and diagonal watermark: Google's API can add neither to a tab, so
+  a watermarked Doc is copied from a template Doc whose blank tabs have both.
+  `authorlm export doc-template` makes it (one tab) and, run again, counts its
+  tabs; the author duplicates its tab in the Docs page until there is one per
+  file of the largest export. Its id is the setting `doc_template` in
+  `_exports/settings.toml`. Without it, or past its last tab, a tab has the
+  watermark words in its footer only, and the export says which.
+- A re-export writes into the same Doc: same id, link, sharing and tab ids. A
+  Doc that was one tab gets its tabs in place. If readers have left comments
+  (resolved ones too) or suggested edits, it stops and changes nothing; read
+  them with the author first. `--force` replaces the Doc anyway, only on the
+  author's word; the comments stay on the file without their passages, so the
+  next re-export stops again.
 
 **Teleprompter (2026-10-19).** "Export to teleprompter" means
 `authorlm export teleprompter --file <file> -m <manuscript> [--upload]`: the
