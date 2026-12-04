@@ -2516,6 +2516,34 @@ on one queue drained by one worker; the strip under the header shows
 what runs and what waits. The server calls the same `generation.py` the
 CLI does.
 
+**Narration: the paid voices, and several chapters at once**
+(2026-12-04). From Browse, the two doors under the job strip, **🎙 Narration
+voices** and **✦ Several chapters**; or the view menu → Narration; links
+are `#<manuscript>/narration` and `#<manuscript>/narration:voices`.
+- *Voices*: one card per cast row the book uses (role, ElevenLabs voice,
+  the row's note, what is sent, paragraphs and characters left in the
+  chosen chapters or the whole book), **Play sample** (ElevenLabs' own
+  recording, free) and **From this book** (a take already made in that
+  voice). A voice the account cannot reach is red here and on Browse's
+  door. The free Mac preview voice has its own card at the end. Read-only:
+  the cast is changed with `audio cast set` or in `_audio/cast.md`.
+- *Several chapters*: tick chapters, or a whole part as `toc.toml` nests
+  them; the bottom bar totals them against the characters left. One
+  confirm queues one generate job per chapter. The server works the total
+  out again and queues nothing when it is above what was confirmed, above
+  the balance read at that moment (with what already waits), when a voice
+  is unreachable, or while the manuscript is newer than its export.
+  **Stop** withdraws what waits and ends the running chapter after the
+  paragraph being read. A failed chapter leaves the others running;
+  nothing retries on its own, and generating again pays only for what has
+  no take. A paragraph edited while its chapter waits is left out and
+  said. **Join** stitches each chosen complete chapter into its file, with
+  Play and Download on its row.
+- The queue is in the server's memory: a `kickstart` in the middle of a
+  batch drops what waits (finished takes stay). Before restarting the
+  agent, look at `jobs` (`POST /api/audiobook` `{"method": "jobs"}`) and
+  leave it alone while `running` or `queued` is a paid job.
+
 **The pronunciation workbench is a mode of the same page** (author's
 ruling 2026-09-26: "merge this into the app we built for audiobook
 creation so it's all in one place"): the band has Chapters /
