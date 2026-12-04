@@ -35,6 +35,7 @@ from .guidance import INTENT_KINDS, generate_guidance, intent_coverage_notes
 from .llm import LLMClient
 from .normalize import clamp
 from .pronunciations import parse_cast
+from . import revisions as _revisions
 from .revisions import collect_revision, detect_transitions
 
 
@@ -230,7 +231,20 @@ def cmd_manuscript(args):
             raise SystemExit(f"error: {err}")
     else:
         identity = api.manuscript_metadata(manuscript)
+    if getattr(args, "json", False):
+        # For other tools (publishinglm's books table keys on the id and shows the
+        # title): the identity plus the export title and subtitle.
+        import json as _json
+
+        from . import export as _export
+
+        settings = _export.load_settings(manuscript)
+        print(_json.dumps({**identity,
+                           "title": settings.get("title") or identity["name"],
+                           "subtitle": settings.get("subtitle", "") or ""}))
+        return
     print(f"Manuscript: {identity['name']}")
+    print(f"  id: {identity['id']}")
     print(f"  path: {identity['path']}")
     print(f"  author: {identity['author'] or '(not set)'}")
     print("  copyright_owner: "
@@ -332,6 +346,11 @@ def cmd_unregister(args):
             cursor = db.conn.execute(f"DELETE FROM {table} WHERE {key} = ?", (mid,))
             if cursor.rowcount:
                 deleted[table] = cursor.rowcount
+        # File texts are shared across manuscripts, so they carry no
+        # manuscript_id: drop the ones no remaining version holds.
+        pruned = _revisions.prune_texts(db)
+        if pruned:
+            deleted["version_texts"] = pruned
     total = sum(deleted.values())
     detail = ", ".join(f"{table}: {count}" for table, count in deleted.items())
     print(f"Unregistered '{name}' — removed {total} row(s) ({detail}).")
@@ -509,9 +528,7 @@ def cmd_session(args):
         # realizations) so nothing arrives unacknowledged.
         # Virgin manuscripts (no baseline version) keep the classic flow:
         # first collect runs after the author declares their concepts.
-        has_baseline = db.one(
-            "SELECT id FROM manuscript_versions WHERE manuscript_id = ? "
-            "LIMIT 1", (manuscript["id"],))
+        has_baseline = _revisions.latest_version(db, manuscript["id"])
         if has_baseline:
             try:
                 opening = api.collect(db, manuscript, _load_config(args),
@@ -1465,9 +1482,7 @@ def _critique_write(db: Database, manuscript: dict, args) -> None:
     version = collect_revision(db, manuscript, session_id=None,
                                source="critique-pin")
     if version is None:
-        row = db.one("SELECT id FROM manuscript_versions WHERE manuscript_id "
-                     "= ? ORDER BY version_no DESC LIMIT 1", (mid,))
-        version = dict(row) if row else None
+        version = _revisions.latest_version(db, mid)
     if version:
         passes.pin_version(db, p, file, version["id"])
     config = _load_config(args)
@@ -1627,13 +1642,10 @@ def _critique_rollback(db: Database, manuscript: dict, args) -> None:
     pin = passes.pinned_version(p, file)
     if not pin:
         sys.exit(f"error: no pinned version for {file} — nothing was written.")
-    row = db.one("SELECT files FROM manuscript_versions WHERE id = ?", (pin,))
-    if not row:
+    if not _revisions.version_by_id(db, pin):
         sys.exit("error: pinned version is missing from the record.")
-    from . import docs as _docs
-
     # Under whichever name the essay had when the version was pinned.
-    pinned_text = _docs.snapshot_text(db, mid, loads(row["files"], {}), file)
+    pinned_text = _revisions._version_text(db, pin, file)
     if pinned_text is None:
         sys.exit(f"error: pinned version has no {file}.")
     # Snapshot the current disk state before it's overwritten below — an
@@ -2194,6 +2206,8 @@ def cmd_devedit(args):
         else:
             print(item.get("move") or item.get("proposed") or "")
         print(ui.dim("Why: ") + devedit.why_of(item))
+        if item.get("drift"):
+            print(ui.yellow("Drift from the essay's summary: ") + item["drift"])
         return
     if args.action == "verdict":
         if len(params) != 2:
@@ -2547,6 +2561,14 @@ def _book_status_lines(board: dict) -> list[str]:
     return lines
 
 
+def _rule_list(values: list[str] | None) -> list[str] | None:
+    """`--only a,b --only c` as [a, b, c]; None when the flag is absent."""
+    if not values:
+        return None
+    return [name.strip() for value in values for name in value.split(",")
+            if name.strip()]
+
+
 def cmd_book(args):
     """`authorlm book …`: a book's workflow of roles (book.py). AuthorLM
     says what is next, hands out the pack and records the result; the
@@ -2675,19 +2697,106 @@ def cmd_book(args):
         elif args.action == "lint":
             from . import changes
 
-            board = changes.lint_chapter(db, manuscript, args.file)
+            only, skip = _rule_list(args.only), _rule_list(args.skip)
+            if args.all == bool(args.file):
+                raise ValueError(
+                    "give one chapter file, or --all for the whole book: "
+                    f"authorlm book lint --all -m {name}")
+            fixed_lines: list[str] = []
+            if args.fix:
+                # §11.9 U9: lint's mechanical fixes are applied directly
+                # and listed, before the report of what is left.
+                from . import critic, gdocs as _gd
+
+                if args.all:
+                    _files, order = critic.book(manuscript)
+                    targets = [n for n in order if n in _files]
+                else:
+                    targets = [args.file]
+                config = _load_config(args)
+                fixed = changes.lint_fix(
+                    db, manuscript, targets, config=config,
+                    only=only, skip=skip,
+                    services=lambda: (
+                        _gd.get_service(config, args.workspace,
+                                        interactive=False),
+                        _gd.get_docs_service(config, args.workspace,
+                                             interactive=False)))
+                for tab in fixed["tabs"]:
+                    for change in tab.get("changes") or []:
+                        fixed_lines += [f"fixed {tab['file']}:{change['line']}",
+                                        f"  - {' '.join(change['before'].split())}",
+                                        f"  + {' '.join(change['after'].split())}"]
+                    for b in tab.get("blocked") or []:
+                        fixed_lines.append(ui.yellow(
+                            f"not fixed {tab['file']} ({b['id']}): "
+                            f"{b['reason']}"))
+                    if tab.get("message"):
+                        fixed_lines.append(ui.dim(tab["message"]))
+                fixed_lines.append(
+                    f"lint --fix: {fixed['applied']} mechanical fix(es) "
+                    f"applied, {fixed['blocked']} not"
+                    if fixed["tabs"] else
+                    "lint --fix: no quote mark, dash or link to fix")
+                fixed_lines.append("")
+            if args.all:
+                board = changes.lint_book(db, manuscript, only=only,
+                                          skip=skip)
+                lines = []
+                for finding in board["findings"]:
+                    place = finding["file"] + (
+                        f":{finding['line']}" if finding.get("line") else "")
+                    lines += [f"{place}  [{finding['severity']}] "
+                              f"{finding['code']}: {finding['message']}",
+                              f"  «{finding['quote']}»"]
+                if lines:
+                    lines.append("")
+                if board.get("variant_words"):
+                    words = board["variant_words"]
+                    lines.append(
+                        f"spelling: the manuscript is set to "
+                        f"{'British' if board['variant'] == 'uk' else 'American'}"
+                        f"; it holds {words['us']} American-only and "
+                        f"{words['uk']} British-only spellings")
+                lines.append(f"{board['files']} files: " + (", ".join(
+                    f"{n} {rule}" for rule, n in board["rules"].items())
+                    or "clean"))
+            else:
+                board = changes.lint_chapter(db, manuscript, args.file,
+                                             only=only, skip=skip)
+                lines = []
+                for finding in board["findings"]:
+                    lines += [f"[{finding['severity']}] {finding['code']}: "
+                              f"{finding['message']}",
+                              ("  the paragraph that opens «"
+                               if finding["code"] == "reading-grade"
+                               else f"  line {finding['line']} «"
+                               if finding.get("line") else "  «")
+                              + f"{finding['quote']}»", ""]
+                counts = board["counts"]
+                lines.append(f"{board['file']}: " + (", ".join(
+                    f"{counts[name]} {name}" for name in ("error", "warning",
+                                                          "info")
+                    if counts.get(name)) or "clean"))
+                if board["rules"]:
+                    lines.append("by rule: " + ", ".join(
+                        f"{n} {rule}" for rule, n in board["rules"].items()))
+            if args.fix:
+                board["fixed"] = fixed
+                lines = fixed_lines + lines
+        elif args.action == "lint-accept":
+            from . import changes
+
+            board = changes.lint_accept(db, manuscript, args.words,
+                                        dry_run=args.dry_run)
+            verb = "Would add" if board["dry_run"] else "Added"
             lines = []
-            for finding in board["findings"]:
-                lines += [f"[{finding['severity']}] {finding['code']}: "
-                          f"{finding['message']}",
-                          ("  the paragraph that opens «"
-                           if finding["code"] == "reading-grade" else "  «")
-                          + f"{finding['quote']}»", ""]
-            counts = board["counts"]
-            lines.append(f"{board['file']}: " + (", ".join(
-                f"{counts[name]} {name}" for name in ("error", "warning",
-                                                      "info")
-                if counts.get(name)) or "clean"))
+            if board["added"]:
+                lines.append(f"{verb} to {board['path']}: "
+                             + ", ".join(board["added"]))
+            if board["already"]:
+                lines.append("Already accepted: "
+                             + ", ".join(board["already"]))
         elif args.action == "history":
             board = book.history(db, manuscript, scope=args.scope,
                                  step=args.step)
@@ -2843,6 +2952,115 @@ def _add_register_parser(sub, common) -> None:
     q.add_argument("entry", help="the entry: kind/key or its id")
 
 
+def cmd_engine(args):
+    """`authorlm engine`: the per-essay workflow's engines, by hand
+    (authorlm/authorlm/engines/). `try` sends one turn on an essay and
+    prints the structured reply and its usage; `read` serves one read
+    request as an engine would get it; `catalogue` lists the requests."""
+    from . import engines
+    from .engines import catalogue as cat
+
+    if args.action == "catalogue":
+        for r in cat.CATALOGUE:
+            print(f"{r.name}: {r.when}")
+            print(ui.dim(f"  {r.verb}"))
+        return
+    db = _open_db(args)
+    manuscript = _manuscript(db, args)
+    config = _load_config(args)
+    if args.action == "read":
+        reader = cat.BookReader(args.workspace, manuscript["name"], config=config,
+                                _db=db, _manuscript=manuscript,
+                                refresh=cat.refresh_in_turns(config))
+        params: dict = {}
+        for pair in args.arg or []:
+            key, sep, value = pair.partition("=")
+            if not sep:
+                sys.exit(f"error: --arg takes key=value, not '{pair}'")
+            params[key] = int(value) if value.isdigit() else value
+        text, entry = cat.run(reader, args.request, params)
+        print(text)
+        if entry["declined"]:
+            sys.exit(1)
+        return
+    # try: the essay must be in the book; its summaries are not refreshed
+    reader = cat.BookReader(args.workspace, manuscript["name"], config=config,
+                            _db=db, _manuscript=manuscript, refresh=False)
+    try:
+        file, text = reader.essay(args.essay)
+    except cat.Declined as err:
+        sys.exit(f"error: {err}")
+    try:
+        engine = engines.get_engine(args.name, args.model)
+    except (LookupError, engines.EngineError) as err:
+        sys.exit(f"error: {err}")
+    context = {"standing": [f"THE ESSAY BEING EDITED, {file}, as it now stands:\n\n{text}"],
+               "turns": [], "session_ref": args.session_ref,
+               "manuscript": manuscript["name"], "essay": file,
+               "workspace": args.workspace}
+    try:
+        reply = engine.send(context, args.message)
+    except engines.EngineError as err:
+        sys.exit(f"error: {err}")
+    if args.json:
+        print(json.dumps({**reply, "session_ref": engine.session_ref},
+                         ensure_ascii=False, indent=1))
+        return
+    print(ui.bold("text: ") + reply["text"])
+    print(ui.bold("reason: ") + (reply["reason"] or "(none)"))
+    print(ui.bold("proposed:"))
+    print(reply["proposed"] if reply["proposed"] is not None else "(none)")
+    print(ui.bold("suggested blurbs: ")
+          + (", ".join(reply["suggested_blurbs"]) or "(none)"))
+    for req in reply["requests"]:
+        status = f" DECLINED: {req['declined']}" if req["declined"] else ""
+        print(ui.dim(f"  request {req['name']} {json.dumps(req['args'])} "
+                     f"-> {req['chars']} chars{status}"))
+    u = reply["usage"]
+    dollars = "unknown" if u["dollars"] is None else f"${u['dollars']:.4f}"
+    print(ui.dim(f"usage: {reply['engine']} {reply['model']}: {u['input']} in, "
+                 f"{u['cached']} cached, {u['output']} out; billed {dollars}; "
+                 f"subscription est ${u['est_subscription']:.4f}"))
+    print(ui.dim(f"session_ref: {engine.session_ref}"))
+
+
+def _add_engine_parser(sub, common) -> None:
+    """`authorlm engine <verb>`: try, read, catalogue."""
+    p = sub.add_parser(
+        "engine",
+        help="the per-essay workflow's engines: send one turn by hand, serve "
+             "a read request, list the read catalogue")
+    verbs = p.add_subparsers(dest="action", required=True)
+    q = verbs.add_parser(
+        "try", parents=[common],
+        help="send one turn on an essay to an engine and print the "
+             "structured reply and its usage (claude-headless uses the "
+             "subscription; openai-api is billed)",
+        epilog='example: authorlm engine try openai-api --essay one.md '
+               '--message "Tighten the first paragraph."')
+    q.add_argument("name", help="engine: claude-headless, openai-api "
+                                "(claude-api, codex-headless: not built yet)")
+    q.add_argument("--model", help="model (default: [engines] in config.toml)")
+    q.add_argument("--essay", required=True, help="the essay's file name")
+    q.add_argument("--message", required=True, help="the turn's message")
+    q.add_argument("--session-ref", dest="session_ref",
+                   help="resume: the session_ref a previous try printed")
+    q.add_argument("--json", action="store_true", help="print the reply as JSON")
+    q.set_defaults(func=cmd_engine)
+    q = verbs.add_parser(
+        "read", parents=[common],
+        help="serve one read request from the catalogue, as an engine gets "
+             "it (outside the book: declined, exit 1)",
+        epilog="example: authorlm engine read essay_summaries --arg file=one.md")
+    q.add_argument("request", help="the request's name ('engine catalogue')")
+    q.add_argument("--arg", action="append", metavar="KEY=VALUE",
+                   help="a parameter, repeatable")
+    q.set_defaults(func=cmd_engine)
+    q = verbs.add_parser("catalogue", parents=[common],
+                         help="list the read requests every engine may make")
+    q.set_defaults(func=cmd_engine)
+
+
 def _add_book_parser(sub, common) -> None:
     """`authorlm book <verb>`: one leaf parser per verb."""
     p = sub.add_parser(
@@ -2976,9 +3194,35 @@ def _add_book_parser(sub, common) -> None:
                    help="who is putting it back (default: author)")
     q = leaf("lint", "the deterministic lint over one whole chapter: each "
                      "finding with its law and the words quoted; no model "
-                     "call, nothing written",
-             "authorlm book lint one.md")
-    q.add_argument("file", help="the chapter file")
+                     "call, nothing written unless --fix",
+             "authorlm book lint one.md --only spelling,footnote")
+    q.add_argument("file", nargs="?", help="the chapter file")
+    q.add_argument("--all", action="store_true",
+                   help="every file of the book in reading order; runs "
+                        "the seven proof rules (spelling, doubled-word, "
+                        "spelling-variant, quote-style, footnote, "
+                        "link-tracking, banned-word) unless --only names "
+                        "others")
+    q.add_argument("--only", action="append", metavar="RULES",
+                   help="report only these rules (comma-separated, or "
+                        "repeat the flag); an unknown name lists them all")
+    q.add_argument("--skip", action="append", metavar="RULES",
+                   help="leave these rules out")
+    q.add_argument("--fix", action="store_true",
+                   help="first apply lint's mechanical fixes straight into "
+                        "the file and its Doc tab (quote marks to the house "
+                        "style, dashes to the house form, tracking tags out "
+                        "of links), listing each changed paragraph; logged "
+                        "for undo on the Lint view. Then the report")
+    q = leaf("lint-accept", "accept words for this manuscript's spell "
+                            "check: appends them to "
+                            "_lint/accepted-words.txt in the manuscript "
+                            "folder; nothing else is written",
+             "authorlm book lint-accept Zorblatt upaya -m SMSTTD")
+    q.add_argument("words", nargs="+", metavar="word",
+                   help="a word as the book spells it")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="say which words would be added and write nothing")
     q = leaf("diagram", "the workflow as a Mermaid flowchart drawn from "
                         "the definition; with --scope, each step's status "
                         "there",
@@ -5224,10 +5468,13 @@ def cmd_filter(args):
                 raise SystemExit("usage: authorlm filter prelude <name> "
                                  "<essay.md>  (the registry JSON on stdin, "
                                  "or --native)")
+            road = _through_workflow(db, manuscript, args.file, "filter",
+                                     args.name, args.skip_reason)
             result = api.filter_prelude(
                 db, manuscript, config, args.name, args.file,
                 replace=args.replace, native=args.native,
                 reply=_stdin_text())
+            _record_road(db, manuscript, road)
             _print_filter_warnings(result.get("warnings"))
             if result.get("kind") == "pronunciations":
                 if "proposed" not in result:
@@ -5288,10 +5535,13 @@ def cmd_filter(args):
             if not (args.name and args.file):
                 raise SystemExit("usage: authorlm filter run <name> "
                                  "<essay.md>")
+            road = _through_workflow(db, manuscript, args.file, "filter",
+                                     args.name, args.skip_reason)
             result = api.filter_run(
                 db, manuscript, config, args.name, args.file,
                 window=args.window, from_unit=getattr(args, "from_unit", None),
                 again=args.again, native=args.native)
+            _record_road(db, manuscript, road)
             _print_filter_warnings(result["warnings"])
             start, end = result["window"]
             print(ui.bold(
@@ -5846,6 +6096,18 @@ def cmd_lens(args):
         print(f"Lens '{args.name}' ratified → {path}")
         return
 
+    if args.action == "promote":
+        if not args.name:
+            raise SystemExit("usage: authorlm lens promote <name>")
+        try:
+            path = lenses.promote_lens(manuscript, args.name)
+        except (lenses.LensError, LookupError, ValueError) as err:
+            raise SystemExit(f"error: {err}")
+        print(f"Lens '{args.name}' moved to the library → {path}\n"
+              f"Every book now sees it; run it by name, or name it in "
+              f"'lens sweep --only {args.name}'.")
+        return
+
     if args.action == "show":
         if not args.name:
             raise SystemExit("usage: authorlm lens show <name>")
@@ -5853,7 +6115,9 @@ def cmd_lens(args):
         if not path.is_file():
             raise SystemExit(f"error: no lens '{args.name}' "
                              "('lens list' shows them).")
-        print(ui.bold(f"Lens '{args.name}' — {path}"))
+        src = " (library)" if lenses.lens_source(manuscript, args.name) \
+            == "library" else ""
+        print(ui.bold(f"Lens '{args.name}'{src} — {path}"))
         try:
             meta, _body = lenses.parse_lens(path.read_text(encoding="utf-8"))
             print(ui.dim(f"class {meta['class']}; inputs "
@@ -5876,7 +6140,9 @@ def cmd_lens(args):
                 print(f"  {row['name']}: MALFORMED — {row['error']}")
                 continue
             tgt = f" → {','.join(row['targets'])}" if row["targets"] else ""
-            print(f"  {row['name']} [{row['class']}{tgt}]: {row['summary']}")
+            lib = " (library)" if row.get("source") == "library" else ""
+            print(f"  {row['name']}{lib} [{row['class']}{tgt}]: "
+                  f"{row['summary']}")
         return
     if args.action == "findings":
         target = args.name or args.file
@@ -6208,10 +6474,13 @@ def cmd_lens(args):
         raise SystemExit(f"usage: authorlm lens {args.action} <name> <file>")
     session, _ = api.ensure_session(db, manuscript)
     if args.action == "run":
+        road = _through_workflow(db, manuscript, args.file, "lens",
+                                 args.name, args.skip_reason)
         try:
             meta_, _body_ = lenses.load_lens(manuscript, args.name)
         except (LookupError, ValueError) as err:
             raise SystemExit(f"error: {err}")
+        _record_road(db, manuscript, road)
         if meta_.get("grain") == "poem" and not args.poem:
             # The whole-file loop at poem grain: one payload per poem.
             try:
@@ -6379,6 +6648,10 @@ def cmd_export(args):
         print(f"{args.key} = {settings[args.key]}")
         return
 
+    if args.action == "doc-template":
+        _export_doc_template(args, db, manuscript)
+        return
+
     if args.action == "check":
         problems = ex.check_manuscript(manuscript)
         if not problems:
@@ -6395,6 +6668,10 @@ def cmd_export(args):
         raise SystemExit(ui.yellow("--as-doc converts a docx export to a "
                                    "Google Doc; this export is "
                                    f"{args.action}"))
+    if args.force and not args.as_doc:
+        raise SystemExit(ui.yellow("--force goes with --upload --as-doc"))
+    if args.page and args.action == "teleprompter":
+        raise SystemExit(ui.yellow("--page goes with md, docx, epub and pdf"))
 
     if args.action == "teleprompter":
         if not args.file:
@@ -6413,6 +6690,17 @@ def cmd_export(args):
         _export_upload(args, db, manuscript, result["docx"])
         return
 
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="authorlm-doc-") as build:
+        _export_build(args, db, manuscript,
+                      Path(build) if args.as_doc else None)
+
+
+def _export_build(args, db, manuscript: dict, doc_build: Path | None) -> None:
+    """Write one md, docx, epub or pdf, say what was written, upload it."""
+    from . import export as ex
+
     try:
         chapters = [c for part in (args.chapters or [])
                     for c in part.split(",") if c.strip()]
@@ -6422,26 +6710,66 @@ def cmd_export(args):
                                      print_ready=args.print_ready,
                                      profile=args.profile,
                                      file=args.file,
-                                     notice=args.notice)
+                                     notice=args.notice,
+                                     watermark=args.watermark,
+                                     docx_format=args.format,
+                                     publishing_format=args.publishing_format,
+                                     added=[ex.parse_page(p)
+                                            for p in args.page or []],
+                                     doc_build=doc_build)
     except (RuntimeError, LookupError, ValueError) as err:
         raise SystemExit(ui.yellow(f"export failed: {err}"))
     print(f"Wrote {result['markdown']} (variant: {result['variant']}).")
+    if result.get("publishing_format"):
+        print(ui.dim(f"  publishing format: {result['publishing_format']}"))
     if args.action == "pdf":
         print(ui.dim(f"  mode: {result['mode']}"))
         if result.get("pages"):
             print(ui.dim(f"  pages: {result['pages']}  "
                          f"geometry: {result.get('geometry', '')}"))
-    if chapters:
+    if chapters or args.page:
         print(ui.dim(f"  chapters: {', '.join(result['files'])}"))
     if args.action in result:
         print(f"Wrote {result[args.action]}.")
     for warning in result["warnings"]:
         print(ui.yellow(f"warning: {warning}"))
     _export_upload(args, db, manuscript,
-                   result.get(args.action) or result["markdown"])
+                   result.get(args.action) or result["markdown"],
+                   result.get("doc_pages"), result.get("doc_build"))
+    if args.as_doc and args.publishing_format:
+        print(ui.dim("  one tab: a publishing format lays out one continuous "
+                     "manuscript, with a page-numbered header"))
 
 
-def _export_upload(args, db, manuscript: dict, path: str) -> None:
+def _export_doc_template(args, db, manuscript: dict) -> None:
+    import tempfile
+
+    from . import drive_upload, gdocs
+
+    config = _load_config(args)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            made = drive_upload.doc_template(
+                manuscript, db,
+                gdocs.get_service(config, args.workspace, interactive=False),
+                gdocs.get_docs_service(config, args.workspace,
+                                       interactive=False), Path(tmp))
+    except ImportError:
+        raise SystemExit(ui.yellow("the template needs Pillow: "
+                                   "pip install pillow"))
+    except (ValueError, RuntimeError) as err:
+        raise SystemExit(ui.yellow(f"export doc-template failed: {err}"))
+    print(f"{'Made' if made['created'] else 'Template'}: {made['url']}")
+    print(f"  tabs ready: {made['tabs']}")
+    print(ui.dim("  A watermarked Google Doc export is a copy of it, so it "
+                 "needs a tab for each file you export. To add one: open it, "
+                 "then Tab 1 > ⋮ > Duplicate (Google's API cannot). Run this "
+                 "again to count them."))
+
+
+def _export_upload(args, db, manuscript: dict, path: str,
+                   pages: list | None = None,
+                   doc_build: str | None = None) -> None:
     """--upload: the written file to the author's Drive, replaced in
     place on every later upload of the same output."""
     if not args.upload:
@@ -6449,22 +6777,35 @@ def _export_upload(args, db, manuscript: dict, path: str) -> None:
     from . import drive_upload
     from . import gdocs
 
+    docs_service = None
     try:
         service = gdocs.get_service(_load_config(args), args.workspace,
                                     interactive=False)
+        if args.as_doc:
+            docs_service = gdocs.get_docs_service(
+                _load_config(args), args.workspace, interactive=False)
     except ValueError as err:
         raise SystemExit(ui.yellow(
             f"upload skipped: {err} — 'authorlm doc auth' renews the "
             "Google token (it opens a consent page); the export itself "
             "is written"))
     try:
-        up = drive_upload.upload_export(db, manuscript, Path(path), service,
-                                        as_doc=args.as_doc,
-                                        drive_id=args.drive_id)
-    except ValueError as err:
+        if args.as_doc:
+            up = drive_upload.upload_doc(
+                db, manuscript, Path(path), service, docs_service,
+                pages=pages, doc_build=doc_build, watermark=args.watermark,
+                drive_id=args.drive_id, force=args.force)
+        else:
+            up = drive_upload.upload_export(db, manuscript, Path(path),
+                                            service, drive_id=args.drive_id)
+    except (ValueError, RuntimeError) as err:
         raise SystemExit(ui.yellow(f"upload failed: {err}"))
     verb = "Uploaded" if up["created"] else "Replaced"
     print(f"{verb} on Drive: {up['url']}")
+    for depth, title in up.get("tabs", []):
+        print(ui.dim(f"  tab: {'  ' * depth}{title}"))
+    for note in up.get("notes", []):
+        print(ui.yellow(f"warning: {note}"))
 
 
 # The audio actions that spend or send: they preview unless --live.
@@ -6491,7 +6832,8 @@ def cmd_audio(args):
     rest = list(args.rest or [])
     try:
         if args.action == "init":
-            result = audio.init(manuscript)
+            result = audio.init(
+                manuscript, compiled=bool(api.outside_callers(db, manuscript)))
             for path in result["written"]:
                 print(f"Wrote {path}.")
             for path in result["unchanged"]:
@@ -6966,6 +7308,46 @@ def cmd_interlocutor(args):
         raise SystemExit(f"error: {err}")
 
 
+def _through_workflow(db, manuscript: dict, essay: str, road: str,
+                      name: str = "", reason: str | None = None,
+                      new: bool = False) -> dict:
+    """A retired road's entry point (workflow/roads.py, §11.9 Q2): open
+    only with a skip of one sentence of reason, or one given before for
+    this road and name on the open instance; otherwise stop and say how to
+    start or continue the workflow. Checks and writes nothing: the verb
+    runs its own checks next, and `_record_road` records the skip after
+    them, so a mistyped name or file leaves no trace on the workflow."""
+    from .workflow import roads
+
+    try:
+        return roads.enter(db, manuscript, essay, road, name=name,
+                           reason=reason, dry_run=True, new=new)
+    except roads.SentToWorkflow as err:
+        raise SystemExit(str(err))
+    except (LookupError, ValueError) as err:
+        raise SystemExit(f"error: {err}")
+
+
+def _record_road(db, manuscript: dict, plan: dict) -> dict:
+    """Record the skip `_through_workflow` planned, once the verb's own
+    checks have passed, and say so."""
+    from .workflow import roads
+
+    out = roads.record(db, manuscript, plan)
+    inst = out["instance"]
+    if out["how"] == "skip":
+        started = out["decision"]["detail"].get("instance_started")
+        print(ui.dim(
+            f"Outside the workflow: skip recorded on {inst['id']} "
+            f"({inst['kind']} #{inst['number']}, at {inst['step']}"
+            + ("; started for this skip" if started else "")
+            + f"): {out['decision']['reason']}"))
+    elif out["how"] == "skipped-before":
+        print(ui.dim(f"Outside the workflow, as skipped on {inst['id']}: "
+                     f"{out['decision']['reason']}"))
+    return out
+
+
 def _stdin_text() -> str | None:
     """Piped stdin, or None on a TTY / when empty. Prose and plan JSON
     arrive this way — multi-paragraph text as an argument is a quoting
@@ -7208,10 +7590,13 @@ def cmd_write(args):
         if args.action == "start":
             if not args.params:
                 sys.exit("usage: write start <file> [--intent <id>]")
+            road = _through_workflow(db, manuscript, args.params[0], "beats",
+                                     reason=args.skip_reason, new=args.new)
             result = api.write_start(db, manuscript, config,
                                      args.params[0], args.intent,
                                      after=args.after, brief=_stdin_text(),
                                      new=args.new, style=args.style)
+            _record_road(db, manuscript, road)
             w = result["writeup"]
             print(f"Writeup [{w['id'][:11]}] on {w['file']}.")
             if result["created"]:
@@ -8425,6 +8810,50 @@ def cmd_ask(args):
                        f"## Reply\n\n{reply}\n", encoding="utf-8")
 
 
+def _doc_share_access(args) -> None:
+    """`doc access <file>` and `doc share <file> --commenter EMAIL`: a
+    review copy's sharing, and sharing it with one reader
+    (authorlm.doc_access). --json prints the report for other tools."""
+    import json as _json
+
+    from . import doc_access, gdocs
+
+    if not args.name:
+        sys.exit(f"usage: doc {args.action} <doc-id-or-url>"
+                 + (" --commenter EMAIL" if args.action == "share" else ""))
+    if args.action == "share" and not args.commenter:
+        sys.exit("doc share needs --commenter EMAIL: the one reader to "
+                 "give comment access")
+    try:
+        service = gdocs.get_service(_load_config(args), args.workspace,
+                                    interactive=False)
+        if args.action == "share":
+            report = doc_access.share(service, args.name, args.commenter)
+        else:
+            report = doc_access.access(service, args.name,
+                                       reader=args.commenter)
+    except ValueError as err:
+        sys.exit(f"error: {err}")
+    if args.json:
+        print(_json.dumps(report))
+    else:
+        print(f"{report['name']}  {report['url']}")
+        for row in report["permissions"]:
+            print(f"  {row['role']:<10} {row['type']:<7} {row['email']}")
+        print("  download/print/copy: "
+              + ("off for commenters and viewers"
+                 if report["copy_requires_writer_permission"] else "ON"))
+        if report.get("google_invited"):
+            print("  no Google account on that address: Google emailed them "
+                  "an invitation to the Doc")
+        for problem in report["problems"]:
+            print(ui.yellow(f"  problem: {problem}"))
+        print("  confidential review copy: "
+              + ("yes" if report["ok"] else "NO"))
+    if not report["ok"]:
+        raise SystemExit(1)
+
+
 def cmd_doc(args):
     from . import docs
 
@@ -8439,6 +8868,9 @@ def cmd_doc(args):
             sys.exit(f"error: {err}")
         print("Google Drive authorization OK — token cached in "
               "~/.authorlm/gdocs_token.json.")
+        return
+    if args.action in ("share", "access"):
+        _doc_share_access(args)
         return
     manuscript = _manuscript(db, args)
     if args.action == "bind":
@@ -9506,9 +9938,63 @@ def cmd_style(args):
                       f"{element['statement']}")
                 if element["notes"]:
                     print(ui.dim(f"      {element['notes']}"))
+                line = _style_provenance(db, manuscript, element)
+                if line:
+                    print(ui.dim(f"      {line}"))
         elif args.action == "retire":
-            result = api.retire_style_law(db, manuscript, args.params[0])
+            result = api.retire_style_law(db, manuscript, args.params[0],
+                                          reason=args.why,
+                                          replaced_by=args.replaced_by)
             print(f"Retired style element: {result['statement']}")
+        elif args.action == "unretire":
+            result = api.unretire_style_law(db, manuscript, args.params[0],
+                                            reason=args.why)
+            print(f"Back in force [{result['id'][:8]}]: {result['statement']}")
+        elif args.action == "edit":
+            # In place: the id stays (overrides and statements cite it),
+            # the version goes up, the earlier wording stays in history.
+            row = api.edit_style_law(db, manuscript, args.params[0],
+                                     statement=args.statement,
+                                     notes=args.notes, aspect=args.aspect,
+                                     overrides=args.overrides)
+            print(f"Style element [{row['id'][:8]}] v{row['version']} "
+                  f"({row['aspect']}): {row['statement']}")
+            if row.get("overrides"):
+                print(ui.dim(f"      displaces: {row['overrides']}"))
+        elif args.action == "guide-move":
+            # A guide takes a new parent; its laws and files go with it.
+            if not args.parent or len(args.params) != 1:
+                sys.exit("usage: style guide-move <guide> --parent NAME")
+            out = api.move_style_guide(db, manuscript, args.params[0], args.parent)
+            print(ui.green("moved") + f" guide '{out['guide']}': under "
+                  f"'{out['from']}' → under '{out['to']}'")
+        elif args.action == "guide-rename":
+            # Same id, new name: parents, attachments and laws hold the id.
+            if len(args.params) != 2:
+                sys.exit('usage: style guide-rename <guide> "<new name>"')
+            out = api.rename_style_guide(db, manuscript, args.params[0],
+                                         args.params[1])
+            print(ui.green("renamed") + f" guide '{out['from']}' → "
+                  f"'{out['to']}' (id {out['guide']} unchanged)")
+        elif args.action == "history":
+            for h in api.style_history(db, manuscript, args.params[0]):
+                print(f"  {h['at'][:16].replace('T', ' ')} {h['event']} by "
+                      f"{h['by']} via {h['actor'] or '?'}")
+                d = h["detail"]
+                for key, before in (d.get("before") or {}).items():
+                    print(ui.dim(f"      {key} was: {before}"))
+                    print(ui.dim(f"      {key} now: {d['after'].get(key)}"))
+                for key in ("reason", "from", "to", "copy", "copy_of",
+                            "replaced_by"):
+                    if d.get(key):
+                        print(ui.dim(f"      {key}: {d[key]}"))
+        elif args.action == "copy":
+            if not (args.guide or args.file):
+                sys.exit("usage: style copy <id> --guide NAME | --file FILE")
+            row = api.copy_style_law(db, manuscript, args.params[0],
+                                     guide_name=args.guide, file=args.file)
+            print(ui.green("copied") + f" → [{row['id'][:8]}] "
+                  + (f"guide '{args.guide}'" if args.guide else f"file {args.file}"))
         elif args.action == "move":
             # Re-scope an element to another guide (or a file). Elements
             # imported at house scope routinely belong to one part.
@@ -9520,8 +10006,133 @@ def cmd_style(args):
             print(ui.green("moved") + f" [{result['id'][:8]}] → "
                   + (f"guide '{result['guide']}'" if result.get("guide")
                      else f"file {result['file']}"))
+        elif args.action == "snapshot":
+            _style_snapshot(db, manuscript, args)
     except (LookupError, ValueError) as err:
         sys.exit(str(err))
+
+
+def _style_snapshot(db, manuscript: dict, args) -> None:
+    """`style snapshot <name>` takes one; `snapshot list`, `snapshot show
+    <name>`, `snapshot restore <name> [--dry-run]` (style_snapshots.py).
+    Restore is a write verb; --dry-run prints the same list and changes
+    nothing."""
+    from . import style_snapshots as ss
+
+    mid = manuscript["id"]
+    params = args.params
+    verb = params[0] if params and params[0] in ss.VERBS else "take"
+    if verb == "list":
+        snaps = ss.list_snapshots(db, mid)
+        if not snaps:
+            print('No style-law snapshots yet. Take one: '
+                  'style snapshot <name> --note "..."')
+            return
+        for s in snaps:
+            print(f"  {s['name']} — {s['laws']} law(s), "
+                  f"{s['created_at'][:16].replace('T', ' ')} by {s['created_by']}")
+            if s["note"]:
+                print(ui.dim(f"      {s['note']}"))
+        return
+    if verb == "take":
+        if len(params) != 1:
+            sys.exit('usage: style snapshot <name> [--note "..."] | snapshot list '
+                     "| snapshot show <name> | snapshot restore <name> [--dry-run]")
+        snap = ss.take(db, mid, params[0], note=args.note or "")
+        print(ui.green("snapshot") + f" '{snap['name']}': {snap['laws']} active "
+              f"law(s) of {manuscript['name']} recorded")
+        return
+    if len(params) != 2:
+        sys.exit(f"usage: style snapshot {verb} <name>"
+                 + (" [--dry-run]" if verb == "restore" else ""))
+    name = params[1]
+    if verb == "show":
+        snap = ss.show(db, mid, name)
+        print(ui.bold(f"Snapshot '{snap['name']}' of {manuscript['name']}: "
+                      f"{len(snap['laws'])} law(s), taken "
+                      f"{snap['created_at'][:16].replace('T', ' ')} by "
+                      f"{snap['created_by']}"))
+        if snap["note"]:
+            print(ui.dim(f"  {snap['note']}"))
+        counts: dict[str, int] = {}
+        for law in snap["laws"]:
+            counts[law["status_now"]] = counts.get(law["status_now"], 0) + 1
+            now = ("" if law["status_now"] == "active" and not law["changed"]
+                   else f" — now {law['status_now']}"
+                   + (f", changed: {', '.join(law['changed'])}"
+                      if law["changed"] else ""))
+            print(f"  [{law['id'][:11]}] v{law['version']} ({law['aspect']}) "
+                  f"{law['statement'][:90]}{now}")
+        print(ui.dim("  now: " + ", ".join(
+            f"{n} {k}" for k, n in sorted(counts.items()))))
+        return
+    out = ss.restore(db, mid, name, dry_run=args.dry_run)
+    head = "would change" if args.dry_run else "changed"
+    total = sum(len(out[k]) for k in ("unretire", "edit", "move", "retire"))
+    print(ui.bold(f"Restore of '{name}': {head} {total} law(s)"))
+    for law in out["unretire"]:
+        print(f"  back in force [{law['id'][:11]}] {law['statement'][:80]}")
+    for law in out["edit"]:
+        print(f"  words put back [{law['id'][:11]}]: {', '.join(law['diff'])}")
+        for key, (now, then) in law["diff"].items():
+            print(ui.dim(f"      {key} now: {now}"))
+            print(ui.dim(f"      {key} then: {then}"))
+    for law in out["move"]:
+        print(f"  moved back [{law['id'][:11]}] {law['from']} → {law['to']}")
+    for law in out["retire"]:
+        print(f"  retired [{law['id'][:11]}] (not in the snapshot) "
+              f"{law['statement'][:80]}")
+    for law in out["left"]:
+        print(ui.dim(f"  left alone [{law['id'][:11]}] now {law['status_now']}: "
+                     f"{law['statement'][:80]}"))
+    if args.dry_run and total:
+        print(ui.dim("  dry run: nothing changed; run without --dry-run to restore"))
+
+
+def _style_provenance(db, manuscript: dict, element: dict) -> str:
+    """`style show`'s line under a law changed since it was added: its
+    version, the last change (when, by whom, by which road) and, for an
+    edit, the earlier statement."""
+    if element.get("default"):
+        return ""
+    from . import styles as st
+    hist = st.law_history(db, manuscript["id"], element["id"])
+    changes = [h for h in hist if h["event"] != "add"]
+    if not changes:
+        return ""
+    last = changes[-1]
+    words = {"edit": "edited", "move": "moved", "unretire": "un-retired",
+             "copy": "copied", "retire": "retired"}.get(last["event"], last["event"])
+    line = (f"v{element['version']} · {words} {last['at'][:10]} by "
+            f"{last['by']} via {last['actor'] or '?'}")
+    was = (last["detail"].get("before") or {}).get("statement")
+    return line + (f" · was: {was}" if was else "")
+
+
+def cmd_doctor(args):
+    """Each check with its state, detail and fix; exit 1 when one fails.
+    Needs no workspace, so it runs before `setup` too."""
+    from . import web_pages
+    from .engines import claude_headless
+    from .workflow import promote
+
+    from . import doc_tabs, publishing_format
+    checks = web_pages.doctor_checks() + [claude_headless.doctor_check(),
+                                          publishing_format.doctor_check(),
+                                          doc_tabs.doctor_check()]
+    if getattr(args, "workspace", None):
+        checks.append(promote.doctor_check(api.db_path(str(_workspace(args)))))
+    ok = all(c["ok"] for c in checks)
+    if getattr(args, "as_json", False):
+        print(json.dumps({"ok": ok, "checks": checks}, indent=2))
+    else:
+        for c in checks:
+            print(f"[{'ok' if c['ok'] else 'FAIL'}] {c['name']}: {c['state']}"
+                  f" — {c['detail']}")
+            if c["fix"]:
+                print(f"       fix: {c['fix']}")
+    if not ok:
+        sys.exit(1)
 
 
 def cmd_status(args):
@@ -9529,14 +10140,15 @@ def cmd_status(args):
     manuscript = _manuscript(db, args)
     mid = manuscript["id"]
     session = ses.active_session(db, mid)
-    counts = {
+    counts = {"manuscript_versions": _revisions.count_versions(db, mid)}
+    counts.update({
         table: db.one(f"SELECT COUNT(*) AS n FROM {table} WHERE manuscript_id = ?", (mid,))["n"]
         for table in (
-            "manuscript_versions", "editorial_transitions", "editorial_episodes",
+            "editorial_transitions", "editorial_episodes",
             "declared_intents", "concept_nodes", "concept_edges",
             "editorial_beliefs", "guidance_history", "editorial_reviews", "evidence",
         )
-    }
+    })
     print(f"Manuscript: {manuscript['name']} ({manuscript['path']})")
     print(f"Session: {'active — ' + session['id'] if session else 'none'}")
     print(
@@ -9557,6 +10169,47 @@ def cmd_status(args):
     open_tasks = imp.open_count(db)
     if open_tasks:
         print(ui.dim(f"Improvement tasks: {open_tasks} open (authorlm improve list)"))
+
+
+def cmd_requests(args):
+    """`authorlm requests`: the runs asked for on the Filters and lenses
+    page (runs_page.py). `list` prints each one a session has yet to carry
+    out with the verbs that do it; `cancel` takes one off the list. Makes
+    no model call and starts no run."""
+    from . import runs_page
+
+    db = _open_db(args)
+    manuscript = _manuscript(db, args)
+    try:
+        if args.action == "cancel":
+            if not args.id:
+                sys.exit("error: requests cancel needs a request id. "
+                         "authorlm requests list")
+            out = runs_page.cancel(db, manuscript, args.id)
+            print(f"Request {out['cancelled']} taken off the list. A run "
+                  "already begun is left as it is.")
+            return
+        rows = runs_page.requests(db, manuscript)
+    except (LookupError, ValueError) as err:
+        sys.exit(f"error: {err}")
+    waiting = [r for r in rows if r["state"] in runs_page.WAITING]
+    shown = rows if args.all else waiting
+    print(ui.bold(f"{manuscript['name']}: {len(waiting)} run request(s) "
+                  f"waiting for a session") + ui.dim(
+                      f" ({len(rows) - len(waiting)} further on)"))
+    for r in shown:
+        print(f"  [{r['id'][:11]}] {r['kind']} {r['name']} on {r['file']}: "
+              f"{r['state']}; {r['detail']}")
+        if r["state"] in runs_page.WAITING:
+            for line in r["commands"]:
+                print(ui.dim(f"      {line}"))
+    if waiting:
+        print(ui.dim("next: carry them out oldest first, one tab's runs one "
+                     "after another (each waits for the earlier one's forms "
+                     "to be settled)."))
+    elif not shown:
+        print(ui.dim("next: nothing to do; ask for runs on the page's "
+                     "Filters & lenses view."))
 
 
 def cmd_improve(args):
@@ -9633,10 +10286,7 @@ def cmd_diff(args):
 
     db = _open_db(args)
     manuscript = _manuscript(db, args)
-    versions = db.all(
-        "SELECT * FROM manuscript_versions WHERE manuscript_id = ? ORDER BY version_no",
-        (manuscript["id"],),
-    )
+    versions = _revisions.list_versions(db, manuscript["id"])
     if not versions:
         sys.exit("error: no versions collected yet.")
 
@@ -9660,8 +10310,8 @@ def cmd_diff(args):
         new_v = versions[-1]
         old_v = versions[-2] if len(versions) > 1 else None
 
-    old_files = loads(old_v["files"], {}) if old_v else {}
-    new_files = loads(new_v["files"], {})
+    old_files = _revisions.files_at(db, old_v["id"]) if old_v else {}
+    new_files = _revisions.files_at(db, new_v["id"])
     old_label = f"v{old_v['version_no']}" if old_v else "∅"
     printed = False
     # A file renamed between the two versions is one document: it is
@@ -9933,6 +10583,81 @@ def _print_beats(db, writeup: dict, index: dict) -> None:
         print("  ← a beat drafted by one chat and settled by another")
 
 
+def cmd_version_store(args):
+    """`version-store convert` moves a workspace made before the version
+    store from whole-manuscript JSON per version to one copy of each file
+    text (revisions.py). It first copies the database beside its backups
+    as `pre-version-store-<time>.db`, the way back; converts and checks in
+    one transaction; then, with `--vacuum`, gives the freed space back to
+    the disk. `version-store check` reads every version back and checks
+    it against its checksum. Neither changes a version id, number or
+    checksum."""
+    import sqlite3
+    from datetime import datetime, timezone
+
+    from . import backup
+
+    db = _open_db(args)
+    if args.action == "check":
+        report = _revisions.check_store(db)
+        print(f"{report['versions']} versions, {report['file_copies']} "
+              f"files, {report['texts']} distinct texts "
+              f"({report['unheld_texts']} held by no version).")
+        for key, label in (("bad_texts", "texts whose hash is wrong"),
+                           ("missing_texts", "versions missing a text"),
+                           ("checksum_mismatches",
+                            "versions not matching their checksum")):
+            if report[key]:
+                print(ui.red(f"{len(report[key])} {label}: "
+                             + ", ".join(report[key][:10])))
+        if not report["ok"]:
+            sys.exit(1)
+        print("Every version reads back whole and matches its checksum.")
+        return
+
+    size_before = db.path.stat().st_size
+    if _revisions.store_converted(db):
+        print("Version history is already in the version store.")
+    else:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+        folder = backup.backup_dir(db.path)
+        folder.mkdir(parents=True, exist_ok=True)
+        keep = folder / f"pre-version-store-{stamp}.db"
+        db.conn.commit()
+        target = sqlite3.connect(str(keep))
+        try:
+            db.conn.backup(target)
+        finally:
+            target.close()
+        print(f"Copied the database to {keep} (the way back).")
+
+        def progress(stage, done, total):
+            if done == total or done % 200 == 0:
+                print(ui.dim(f"  {stage}: {done}/{total}"), flush=True)
+
+        report = _revisions.convert_store(db, progress=progress)
+        print(f"Converted {report['versions']} versions: "
+              f"{report['file_copies']} file copies "
+              f"({report['raw_bytes'] / 1e6:.1f} MB) now name "
+              f"{report['texts_added']} distinct texts. Every version read "
+              "back identical to its old JSON.")
+        if report["checksum_mismatches"]:
+            print(ui.yellow(
+                f"{len(report['checksum_mismatches'])} version(s) did not "
+                "match their checksum before conversion and still do not "
+                "(kept as recorded): "
+                + ", ".join(report["checksum_mismatches"][:10])))
+    if args.vacuum:
+        db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.conn.execute("VACUUM")
+        db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    print(f"Database: {size_before / 1e6:.1f} MB before, "
+          f"{db.path.stat().st_size / 1e6:.1f} MB now"
+          + ("" if args.vacuum else
+             " (the freed pages are reused; --vacuum gives them back "
+             "to the disk)") + ".")
+
+
 def cmd_dbperf(args):
     """Read the always-on database performance log. Read-only, no
     network, no LLM, no writes — and it does not open the database, so it
@@ -10117,15 +10842,31 @@ def cmd_history(args):
     action = args.action or "list"
 
     if action == "list":
-        for row in db.all(
-            "SELECT * FROM manuscript_versions WHERE manuscript_id = ? ORDER BY version_no",
-            (manuscript["id"],),
-        ):
-            files = loads(row["files"], {})
+        counts = _revisions.file_counts(db, manuscript["id"])
+        for row in _revisions.list_versions(db, manuscript["id"]):
             print(
                 f"v{row['version_no']}  {row['created_at']}  {row['checksum'][:12]}  "
-                f"{len(files)} file(s)  session={row['session_id'] or '-'}"
+                f"{counts.get(row['id'], 0)} file(s)  session={row['session_id'] or '-'}"
             )
+        return
+
+    if action == "file":
+        # The same read an engine's essay_version request gets
+        # (engines/catalogue.py), so the owner sees what the model saw.
+        if not args.version or not args.as_of:
+            sys.exit("error: 'history file' needs a file and a date. "
+                     "authorlm history file <file.md> --as-of 2026-10-10")
+        from .engines import catalogue as cat
+
+        reader = cat.BookReader(args.workspace, manuscript["name"],
+                                refresh=False, _db=db, _manuscript=manuscript)
+        request = {"file": args.version, "as_of": args.as_of}
+        if args.section is not None:
+            request["section"] = args.section
+        text, entry = cat.run(reader, "essay_version", request)
+        if entry["declined"]:
+            sys.exit(f"error: {entry['declined']}.")
+        print(text)
         return
 
     if not args.version:
@@ -10137,7 +10878,7 @@ def cmd_history(args):
             version = api.get_version(db, manuscript, number)
         except LookupError as err:
             sys.exit(f"error: {err}")
-        for name, text in sorted(loads(version["files"], {}).items()):
+        for name, text in sorted(_revisions.files_at(db, version["id"]).items()):
             print(ui.dim(f"--- {name} ---"))
             print(text)
         return
@@ -10229,6 +10970,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "manuscript", help="show or set manuscript publication metadata")
     p.add_argument("action", choices=["show", "set"])
+    p.add_argument("--json", action="store_true",
+                   help="show: the identity, title and subtitle as one JSON line")
     p.add_argument("--author", default=None,
                    help="author or pen name used for publication")
     p.add_argument("--copyright-owner", default=None,
@@ -10476,8 +11219,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_devedit)
 
+    from .workflow import cli as _workflow_cli
+    _workflow_cli.add_parser(sub, common)
+    # The engines fill the workflow's registry (workflow/contract.py) on
+    # import; the workflow never imports them itself.
+    from . import engines as _engines  # noqa: F401
+
     _add_register_parser(sub, common)
     _add_book_parser(sub, common)
+    _add_engine_parser(sub, common)
 
     p = sub.add_parser(
         "prompts",
@@ -10522,7 +11272,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "write",
         help="beat-by-beat co-writing loop: draft → author verdict → append "
-             "(docs/autoregressive-writing-design.md)")
+             "(docs/autoregressive-writing-design.md); 'write start' is the "
+             "construction step of 'authorlm workflow'; it runs the old "
+             "machinery, outside the workflow even at that step, so it "
+             "always needs --skip-reason")
     p.add_argument("action",
                    choices=["start", "plan", "intents", "status", "draft",
                             "critique", "propose", "show", "landed", "accept",
@@ -10604,6 +11357,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lint-override", metavar="REASON", dest="lint_override",
                    help="propose: register despite lint ERRORs, with a reason "
                         "that is recorded (a refrain, a quotation)")
+    p.add_argument("--skip-reason", dest="skip_reason", metavar="SENTENCE",
+                   help="start: run it outside the essay's workflow; one "
+                        "sentence of why, recorded on the workflow as a skip")
     p.set_defaults(func=cmd_write)
 
     p = sub.add_parser("diff", help="colored diff between collected versions "
@@ -10632,13 +11388,19 @@ def build_parser() -> argparse.ArgumentParser:
                "  doc merge becker.md         three-way merge into "
                "_drafts/becker.merged.md (never pushes)\n"
                "  doc resolve-comments AAAB AAAC   resolve addressed "
-               "comments with a receipt")
+               "comments with a receipt\n"
+               "  doc access <doc-id-or-url>  who can open a review copy, "
+               "and whether it is confidential\n"
+               "  doc share <doc-id-or-url> --commenter reader@example.com  "
+               "comment access for one reader; link sharing and "
+               "download/print/copy off")
     p.add_argument("action", choices=["list", "add", "rename", "retire",
                                       "revive",
                                       "show", "push", "pull", "open", "auth",
                                       "bind", "create-manuscript", "threads",
                                       "propose", "decide", "diff", "merge",
-                                      "resolve-comments"])
+                                      "resolve-comments", "share",
+                                      "access"])
     p.add_argument("name", nargs="?", help="file name (add) or name fragment "
                                            "(retire/revive/push/pull/diff/"
                                            "merge); bind: the Doc id or URL; "
@@ -10677,6 +11439,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="decide: decline the thread (revert and close)")
     p.add_argument("--reason", help="decide: the author's reasoning, "
                                     "verbatim — feeds the scoped distiller")
+    p.add_argument("--commenter", metavar="EMAIL",
+                   help="share: the one reader to give comment access; "
+                        "access: check that this reader is a commenter")
+    p.add_argument("--json", action="store_true",
+                   help="share, access: print the sharing report as JSON")
     p.add_argument("--no-comments", action="store_true",
                    help="pull: skip harvesting open Doc comments (default: "
                         "ingest new ones and leave them open as margin "
@@ -10698,14 +11465,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "lens",
-        help="author-defined lenses (_lenses/*.md prompts): add, list, "
-             "run <name> <file>, register (external findings on stdin), "
+        help="author-defined lenses (_lenses/*.md prompts, plus the shared "
+             "library's): add, list, show, promote <name> (move into the "
+             "library), "
+             "run <name> <file> (outside the essay's workflow ('authorlm "
+             "workflow'), so it always needs --skip-reason), register "
+             "(external findings on stdin), "
              "review <n>, push <file> (staged lens edits → Doc forms), "
              "resolve <file> (read the tab back)")
     p.add_argument("action",
-                   choices=["add", "list", "show", "run", "register",
-                            "review", "push", "resolve", "status", "sweep",
-                            "findings", "repair", "unmark"])
+                   choices=["add", "list", "show", "promote", "run",
+                            "register", "review", "push", "resolve",
+                            "status", "sweep", "findings", "repair",
+                            "unmark"])
     p.add_argument("--force", action="store_true",
                    help="unmark: rebuild the tab from the file even though "
                         "that loses edits typed in the tab since the push")
@@ -10746,7 +11518,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="run --native / register / sweep --native: record the "
                         "staged edits but do not push them to the Doc tab "
                         "(the local road; the Doc road is the default)")
-    p.add_argument("--only", help="sweep: comma-separated lens names to run")
+    p.add_argument("--only", help="sweep: comma-separated lens names to run "
+                                  "(the only way a library lens joins a "
+                                  "sweep)")
     p.add_argument("--skip", help="sweep: comma-separated lens names to skip")
     p.add_argument("--accept", action="store_true")
     p.add_argument("--reject", action="store_true")
@@ -10754,6 +11528,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--defer", action="store_true")
     p.add_argument("--explain", help="the author's reasoning, verbatim — "
                                      "the highest-value evidence")
+    p.add_argument("--skip-reason", dest="skip_reason", metavar="SENTENCE",
+                   help="run: run it outside the essay's workflow; one "
+                        "sentence of why, recorded on the workflow as a skip")
     p.set_defaults(func=cmd_lens)
 
     p = sub.add_parser(
@@ -10842,6 +11619,14 @@ def build_parser() -> argparse.ArgumentParser:
             "The filter pass. A LENS reads one essay whole and reports "
             "findings; a FILTER reads one essay UNIT BY UNIT and proposes "
             "an edit to each unit, conditioned on what came before.\n\n"
+            "THROUGH THE WORKFLOW. Filters run inside the essay's workflow "
+            "('authorlm workflow'), at its filters step. `filter run` and "
+            "`filter prelude` run the old machinery, which does not read "
+            "the workflow, so they always run outside it, even at the "
+            "filters step: without --skip-reason \"<one sentence>\" they "
+            "print how to start or continue the workflow; with it they run, "
+            "recorded on the workflow as a skip. Later windows of the same "
+            "filter on that workflow need no second reason.\n\n"
             "NOTE THE FLAG POLARITY, which is the OPPOSITE of 'write "
             "draft'. `filter run` makes NO model call: it prints the "
             "payload for the conversation to draft against. The billed "
@@ -10908,6 +11693,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reason", help="the author's verbatim words for a "
                                     "rejection — the next run reads it")
     p.add_argument("--text", help="the author's own wording for a revision")
+    p.add_argument("--skip-reason", dest="skip_reason", metavar="SENTENCE",
+                   help="run, prelude: run it outside the essay's workflow; one "
+                        "sentence of why, recorded on the workflow as a skip")
     p.set_defaults(func=cmd_filter)
 
     p = sub.add_parser(
@@ -10915,10 +11703,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="publishing exports: md/docx/epub/pdf built locally (pandoc) "
              "with picked illustrations embedded, or a teleprompter docx "
              "of one file's 'voice: author' clips; --upload puts the "
-             "result on Drive; settings in _exports/settings.toml")
+             "result on Drive, and --as-doc makes it a Google Doc with a "
+             "tab per file; settings in _exports/settings.toml",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="examples:\n"
+               "  export docx --upload --as-doc      the book as a Google "
+               "Doc, a tab per file, nested as in toc.toml\n"
+               "  export docx --chapters title,preface,chapter1 "
+               "--page _drafts/note.md:after=title \\\n"
+               "      --watermark 'Review copy for X' --upload --as-doc   "
+               "one part, with a page the book does not have\n"
+               "  export doc-template                make (or count the tabs "
+               "of) the Doc that gives those copies\n"
+               "      their page numbers and diagonal watermark")
     p.add_argument("action",
                    choices=["show", "set", "check", "md", "docx", "epub",
-                            "pdf", "teleprompter"])
+                            "pdf", "teleprompter", "doc-template"])
     p.add_argument("key", nargs="?", help="setting name (set)")
     p.add_argument("value", nargs="?", help="setting value (set)")
     p.add_argument("--variant", choices=["images", "slots", "stripped"],
@@ -10932,12 +11732,39 @@ def build_parser() -> argparse.ArgumentParser:
                         "papers/0-axioms.md), or a one-off markdown file "
                         "under the manuscript root that is not part of "
                         "the book (e.g. _drafts/excerpt.md); output named "
-                        "by its stem")
+                        "by its stem (as a Google Doc, one tab)")
+    p.add_argument("--page", action="append", metavar="PATH[:WHERE=FILE]",
+                   help="add a markdown file the selection does not have "
+                        "(under the manuscript folder, e.g. a note in "
+                        "_drafts/) as a section of its own: "
+                        "PATH:after=FILE, PATH:before=FILE, or PATH:for=FILE "
+                        "to stand in for a file of the book; PATH alone goes "
+                        "first. Repeatable; with --chapters or the whole "
+                        "book")
     p.add_argument("--notice", metavar="TEXT",
                    help="review PDF only: a recipient-specific "
                         "confidentiality line, shown on the notice page "
                         "and in every page footer beside the standard "
                         "wording")
+    p.add_argument("--watermark", metavar="TEXT",
+                   help="docx or review PDF: draw TEXT faint and diagonal "
+                        "behind every page and repeat it in the footer "
+                        "beside the page number (e.g. 'Review copy for "
+                        "Emma Tyler')")
+    p.add_argument("--format", metavar="STRING",
+                   help="docx only: manuscript formatting, e.g. "
+                        "'font=Times New Roman; size=12; line-spacing=2' "
+                        "(keys: font, size in pt, line-spacing as in Google "
+                        "Docs); chapters then start on a new page and body "
+                        "paragraphs take a first-line indent")
+    p.add_argument("--publishing-format", "--publishing_format",
+                   dest="publishing_format", metavar="NAME",
+                   help="docx, epub or print PDF (--print-ready): lay the "
+                        "book out by a named stylesheet — shunn (Shunn "
+                        "manuscript format) or chicago (a Chicago-style "
+                        "manuscript); files in authorlm/publication/"
+                        "formats/. Layout only; the words are untouched. "
+                        "Output is named '<title> - <format>'")
     p.add_argument("--print-ready", action="store_true",
                    help="PDF only: omit the default confidential-review "
                         "notice page, footer, and watermark")
@@ -10951,8 +11778,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "— the narrated prose as Body between the "
                         "'voice: author' clips")
     p.add_argument("--as-doc", action="store_true",
-                   help="with --upload, docx/teleprompter only: convert "
-                        "to a Google Doc instead of keeping the .docx")
+                   help="with --upload, docx/teleprompter only: a Google "
+                        "Doc instead of the .docx, with a tab per file of "
+                        "the export, nested as in toc.toml and named by its "
+                        "heading (one tab with --file, teleprompter or "
+                        "--publishing-format)")
+    p.add_argument("--force", action="store_true",
+                   help="with --upload --as-doc: replace the Doc even though "
+                        "readers have left comments or suggestions on it")
     p.add_argument("--drive-id", metavar="ID",
                    help="with --upload: replace this existing Drive file "
                         "(one uploaded by hand) and remember it for this "
@@ -11483,6 +12316,23 @@ def build_parser() -> argparse.ArgumentParser:
                                   "note (close), or reason (dismiss)")
     p.set_defaults(func=cmd_improve)
 
+    p = sub.add_parser(
+        "requests",
+        help="runs asked for on the Filters & lenses page, for a session "
+             "to carry out (no model call)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="example:\n"
+               "  requests list -m SMSTTD      what waits, with its verbs\n"
+               "  requests list --all          every request and its state\n"
+               "  requests cancel rq-abc123    take one off the list",
+    )
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "cancel"])
+    p.add_argument("id", nargs="?", help="request id prefix (cancel)")
+    p.add_argument("--all", action="store_true",
+                   help="list: also the requests already carried out")
+    p.set_defaults(func=cmd_requests)
+
     p = sub.add_parser("shell", help="interactive authoring session (briefing + auto-collect)")
     p.add_argument("--no-watch", action="store_true", help="disable the file watcher")
     p.add_argument("--debounce", type=float, default=3.0,
@@ -11546,22 +12396,49 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("style", help="style guides: ratified prose law per file")
     p.add_argument("action",
                    choices=["guides", "guide", "attach", "add", "show", "retire",
-                            "move"])
+                            "unretire", "edit", "history", "move", "copy",
+                            "guide-move", "guide-rename", "snapshot"])
     p.add_argument("params", nargs="*",
                    help="guide: <name>; attach: <file> <guide>; "
-                        "add: <aspect> \"statement\"; show: <file>; retire: <id>")
-    p.add_argument("--parent", help="guide: parent guide name")
-    p.add_argument("--guide", help="add: owning guide name")
-    p.add_argument("--file", help="add: file for a file-local element")
-    p.add_argument("--notes", help="add: free-text notes (inspect/avoid hints)")
+                        "add: <aspect> \"statement\"; show: <file>; "
+                        "retire/unretire/edit/history/move/copy: <id>; "
+                        "guide-move: <guide>; "
+                        "guide-rename: <guide> \"<new name>\"; "
+                        "snapshot: <name> | list | show <name> | "
+                        "restore <name>")
+    p.add_argument("--note", help="snapshot: a note kept with the snapshot")
+    p.add_argument("--dry-run", dest="dry_run", action="store_true",
+                   help="snapshot restore: print what would change, change nothing")
+    p.add_argument("--parent", help="guide / guide-move: parent guide name")
+    p.add_argument("--guide", help="add/move/copy: owning guide name")
+    p.add_argument("--file", help="add/move/copy: file for a file-local element")
+    p.add_argument("--notes", help="add/edit: free-text notes (inspect/avoid "
+                                   "hints); edit --notes '' clears them")
+    p.add_argument("--statement", help="edit: the new statement (same id, "
+                                       "version + 1, old wording kept in history)")
+    p.add_argument("--aspect", help="edit: the new aspect")
+    p.add_argument("--why", help="retire/unretire: the reason, kept in history")
+    p.add_argument("--replaced-by", dest="replaced_by",
+                   help="retire: id (prefix) of the law that replaces this one")
     p.add_argument("--overrides",
-                   help="add: id (prefix) of the inherited element this displaces, "
+                   help="add/edit: id (prefix) of the inherited element this displaces, "
                         "or default:<key> for a workspace default; a comma list "
-                        "displaces several")
+                        "displaces several; edit --overrides '' clears it")
     p.set_defaults(func=cmd_style)
 
     p = sub.add_parser("status", help="show current state")
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser(
+        "doctor",
+        help="check the install: each check with its state, detail and fix; "
+             "exit 1 when one fails (now: each web page is built and not "
+             "older than its sources, the claude-headless engine finds "
+             "`claude`, and every workflow decision promoted to a style law "
+             "names a law that exists). Example: authorlm doctor --json")
+    p.add_argument("--json", action="store_true", dest="as_json",
+                   help="print the checks as JSON")
+    p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("log", help="narrative log of recent transitions")
     p.add_argument("--limit", type=int, default=20)
@@ -11575,6 +12452,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top", type=int, default=10,
                    help="how many query shapes per table (default 10)")
     p.set_defaults(func=cmd_dbperf)
+
+    p = sub.add_parser(
+        "version-store",
+        help="version history storage: convert a workspace to one copy of "
+             "each file text, or check every version reads back whole")
+    p.add_argument("action", choices=["convert", "check"])
+    p.add_argument("--vacuum", action="store_true",
+                   help="convert: afterwards, give the freed space back to "
+                        "the disk (rewrites the database file)")
+    p.set_defaults(func=cmd_version_store)
 
     p = sub.add_parser("usage",
                        help="the usage ledger: estimated API spend, chat "
@@ -11612,9 +12499,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--print-setup", dest="print_setup", action="store_true")
     p.set_defaults(func=cmd_client_hook)
 
-    p = sub.add_parser("history", help="list/show/restore collected manuscript versions")
-    p.add_argument("action", nargs="?", default="list", choices=["list", "show", "restore"])
-    p.add_argument("version", nargs="?", help="version number, e.g. '3' or 'v3' (show/restore)")
+    p = sub.add_parser(
+        "history",
+        help="list/show/restore collected manuscript versions; 'file' prints "
+             "one file as it stood at a date",
+        epilog="example: authorlm history file recap-sermon-three.md "
+               "--as-of 2026-10-10 -m SMSTTD")
+    p.add_argument("action", nargs="?", default="list",
+                   choices=["list", "show", "restore", "file"])
+    p.add_argument("version", nargs="?", metavar="version-or-file",
+                   help="version number, e.g. '3' or 'v3' (show/restore); "
+                        "the file's name (file)")
+    p.add_argument("--as-of", dest="as_of",
+                   help="file: the date, YYYY-MM-DD (the whole day) or "
+                        "YYYY-MM-DDTHH:MM, local time unless it ends in Z")
+    p.add_argument("--section", type=int,
+                   help="file: only this section of it, numbered from 1")
     p.set_defaults(func=cmd_history)
 
     return parser
@@ -11663,7 +12563,8 @@ def _dispatch(argv: list[str] | None = None) -> None:
             sys.exit("usage: concept merge <canonical> <duplicate>")
     if args.command == "style":
         required = {"guide": 1, "attach": 2, "add": 2, "show": 1, "retire": 1,
-                    "move": 1}
+                    "unretire": 1, "edit": 1, "history": 1, "move": 1, "copy": 1,
+                    "snapshot": 1}
         if len(args.params) < required.get(args.action, 0):
             sys.exit(f"usage: style {args.action} — see 'style --help'")
         if args.action == "add" and bool(args.guide) == bool(args.file):

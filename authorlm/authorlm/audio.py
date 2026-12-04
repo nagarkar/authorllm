@@ -269,9 +269,11 @@ def _validate_chapter_config(value: object, where: str) -> None:
         _validate_voice_key(chapter.get("voice"), f"{label} ({name}).voice")
 
 
-def init(manuscript: dict) -> dict:
+def init(manuscript: dict, *, compiled: bool = False) -> dict:
     """Seed missing audio configuration files, preserving existing bytes.
-    Refuses when both already exist: each file belongs to the author."""
+    Refuses when both already exist: each file belongs to the author.
+    `compiled` seeds "Compiled by" credits in place of "Written by", for a
+    manuscript an outside caller keeps (`api.outside_callers`)."""
     root = audio_dir(manuscript)
     config = root / CONFIG_FILENAME
     cast = root / CAST_FILENAME
@@ -287,6 +289,10 @@ def init(manuscript: dict) -> dict:
     # manuscript (ruling 2026-10-18); the author never makes one by hand.
     seed_config = DEFAULT_CONFIG_TEXT.replace(
         'dictionary = ""', f"dictionary = {json.dumps(manuscript['name'])}", 1)
+    if compiled:
+        seed_config = seed_config.replace(
+            ". Written by {author}.", ". Compiled by {author}.", 1).replace(
+            ", written by {author} and", ", compiled by {author} and", 1)
     for path, content in ((config, seed_config), (cast, SEED_CAST)):
         if path.exists():
             unchanged.append(str(path))
@@ -619,7 +625,17 @@ def audio_source(name: str, raw: str) -> str:
 def pronunciation_rules(text: str) -> list[dict]:
     """`[{term, say}]` for every settled row of `pronunciations.md`."""
     rows, _warnings = pron.parse(text or "")
-    return [{"term": r["term"], "say": r["say"]} for r in rows if r["say"]]
+    return [{"term": r["term"], "say": r["say"]} for r in rows
+            if r["say"] and not reads_as_spelled(r["term"], r["say"])]
+
+
+def reads_as_spelled(term: str, say: str) -> bool:
+    """True when the row's reading is the term itself, exactly as the
+    book spells it: the author listened to the voice's default and found
+    it fine. Such a row is settled (the word is decided, no star, no
+    prelude asks again) but carries no rule: no ElevenLabs alias
+    term → term, and no change to any section id."""
+    return bool(say) and alias_for(say) == " ".join((term or "").split())
 
 
 def _term_pattern(term: str) -> re.Pattern:
@@ -1746,7 +1762,7 @@ def desired_rules(manuscript: dict, config: dict) -> dict[str, dict]:
     phoneme = config["tts"]["model"] in PHONEME_MODELS
     out: dict[str, dict] = {}
     for row in rows:
-        if not row["say"]:
+        if not row["say"] or reads_as_spelled(row["term"], row["say"]):
             continue
         variants = {row["term"], row["term"].lower()}
         for term in variants:

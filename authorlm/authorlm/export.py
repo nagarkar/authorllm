@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -21,7 +22,8 @@ from .db import Database
 from .normalize import normalize_markdown
 from .media_tags import scan_text as media_scan, strip_for_book
 from .revisions import is_placeholder, read_manuscript_files
-from .structure import is_continuation, reading_order, select_chapters
+from .structure import (is_continuation, place_page, reading_order,
+                        select_chapters, selection_parents, title_of)
 
 EXPORT_DIR = "_exports"
 PUBLICATION_DIR = Path(__file__).with_name("publication")
@@ -91,6 +93,38 @@ ALL_OUTPUTS = "all"
 _REGION_OPEN = re.compile(
     r"^\[(?P<kind>Omit|Only):\s*(?P<names>[^\]]*)\]\s*$", re.IGNORECASE)
 _REGION_CLOSE = re.compile(r"^\[/(?P<kind>Omit|Only)\]\s*$", re.IGNORECASE)
+
+
+def published_text(text: str, keep_places: bool = False) -> str:
+    """The text without its `[Omit: all]` regions (markers included): what
+    reaches some output of the book. Such a region is the author's working
+    note, never the manuscript, so the dev edit's file references and the
+    lint pass over it. With `keep_places` each omitted character but the
+    line breaks becomes a space instead: same length, same lines, so a
+    finding's line and an edit's offsets hold in the text as written (the
+    way `proof.masked` blanks code). Regions nested inside are skipped with
+    it; a region left open runs to the end."""
+    out: list[str] = []
+    depth = 0
+    for line in text.split("\n"):
+        bare = line.strip()
+        if depth:
+            if _REGION_OPEN.match(bare):
+                depth += 1
+            elif _REGION_CLOSE.match(bare):
+                depth -= 1
+            if keep_places:
+                out.append(" " * len(line))
+            continue
+        m = _REGION_OPEN.match(bare)
+        if m and m["kind"].lower() == "omit" and ALL_OUTPUTS in {
+                n.strip().lower() for n in re.split(r"[,\s]+", m["names"])}:
+            depth = 1
+            if keep_places:
+                out.append(" " * len(line))
+            continue
+        out.append(line)
+    return "\n".join(out)
 
 
 # The full-line casting tag (docs/audiobook-pipeline-design.md §5.3):
@@ -400,12 +434,25 @@ SETTINGS_KEYS = {
                           "first heading is this deep or deeper gets no "
                           "page break and joins the previous audiobook "
                           "chapter; empty = every file starts anew",
+    "contact": "the title page's contact block for --publishing-format "
+               "shunn, lines separated by ' | ' (name | street | city | "
+               "phone | email); empty = the author's name alone",
+    "surname": "surname in a publishing format's running header; "
+               "default: the last word of the manuscript's author",
+    "short_title": "short title in a publishing format's running header; "
+                   "default: the title",
+    "doc_template": "id of the Google Doc whose blank tabs carry the page "
+                    "number and the diagonal mark of a watermarked Google "
+                    "Doc export; 'export doc-template' makes it; empty = "
+                    "those tabs get the watermark in the footer only",
 }
 _SETTINGS_DEFAULTS = {"title": "", "variant": "images",
                       "language": "en", "reference_docx": "",
                       "cover_image": "", "pdf_engine": "xelatex",
                       "pdf_font": "", "pdf_mathfont": "STIX Two Math",
-                      "continuation_level": ""}
+                      "continuation_level": "", "contact": "",
+                      "surname": "", "short_title": "",
+                      "doc_template": ""}
 
 
 def continuation_level(manuscript: dict) -> int | None:
@@ -461,13 +508,92 @@ def set_setting(manuscript: dict, key: str, value: str) -> dict:
     return settings
 
 
+@dataclass(frozen=True, slots=True)
+class DocPage:
+    """One file of an export as a Google Doc tab: its markdown, its title,
+    and the file whose tab it sits under."""
+    name: str
+    title: str
+    parent: str | None
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class AddedPage:
+    """`--page PATH[:WHERE=FILE]`: a page the selection does not have."""
+    path: str
+    where: str = "first"          # first | before | after | for
+    anchor: str | None = None
+
+
+# Opens each file in the build made for a Google Doc (`doc_tabs` cuts the
+# import there); followed by the file's number, four digits.
+PAGE_MARK = "AUTHORLMPAGE"
+
+
+def parse_page(spec: str) -> AddedPage:
+    path, _, place = spec.strip().partition(":")
+    where, _, anchor = place.partition("=")
+    if not path or (place and (where not in ("before", "after", "for")
+                               or not anchor)):
+        raise ValueError(f"--page '{spec}': write PATH, or PATH:after=FILE, "
+                         "PATH:before=FILE or PATH:for=FILE")
+    dot_md = lambda s: s if s.endswith(".md") else s + ".md"
+    path = path.removeprefix("./")
+    return (AddedPage(dot_md(path), where, dot_md(anchor)) if place
+            else AddedPage(dot_md(path)))
+
+
+def one_off_text(root: Path, file: str) -> str | None:
+    """A markdown file under the manuscript root that observation does not
+    see (an excerpt in _drafts/), or None."""
+    path = (root / file).resolve()
+    if path.is_file() and path.suffix == ".md" and root.resolve() in path.parents:
+        return path.read_text(encoding="utf-8")
+    return None
+
+
+def page_title(text: str) -> str:
+    """The name of a page's tab: its own first heading, in plain text, or
+    its opening words. Never a file name or a label of ours: Google's
+    phone view prints tab names as headings inside the text."""
+    line = title_of(text) or next(
+        (s for s in text.split("\n") if re.match(r"\s*[^\W_]", s)), "")
+    line = re.sub(r"\[\^[^\]]*\]|\{[#.][^}]*\}", "", line)
+    line = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", line)
+    line = re.sub(r"(\*\*|__|\*|`|(?<!\w)_|_(?!\w))", "", line)
+    line = " ".join(re.sub(r"\\(.)", r"\1", line).split())
+    if len(line) > 100:
+        line = line[:100].rsplit(" ", 1)[0] + "…"
+    return line
+
+
 def publish_markdown(manuscript: dict, variant: str,
                      only: list[str] | None = None,
                      semantic_sections: bool = False,
                      fmt: str = "md",
                      extra: dict[str, str] | None = None,
                      ) -> tuple[str, list[str], list[str]]:
-    """The publishable single-file markdown with illustration slots
+    """The publishable single-file markdown: `publish_pages`, joined.
+    Returns (text, order, warnings)."""
+    pages, order, warnings = publish_pages(
+        manuscript, variant, only, semantic_sections, fmt, extra)
+    return joined_pages(pages), order, warnings
+
+
+def joined_pages(pages: list[DocPage]) -> str:
+    combined = "\n\n".join(page.text for page in pages)
+    return combined + "\n" if combined else ""
+
+
+def publish_pages(manuscript: dict, variant: str,
+                  only: list[str] | None = None,
+                  semantic_sections: bool = False,
+                  fmt: str = "md",
+                  extra: dict[str, str] | None = None,
+                  added: list[AddedPage] | None = None,
+                  ) -> tuple[list[DocPage], list[str], list[str]]:
+    """The publishable markdown of each file, with illustration slots
     resolved per the variant and [Omit:]/[Only:] regions resolved for
     the build's outputs (publish_outputs(fmt, variant)); an audio build
     also drops display math. `semantic_sections` wraps each source file
@@ -475,8 +601,9 @@ def publish_markdown(manuscript: dict, variant: str,
     `only` narrows it to the named chapters and their TOC descendants —
     a part of the book, built exactly like the whole. `extra` adds files
     observation does not see (a one-off excerpt under _drafts/) so that
-    `only` can name them.
-    Returns (text, order, warnings)."""
+    `only` can name them. `added` places pages the selection does not
+    have. An empty file has no page: its children move up to its parent.
+    Returns (pages, order, warnings)."""
     from .illus import (ILLUS_DIR, capture_embeds, parse_tag,
                         slot_candidates, slot_key)
 
@@ -488,6 +615,20 @@ def publish_markdown(manuscript: dict, variant: str,
         order = select_chapters(files, only)
     else:
         order, _unlisted = reading_order(files)
+    parents = selection_parents(files, order)
+    for page in added or []:
+        if page.path in order:
+            raise ValueError(f"--page {page.path}: the export already has it")
+        if page.path not in files:
+            text = one_off_text(root, page.path)
+            if text is None:
+                raise LookupError(f"--page {page.path}: no such markdown file "
+                                  "in the manuscript folder")
+            files[page.path] = text
+        if page.anchor is not None and page.anchor not in order:
+            raise LookupError(f"--page {page.path}: '{page.anchor}' is not in "
+                              f"this export (it has: {', '.join(order)})")
+        place_page(order, parents, page.path, page.where, page.anchor)
     from .structure import matter_map
 
     matter = matter_map(files)
@@ -496,7 +637,7 @@ def publish_markdown(manuscript: dict, variant: str,
     author = (manuscript.get("author") or "").strip() or (
         manuscript.get("copyright_owner") or "").strip()
     warnings: list[str] = []
-    parts: list[str] = []
+    pages: list[DocPage] = []
     tokens = footnote_prefixes(order)
     for name in order:
         if is_placeholder(files[name]):
@@ -554,6 +695,7 @@ def publish_markdown(manuscript: dict, variant: str,
                     lines.append(f"![{caption}]({ILLUS_DIR}/{target})")
             text = normalize_markdown("\n".join(lines)).rstrip("\n")
         if text:
+            title = page_title(text)
             text = namespace_footnotes(text, tokens[name])
             if semantic_sections:
                 role = ("authorlm-title-page" if name == "title.md"
@@ -563,9 +705,11 @@ def publish_markdown(manuscript: dict, variant: str,
                 text = (f"::: {{.authorlm-file .{role} "
                         f".authorlm-matter-{matter.get(name, 'main')}}}\n"
                         f"{text}\n:::")
-            parts.append(text)
-    combined = "\n\n".join(parts)
-    return (combined + "\n" if combined else ""), order, warnings
+            parent, have = parents[name], {p.name for p in pages}
+            while parent is not None and parent not in have:
+                parent = parents[parent]
+            pages.append(DocPage(name, title, parent, text))
+    return pages, order, warnings
 
 
 def check_manuscript(manuscript: dict) -> list[str]:
@@ -737,7 +881,12 @@ def export_published(db: Database, manuscript: dict, fmt: str,
                      print_ready: bool = False,
                      profile: str | None = None,
                      file: str | None = None,
-                     notice: str | None = None) -> dict:
+                     notice: str | None = None,
+                     watermark: str | None = None,
+                     docx_format: str | None = None,
+                     publishing_format: str | None = None,
+                     added: list[AddedPage] | None = None,
+                     doc_build: Path | None = None) -> dict:
     """Publishing export: write the publishable markdown to _exports/
     and, for docx/epub/pdf, convert it locally with pandoc — images
     embed from _illustrations/, no Doc or Drive involved.
@@ -757,6 +906,28 @@ def export_published(db: Database, manuscript: dict, fmt: str,
     X solely for ...") on the notice page and in every page footer,
     beside the standard confidential wording.
 
+    `watermark` (docx, or a review PDF) draws that text faint and
+    diagonal behind every page and repeats it in the page footer.
+    `docx_format` ("font=...; size=...; line-spacing=...", docx only)
+    restyles the Word file (`docx_style`). Neither given: the docx is
+    pandoc's output, untouched (nagarkar/authorllm#469).
+
+    `publishing_format` names a stylesheet (`publishing_format`, e.g.
+    "shunn", "chicago") laid over a docx, an epub or a print PDF; its
+    output file carries the format's name, so it never overwrites the
+    plain export. `docx_format` keys win over the stylesheet's.
+
+    `added` puts pages the selection does not have where they are asked
+    for (`--page`), each a section like any other.
+
+    `doc_build` (docx only) is a folder for a second .docx made for a
+    Google Doc with a tab per file (`doc_tabs`): the same build with a
+    marker paragraph before each file, no page marks, and after the last
+    marker the diagonal mark as a picture. The result then has `doc_pages`
+    and, for more than one page, `doc_build`. An export in a publishing
+    format has neither: it is one continuous manuscript, with its own
+    title page and page-numbered header, and stays one tab.
+
     PDF profiles: `review` (default — notice page, footer, watermark),
     `print` (the same page, review marks off; `print_ready=True`), and
     `book` — a print interior at the manuscript's trim size, built for
@@ -772,10 +943,36 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         raise ValueError("--print-ready is only valid for PDF exports")
     if file and only:
         raise ValueError("--file and --chapters are exclusive")
+    if file and added:
+        raise ValueError("--file builds one file on its own; --page goes with "
+                         "--chapters or the whole book")
     notice = (notice or "").strip()
     if notice and (fmt != "pdf" or print_ready or profile == "book"):
         raise ValueError("--notice is only valid for a review PDF "
                          "(not with --print-ready or --profile book)")
+    watermark = (watermark or "").strip()
+    if watermark and not (fmt == "docx" or (
+            fmt == "pdf" and not print_ready and profile in (None, "review"))):
+        raise ValueError("--watermark is only valid for docx or a review "
+                         "PDF (not with --print-ready or --profile book)")
+    parsed_format = None
+    if docx_format is not None:
+        if fmt != "docx":
+            raise ValueError("--format is only valid for docx exports")
+        from . import docx_style
+        parsed_format = docx_style.parse_format(docx_format)
+    sheet = None
+    if publishing_format:
+        from . import publishing_format as pubfmt
+        sheet = pubfmt.load(publishing_format.strip().lower())
+        if fmt not in ("docx", "pdf", "epub"):
+            raise ValueError("--publishing-format is only valid for docx, "
+                             "epub or pdf exports")
+        if fmt == "pdf" and (profile == "book" or not print_ready):
+            raise ValueError("--publishing-format with pdf needs "
+                             "--print-ready (the review copy's notice page "
+                             "and footer own its page style; the book "
+                             "profile has its own)")
     if file:
         file = file.strip().lstrip("./")
         if not file.endswith(".md"):
@@ -812,28 +1009,78 @@ def export_published(db: Database, manuscript: dict, fmt: str,
     root = Path(manuscript["path"])
     extra = None
     if file and file not in read_manuscript_files(root):
-        candidate = (root / file).resolve()
-        if (candidate.is_file() and candidate.suffix == ".md"
-                and root.resolve() in candidate.parents):
-            extra = {file: candidate.read_text(encoding="utf-8")}
-    text, order, warnings = publish_markdown(
+        one_off = one_off_text(root, file)
+        extra = {file: one_off} if one_off is not None else None
+    pages, order, warnings = publish_pages(
         manuscript, variant, only,
         semantic_sections=(fmt in ("pdf", "epub")), fmt=fmt, extra=extra,
+        added=added,
     )
+    text = joined_pages(pages)
     if not order:
         raise LookupError("the manuscript has no content files to combine")
     if file:
         title = Path(file).stem
     elif only:
         title = f"{title} - {selection_slug(order)}"
+    elif added:
+        title = f"{title} - with {selection_slug([p.path for p in added])}"
     if book:
         title = f"{title} - book"  # never overwrites the review copy
+    if sheet:
+        title = f"{title} - {sheet['name']}"  # never overwrites the plain export
+    # A copy marked for one reader is its own file (and its own Drive
+    # upload): the next reader's copy never overwrites it, nor the clean one.
+    recipient = watermark or notice
+    if recipient:
+        title = f"{title} - {recipient}"
     export_dir = root / EXPORT_DIR
     export_dir.mkdir(exist_ok=True)
     md_path = export_dir / export_filename(title)
+    layout: dict = {}
+    format_tex = None
+    if sheet:
+        book_title = settings["title"] or manuscript["name"]
+        surname = settings["surname"] or (author.split()[-1] if author else "")
+        short = settings["short_title"] or book_title
+        contact = [c.strip() for c in settings["contact"].split("|") if c.strip()]
+        words = pubfmt.rounded(pubfmt.word_count(text),
+                               sheet.get("word_count_round", 1))
+        if sheet.get("scene_break"):
+            text, _ = pubfmt.scene_breaks(text, sheet["scene_break"], fmt)
+        if sheet.get("title_page") == "shunn" and not contact and fmt != "epub":
+            warnings.append("the title page has no contact details — set them "
+                            "with: authorlm export set contact 'Name | Street "
+                            "| City | Phone | Email'")
+        if fmt == "docx":
+            margin = sheet.get("margin_in")
+            layout = {"margin": round(1440 * margin) if margin else None,
+                      "header": (pubfmt.header_text(sheet, surname, short)
+                                 if sheet.get("running_header") else None),
+                      "title_page": ({"kind": sheet["title_page"],
+                                      "title": book_title, "author": author,
+                                      "contact": contact, "words": words}
+                                     if sheet.get("title_page") else None)}
+        elif fmt == "pdf":
+            text = pubfmt.latex_title_page(sheet, book_title, author,
+                                           contact, words) + text
+            format_tex = md_path.with_suffix(".format.tex")
+            format_tex.write_text(pubfmt.latex_header(sheet, surname, short)
+                                  + "\n", encoding="utf-8")
+        else:
+            left = [k for k in pubfmt.EPUB_LEFT_OUT if sheet.get(k)]
+            if left:
+                warnings.append(f"epub is reflowable: the {sheet['name']} "
+                                "format's " + ", ".join(left)
+                                + " do not apply and were left out")
+            format_tex = md_path.with_suffix(".format.css")
+            format_tex.write_text(pubfmt.epub_css(sheet), encoding="utf-8")
+        result_format = sheet["name"]
     md_path.write_text(text, encoding="utf-8")
     result = {"markdown": str(md_path), "variant": variant,
               "files": order, "warnings": warnings}
+    if sheet:
+        result["publishing_format"] = result_format
     if fmt == "pdf":
         result["mode"] = profile
     if fmt == "md":
@@ -882,8 +1129,12 @@ def export_published(db: Database, manuscript: dict, fmt: str,
     if fmt == "pdf":
         if settings["pdf_engine"]:
             command += ["--pdf-engine", settings["pdf_engine"]]
-        if settings["pdf_font"]:
-            command += ["-V", f"mainfont={settings['pdf_font']}"]
+        main_font = (sheet or {}).get("font") or settings["pdf_font"]
+        if main_font:
+            command += ["-V", f"mainfont={main_font}"]
+        if sheet:
+            command += pubfmt.pdf_variables(sheet)
+            command += ["--include-in-header", str(format_tex)]
         if settings["pdf_mathfont"]:
             command += ["-V", f"mathfont={settings['pdf_mathfont']}"]
         if review_copy:
@@ -892,6 +1143,9 @@ def export_published(db: Database, manuscript: dict, fmt: str,
                         "--metadata", f"copyright-year={date.today().year}"]
             if notice:
                 command += ["--metadata", f"authorlm-review-notice={notice}"]
+            if watermark:
+                command += ["--metadata",
+                            f"authorlm-review-watermark={watermark}"]
         if book:
             running = _latex_escape(settings["title"] or manuscript["name"])
             command += ["-V", "header-includes=\\providecommand{"
@@ -901,13 +1155,17 @@ def export_published(db: Database, manuscript: dict, fmt: str,
                     "--metadata", f"lang={settings['language'] or 'en'}"]
         if copyright_line:
             command += ["--metadata", f"rights={copyright_line}"]
+        if sheet:
+            command += ["--css", str(format_tex)]
         if settings["cover_image"]:
             cover = Path(settings["cover_image"])
             if not cover.is_absolute():
                 cover = root / cover
             command += ["--epub-cover-image", str(cover)]
-    def run_pandoc(extra: list[str]) -> None:
-        proc = subprocess.run(command + extra, cwd=pandoc_cwd,
+    def run_pandoc(extra: list[str], source: Path = md_path,
+                   out: Path = out_path) -> None:
+        proc = subprocess.run(["pandoc", str(source), "-o", str(out)]
+                              + command[4:] + extra, cwd=pandoc_cwd,
                               capture_output=True, text=True)
         if proc.returncode != 0:
             raise RuntimeError(
@@ -915,6 +1173,45 @@ def export_published(db: Database, manuscript: dict, fmt: str,
 
     if not book:
         run_pandoc([])
+        styles = None
+        if sheet:
+            styles = {**pubfmt.docx_format(sheet), **(parsed_format or {})}
+            if sheet.get("indent_in") is not None:
+                styles["indent"] = round(1440 * sheet["indent_in"])
+            if sheet.get("chapter_drop_in") is not None:
+                styles["drop"] = round(1440 * sheet["chapter_drop_in"])
+            for key, name in (("footnote_spacing", "footnote-spacing"),
+                              ("align", "align"), ("scene_break", "scene-break"),
+                              ("plain_headings", "plain-headings")):
+                if sheet.get(key):
+                    styles[name] = sheet[key]
+        else:
+            styles = parsed_format
+        if fmt == "docx" and (watermark or styles or layout):
+            from . import docx_style
+            docx_style.apply(out_path, watermark or None, styles,
+                             {k: v for k, v in layout.items() if v})
+        if fmt == "docx" and doc_build is not None and not sheet:
+            result["doc_pages"] = pages
+        if len(result.get("doc_pages") or []) > 1:
+            marked = [f"{PAGE_MARK}{i:04d}\n\n{page.text}"
+                      for i, page in enumerate(pages)]
+            marked.append(f"{PAGE_MARK}{len(pages):04d}")
+            if watermark:
+                from . import docx_style
+                try:
+                    docx_style.draw_watermark(watermark, doc_build / "mark.png")
+                    marked.append(f"![](<{doc_build / 'mark.png'}>)")
+                except ImportError:
+                    warnings.append("Pillow is not installed, so the diagonal "
+                                    "mark cannot name the reader: pip install "
+                                    "pillow")
+            source = doc_build / "pages.md"
+            source.write_text("\n\n".join(marked) + "\n", encoding="utf-8")
+            run_pandoc([], source, doc_build / "pages.docx")
+            if styles:
+                docx_style.apply(doc_build / "pages.docx", None, styles)
+            result["doc_build"] = str(doc_build / "pages.docx")
         result[fmt] = str(out_path)
         return result
 

@@ -908,6 +908,29 @@ class PairingTests(unittest.TestCase):
             revisions.ordered_renames({"a.md": "c.md", "b.md": "a.md"}),
             [("a.md", "c.md"), ("b.md", "a.md")])
 
+    def test_a_three_file_chain_pairs_every_move(self):
+        a, b, d = essay("One", "alpha"), essay("Two", "omega"), essay("Three", "delta")
+        pairs = revisions.pair_renames(
+            {"a.md": a, "b.md": b, "d.md": d},
+            {"c.md": a, "a.md": b, "b.md": d})
+        self.assertEqual(pairs, {"a.md": "c.md", "b.md": "a.md",
+                                 "d.md": "b.md"})
+        self.assertEqual(
+            revisions.ordered_renames(pairs),
+            [("a.md", "c.md"), ("b.md", "a.md"), ("d.md", "b.md")])
+
+    def test_a_backup_copy_is_not_a_rename(self):
+        """The author saves a copy, then edits the chapter itself: the
+        records stay with the chapter, not the copy."""
+        a = essay("One", "alpha")
+        self.assertEqual(revisions.pair_renames(
+            {"a.md": a}, {"a-backup.md": a, "a.md": a + "\nAn edit.\n"}), {})
+
+    def test_a_chapter_written_over_by_another_is_not_a_rename(self):
+        a, b = essay("One", "alpha"), essay("Two", "omega")
+        self.assertEqual(revisions.pair_renames(
+            {"a.md": a, "b.md": b}, {"a.md": b}), {})
+
     def test_a_pure_swap_of_surviving_names_is_not_paired(self):
         a = essay("One", "alpha")
         b = essay("Two", "omega")

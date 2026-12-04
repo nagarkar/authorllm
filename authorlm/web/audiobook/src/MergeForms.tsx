@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Transport } from "./transport";
+import { Listen } from "./DevEdit";
 
 // Mirrors forms_page.dispatch (authorlm/forms_page.py): every open outside
 // revision, Doc-road filter edit or lens edit ("form") of the manuscript, by file, as
@@ -15,7 +16,7 @@ interface Form {
   id: string; origin: string; producer: "external" | "filter" | "lens"; note: string; kind: "replace" | "insert";
   old: string; proposed: string; current: string | null;
   segments?: { op: "equal" | "delete" | "insert"; text: string }[]; found: boolean; edited_in_doc: boolean;
-  prefix: string; suffix: string; anchor: string; ruling: Ruling | null;
+  prefix: string; suffix: string; anchor: string; ruling: Ruling | null; widened?: boolean;
   // A ruling the Doc overtook (the green half changed after it): the form
   // is back under To rule, and this says what the ruling was.
   ruling_stale: Ruling | null;
@@ -33,9 +34,17 @@ interface Conflict {
 interface FileGroup {
   file: string; url: string | null; state: string; count: number; forms: Form[];
   origins: string[]; others: Record<string, number>; undecided: number; blocking: string; diff?: Diff;
+  pushed_at?: string | null;
   conflict?: Conflict;
 }
-interface Listing { doc_url: string | null; files: FileGroup[]; total: number; conflicts: number; }
+// The server keeps the last listing and reads the Doc again in the
+// background (about once a minute, and after a push or a merge); `age` is
+// how old the copy is, `refreshing` that a read is under way.
+interface Listing {
+  doc_url: string | null; files: FileGroup[]; total: number; conflicts: number;
+  cached_at?: string | null; age?: number; refreshing?: boolean; refresh_error?: string | null;
+}
+const REFRESH_MS = 60000;
 interface Queue { pending: string[]; running: string | null; results: Record<string, MergeResult>; }
 interface MergeResult {
   file: string; stopped: string | null; message: string; accepted: number; modified: number;
@@ -89,16 +98,52 @@ export function MergeForms({ transport, manuscript, tab, onTabs }: {
   const [queue, setQueue] = useState<Queue>({pending: [], running: null, results: {}});
   const results = queue.results;
   const done = useRef(0);
+  // Merge results sit below the forms, folded to one line. They are
+  // cleared (hidden; the server keeps them) when the author switches
+  // tab, and when a new merge lands: whatever was shown before that
+  // merge started goes once its first success arrives.
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  const before = useRef<Set<string> | null>(null);
+  const shownTab = useRef(tab);
+  useEffect(() => {
+    if (shownTab.current === tab) return;
+    shownTab.current = tab;
+    setHidden(h => new Set([...h, ...Object.values(queue.results).map(resultKey)]));
+  }, [tab, queue.results]);
+  useEffect(() => {
+    const prior = before.current;
+    if (!prior) return;
+    const fresh = Object.values(queue.results).filter(r => !prior.has(resultKey(r)));
+    if (fresh.some(r => !r.stopped)) {
+      before.current = null;
+      setHidden(h => new Set([...h, ...prior]));
+    }
+  }, [queue.results]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // `refresh` asks the server to read the Doc again in the background (the
+  // answer is the cached copy, at once); `now` reads it before answering
+  // (after a conflict choice, which the cached copy does not show).
+  const load = useCallback(async (opts: {refresh?: boolean; now?: boolean} = {refresh: true}) => {
+    if (opts.now) setLoading(true);
     try {
-      const r = await transport.request<Listing & {error?: string}>("list", {manuscript});
+      const r = await transport.request<Listing & {error?: string}>("list", {manuscript, cached: true, ...opts});
       if (r.error) setError(r.error); else { setData(r); setError(""); }
     } catch (err) { setError((err as Error).message); }
-    finally { setLoading(false); }
+    finally { if (opts.now) setLoading(false); }
   }, [transport, manuscript]);
   useEffect(() => { void load(); }, [load]);
+  // While the server reads, ask again every two seconds for its result.
+  const refreshing = !!data?.refreshing;
+  useEffect(() => {
+    if (!refreshing) return;
+    const t = window.setTimeout(() => void load({}), 2000);
+    return () => window.clearTimeout(t);
+  }, [refreshing, data, load]);
+  // While the page is open, read again about once a minute.
+  useEffect(() => {
+    const t = window.setInterval(() => { if (document.visibilityState === "visible") void load(); }, REFRESH_MS);
+    return () => window.clearInterval(t);
+  }, [load]);
   // Coming back to the page (from the Doc, where the author may have edited
   // a form) reloads it, as the Dev edit does.
   useEffect(() => {
@@ -119,20 +164,42 @@ export function MergeForms({ transport, manuscript, tab, onTabs }: {
   const recheck = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(recheck.current), []);
   const decide = async (f: Form, verdict: string, text?: string): Promise<string | null> => {
+    // An edit of a replace form holds the whole passage the card shows;
+    // the server takes the form's own words from between prefix and suffix.
+    const passage = text != null && f.kind === "replace" ? {prefix: f.prefix, suffix: f.suffix} : {};
     let ruling: Ruling | null;
     try {
-      const r = await transport.request<{error?: string; ruling?: Ruling | null}>("decide", {manuscript, id: f.id, verdict, seen: f.current, ...(text != null ? {text} : {})});
+      const r = await transport.request<{error?: string; ruling?: Ruling | null}>("decide", {manuscript, id: f.id, verdict, seen: f.current, ...(text != null ? {text, ...passage} : {})});
       if (r?.error) return r.error;
       ruling = r.ruling ?? null;
     } catch (err) { return (err as Error).message; }
+    showRulings({[f.id]: ruling});
+    return null;
+  };
+  // Rulings shown in place, then the quiet re-read 20s after the last one.
+  const showRulings = (rulings: Record<string, Ruling | null>) => {
     setData(d => d && {...d, files: d.files.map(g => {
-      if (!g.forms.some(x => x.id === f.id)) return g;
-      const forms = g.forms.map(x => x.id === f.id ? {...x, ruling, ruling_stale: null} : x);
+      if (!g.forms.some(x => x.id in rulings)) return g;
+      const forms = g.forms.map(x => x.id in rulings ? {...x, ruling: rulings[x.id], ruling_stale: null} : x);
       return {...g, forms, undecided: forms.filter(x => x.found && !x.ruling).length};
     })});
     window.clearTimeout(recheck.current);
     recheck.current = window.setTimeout(() => void load(), 20000);
-    return null;
+  };
+  // Accept all: every form of the file still To rule, each through the same
+  // ruling a single Accept holds. Nothing is merged.
+  const acceptAll = async (g: FileGroup): Promise<string | null> => {
+    const open = g.forms.filter(f => f.found && !f.ruling);
+    if (!open.length) return null;
+    if (!window.confirm(`Accept all ${open.length} form${open.length === 1 ? "" : "s"} in ${g.file}?`)) return null;
+    try {
+      const r = await transport.request<{error?: string; rulings?: Record<string, Ruling>; errors?: Record<string, string>}>(
+        "accept_all", {manuscript, file: g.file, forms: open.map(f => ({id: f.id, seen: f.current}))});
+      if (r?.error) return r.error;
+      showRulings(r.rulings ?? {});
+      const errs = Object.values(r.errors ?? {});
+      return errs.length ? `${errs.length} form${errs.length === 1 ? "" : "s"} not accepted: ${errs.join("; ")}` : null;
+    } catch (err) { return (err as Error).message; }
   };
 
   const settle = async (file: string, c: Card, verdict: string, text?: string): Promise<string | null> => {
@@ -140,7 +207,7 @@ export function MergeForms({ transport, manuscript, tab, onTabs }: {
       const r = await transport.request<{error?: string}>("settle", {manuscript, file, region: c.id, verdict, ...(text != null ? {text} : {})});
       if (r?.error) return r.error;
     } catch (err) { return (err as Error).message; }
-    await load();
+    await load({now: true});
     return null;
   };
 
@@ -165,12 +232,13 @@ export function MergeForms({ transport, manuscript, tab, onTabs }: {
   }, [queue.results, load]);
 
   const merge = useCallback(async (file: string, conflictKey?: string) => {
+    if (!before.current) before.current = new Set(Object.values(queue.results).map(resultKey));
     try {
       const q = await transport.request<Queue & {error?: string}>("enqueue",
         conflictKey ? {manuscript, file, conflict: true, key: conflictKey} : {manuscript, file});
       if (q.error) setError(q.error); else setQueue(q);
     } catch (err) { setError((err as Error).message); }
-  }, [transport, manuscript]);
+  }, [transport, manuscript, queue.results]);
   // Merge all: every tab nothing blocks and not already in the queue, in
   // the Tab menu's order; the server still runs them one after another.
   const mergeAll = useCallback(async () => {
@@ -190,35 +258,74 @@ export function MergeForms({ transport, manuscript, tab, onTabs }: {
   }, [data, queue, merge, mergeAll, onTabs]);
 
   if (!data && !error) return <div className="boot">Reading the open forms from the Doc…</div>;
-  const landed = Object.values(results).filter(r => !data?.files.some(g => g.file === r.file));
+  const shown = Object.values(results).filter(r => !hidden.has(resultKey(r)));
   return (
     <div className="forms">
       {error && <div className="status bad">{error}</div>}
+      {data?.refresh_error && <div className="status bad">The last read of the Doc failed ({data.refresh_error}); showing the copy read {ago(data.age ?? 0)}.</div>}
       <div className="card forms-head">
         <div className="devedit-actions">
           <b>{data ? `${data.total} open form${data.total === 1 ? "" : "s"} in ${data.files.length} file${data.files.length === 1 ? "" : "s"}${data.conflicts ? `, ${data.conflicts} changed on both sides` : ""}` : "Open forms"}</b>
-          <button className="pill" disabled={loading} onClick={() => void load()}>{loading ? "reading…" : "⟳ Refresh"}</button>
+          <button className="pill" disabled={loading || refreshing} onClick={() => void load()}>{loading || refreshing ? "reading…" : "⟳ Refresh"}</button>
+          {data?.age != null && <span className="muted" title={data.cached_at ? `Read from the Doc at ${data.cached_at}` : undefined}>read {ago(data.age)}</span>}
           {data?.doc_url && <a className="pill" href={data.doc_url} target="_blank" rel="noreferrer">Open the Doc ↗</a>}
         </div>
         {active && <div className="muted forms-queue">{queue.running ? <><span className="spin" /> Merging {queue.running}</> : "Starting the queue"}{queue.pending.length ? `; queued: ${queue.pending.join(", ")}` : ""}. You can keep ruling meanwhile.</div>}
         <div className="muted">Rule on each form, then Merge this tab (or Merge all): the file lands the rulings and its tab is brought up to it. A file changed both here and in its tab is settled under Conflicts. Nothing reaches the Doc or the file before Merge.</div>
       </div>
-      {landed.map(r => <ResultBox key={r.file} r={r} />)}
       {data && data.files.length === 0 && <div className="card muted">No outside revision, filter form or lens form is open on this manuscript, and no file is changed on both sides.</div>}
       {data?.files.filter(g => g.file === (data.files.some(x => x.file === tab) ? tab : data.files[0]?.file)).map(g => (
-        <FileCard key={g.file} g={g} result={results[g.file]} merging={queue.running === g.file}
+        <FileCard key={g.file} g={g} merging={queue.running === g.file}
           queued={queue.pending.indexOf(g.file)}
-          onDecide={decide}
+          onDecide={decide} onAcceptAll={() => acceptAll(g)}
           onLand={() => void merge(g.file, g.conflict?.key ?? undefined)}
           onSettle={(c, verdict, text) => settle(g.file, c, verdict, text)} />
       ))}
+      {shown.length > 0 && <ResultsSummary results={shown} />}
     </div>
   );
 }
 
-function FileCard({ g, result, merging, queued, onDecide, onLand, onSettle }: {
-  g: FileGroup; result?: MergeResult; merging: boolean; queued: number;
+function ago(seconds: number): string {
+  return seconds < 10 ? "just now" : seconds < 90 ? `${Math.round(seconds)}s ago` : `${Math.round(seconds / 60)} min ago`;
+}
+
+const resultKey = (r: MergeResult) => `${r.file}|${JSON.stringify(r)}`;
+
+// The last merge, one line: how many files merged, how many were not
+// pushed or not merged. Opened, failures come first.
+// A file with no open forms (resolved elsewhere, say from the CLI) is
+// skipped: nothing to merge is not a failure, so it shows as a neutral note.
+const skipped = (r: MergeResult) => r.stopped === "none";
+
+function ResultsSummary({ results }: { results: MergeResult[] }) {
+  const failed = (r: MergeResult) => !skipped(r) && (!!r.stopped || !r.pushed);
+  const merged = results.filter(r => !r.stopped).length;
+  const notPushed = results.filter(r => !r.stopped && !r.pushed).length;
+  const nothing = results.filter(skipped).length;
+  const notMerged = results.length - merged - nothing;
+  const parts = [`${merged} file${merged === 1 ? "" : "s"} merged`];
+  if (notPushed) parts.push(`${notPushed} not pushed`);
+  if (notMerged) parts.push(`${notMerged} not merged`);
+  if (nothing) parts.push(`${nothing} had nothing to merge`);
+  const sorted = [...results.filter(failed), ...results.filter(r => !failed(r))];
+  return (
+    <details className={`card forms-results${notPushed || notMerged ? " has-bad" : ""}`}>
+      <summary>Last merge: {parts.join(", ")}</summary>
+      {sorted.map(r => <ResultBox key={r.file} r={r} />)}
+    </details>
+  );
+}
+
+function pushedWhen(at: string): string {
+  const d = new Date(at);
+  return isNaN(d.getTime()) ? at : d.toLocaleString([], {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"});
+}
+
+function FileCard({ g, merging, queued, onDecide, onAcceptAll, onLand, onSettle }: {
+  g: FileGroup; merging: boolean; queued: number;
   onDecide: (f: Form, verdict: string, text?: string) => Promise<string | null>;
+  onAcceptAll: () => Promise<string | null>;
   onLand: () => void; onSettle: (c: Card, verdict: string, text?: string) => Promise<string | null>;
 }) {
   // As on the Dev edit page: a ruled form moves to Decided, where its
@@ -231,20 +338,31 @@ function FileCard({ g, result, merging, queued, onDecide, onLand, onSettle }: {
   const open = g.forms.filter(f => f.found && !f.ruling);
   const invalid = g.forms.filter(f => !f.found);
   const blockedBy = blockerOf(g);
+  const [accepting, setAccepting] = useState(false);
+  const [acceptMsg, setAcceptMsg] = useState("");
+  const acceptAll = async () => {
+    setAccepting(true); setAcceptMsg("");
+    const err = await onAcceptAll();
+    setAccepting(false);
+    if (err) setAcceptMsg(err);
+  };
   return (
     <section className="card forms-file">
       <div className="forms-file-head">
         <h2 className="forms-file-name">{g.file}</h2>
         {g.count > 0 && <span className="badge">{g.count} not merged</span>}
         <span className={`state${conflict ? " forms-conflict" : ""}`}>{STATE_WORDS[g.state] ?? g.state}</span>
+        <span className="muted forms-pushed" title="When this tab was last pushed to the Google Doc">{g.pushed_at ? `pushed ${pushedWhen(g.pushed_at)}` : "no push recorded yet"}</span>
+        {open.length > 0 && <button className="pill" disabled={accepting} onClick={() => void acceptAll()}
+          title="Accept every form still to rule in this tab; Merge stays its own step">{accepting ? "accepting…" : `Accept all · ${open.length}`}</button>}
         {g.url && <a className="pill" href={g.url} target="_blank" rel="noreferrer">Open tab ↗</a>}
       </div>
+      {acceptMsg && <div className="status bad">{acceptMsg}</div>}
       {(g.origins.length > 0 || g.blocking) && <div className="muted">{g.origins.length ? `From ${g.origins.join(", ")}. ` : ""}{g.blocking}</div>}
       {Object.keys(g.others).length > 0 && <div className="moved">Other forms in this tab are not ruled here: {Object.entries(g.others).map(([o, n]) => `${n} ${o}`).join(", ")}.</div>}
       {(merging || queued >= 0 || blockedBy) && <div className="muted">
         {merging ? <><span className="spin" /> Merging now.</> : queued >= 0 ? `In the merge queue${queued ? `, ${queued} ahead` : ", next"}.` : blockedBy}
       </div>}
-      {result && <ResultBox r={result} />}
       <div className="devedit-actions">
         <button className={`pill${view === "open" ? " on" : ""}`} onClick={() => setView("open")}>To rule · {open.length}</button>
         <button className={`pill${view === "decided" ? " on" : ""}`} onClick={() => setView("decided")}>Decided · {decided.length}</button>
@@ -262,10 +380,13 @@ function FileCard({ g, result, merging, queued, onDecide, onLand, onSettle }: {
 
 function FormCard({ f, onDecide }: { f: Form; onDecide: (f: Form, verdict: string, text?: string) => Promise<string | null> }) {
   const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(f.ruling?.text ?? f.current ?? f.proposed);
+  // The edit box holds the whole passage the card shows, not the span alone.
+  const passageOf = (span: string) => f.kind === "replace" && !f.widened ? `${f.prefix}${span}${f.suffix}` : span;
+  const initial = passageOf(f.ruling?.text ?? f.current ?? f.proposed);
+  const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  useEffect(() => { setText(f.ruling?.text ?? f.current ?? f.proposed); }, [f.ruling?.text, f.current, f.proposed]);
+  useEffect(() => { setText(initial); }, [initial]);
   const go = async (verdict: string, t?: string) => {
     setBusy(true); setMsg("");
     const err = await onDecide(f, verdict, t);
@@ -284,13 +405,13 @@ function FormCard({ f, onDecide }: { f: Form; onDecide: (f: Form, verdict: strin
         {ruled && <span className={`state ${ruled === "decline" ? "" : "done"}`}>{ruled === "accept" ? "accepted" : ruled === "edit" ? "edited" : "declined"}</span>}
       </div>
       {f.kind === "replace"
-        ? <p className={`devedit-diff${ruled !== "decline" && f.segments?.length ? " forms-diff" : ""}`}>{f.prefix}{ruled !== "decline" && f.segments?.length
+        ? <p className={`devedit-diff${ruled !== "decline" && f.segments?.length ? " forms-diff" : ""}`}>{f.widened ? null : f.prefix}{ruled !== "decline" && f.segments?.length
             // One merged block: kept words green, removed red struck,
-            // inserted or changed words blue. Edit opens the new text alone.
+            // inserted or changed words blue. Edit opens the whole passage.
             ? f.segments.map((g, i) => g.op === "equal" ? <span key={i} className="keep">{g.text}</span>
               : g.op === "delete" ? <s key={i} className="del">{g.text}</s>
               : <span key={i} className="ins">{g.text}</span>)
-            : <><s className="del">{f.old}</s>{newPart && <> {newPart}</>}</>}{f.suffix}</p>
+            : <><s className="del">{f.old}</s>{newPart && <> {newPart}</>}</>}{f.widened ? null : f.suffix}</p>
         : <>
           {f.anchor && <p className="devedit-diff muted forms-anchor">{f.anchor}</p>}
           <p className="devedit-diff">{ruled === "decline" ? <s className="del">{shown}</s> : <>New paragraph: {newPart}</>}</p>
@@ -300,12 +421,13 @@ function FormCard({ f, onDecide }: { f: Form; onDecide: (f: Form, verdict: strin
       {!f.found && <div className="moved">This form is no longer in the tab (taken out by hand?). Merge reads what the tab holds for it; it takes no ruling here.</div>}
       {msg && <div className="status bad">{msg}</div>}
       {f.found && editing && <>
-        <textarea className="devedit-edit" value={text} onChange={e => setText(e.target.value)}
+        <textarea className="devedit-edit" autoFocus value={text} onChange={e => setText(e.target.value)}
           rows={Math.min(10, Math.max(2, Math.ceil(text.length / 70)))} aria-label="New text for this form" />
         <div className="devedit-actions">
           <button className="pill on" disabled={busy} onClick={() => void go("edit", text)}>{busy ? "…" : "Save edit"}</button>
           <button className="pill" onClick={() => setEditing(false)}>Cancel</button>
         </div>
+        <Listen markdown={text} label="▶ Listen to my edit" wait="Preparing audio…" />
       </>}
       {f.found && !editing && <div className="devedit-actions">
         <button className={`pill${ruled === "accept" ? " on" : ""}`} disabled={busy} onClick={() => void go("accept")}>Accept</button>
@@ -313,6 +435,7 @@ function FormCard({ f, onDecide }: { f: Form; onDecide: (f: Form, verdict: strin
         <button className={`pill${ruled === "decline" ? " on" : ""}`} disabled={busy} onClick={() => void go("decline")}>Decline</button>
         {ruled && <button className="pill" disabled={busy} onClick={() => void go("clear")}>Undo</button>}
       </div>}
+      {f.found && !editing && <Listen markdown={ruled === "decline" ? passageOf(f.old) : passageOf(shown)} label="▶ Listen" wait="Preparing audio…" />}
     </div>
   );
 }
@@ -373,7 +496,7 @@ function ConflictCard({ n, card, onSettle }: { n: number; card: Card; onSettle: 
       {card.illustration && <div className="moved">This card touches a picture's [Illustration: ...] tag. Changing the description marks its picked picture stale.</div>}
       {msg && <div className="status bad">{msg}</div>}
       {editing && <>
-        <textarea className="devedit-edit" value={text} onChange={e => setText(e.target.value)}
+        <textarea className="devedit-edit" autoFocus value={text} onChange={e => setText(e.target.value)}
           rows={Math.min(14, Math.max(3, Math.ceil(text.length / 70) + text.split("\n").length))} aria-label="The text this card should read" />
         <div className="devedit-actions">
           <button className="pill on" disabled={busy} onClick={() => void go("edit", text)}>{busy ? "…" : "Save edit"}</button>
@@ -405,6 +528,7 @@ function DiffBox({ diff }: { diff: Diff }) {
 
 function ResultBox({ r }: { r: MergeResult }) {
   const ok = !r.stopped;
+  if (skipped(r)) return <div className="forms-result note"><b>{r.file}:</b> {r.message}</div>;
   return (
     <div className={`forms-result${ok ? " ok" : " bad"}`}>
       {ok && r.kept

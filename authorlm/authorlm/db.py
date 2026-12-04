@@ -50,14 +50,41 @@ CREATE TABLE IF NOT EXISTS manuscripts (
     language TEXT NOT NULL DEFAULT ''
 );
 
+-- One collected version of a manuscript. Its text is not in this row: the
+-- files it holds are its `version_files` rows, and each distinct file text
+-- is kept once in `version_texts` (complete manuscript recoverable, §18.4).
+-- Read and written only through revisions.py. A workspace made before the
+-- version store still has a `files` JSON column here until
+-- `authorlm version-store convert` moves it out (revisions.py).
 CREATE TABLE IF NOT EXISTS manuscript_versions (
     {KNOWLEDGE_OBJECT_COLUMNS},
     manuscript_id TEXT NOT NULL REFERENCES manuscripts(id),
     version_no INTEGER NOT NULL,
-    checksum TEXT NOT NULL,
-    files TEXT NOT NULL,          -- JSON: relpath -> full text (complete manuscript recoverable, §18.4)
+    checksum TEXT NOT NULL,       -- revisions.checksum of the files it holds
     source TEXT NOT NULL,         -- e.g. 'snapshot'
     session_id TEXT
+);
+
+-- The files one version holds: each name it recorded (the relpath the
+-- file had then, never rewritten by a rename) and the hash of its text,
+-- in the order the version recorded them. The primary keys here and on
+-- version_texts are safe in CREATE TABLE IF NOT EXISTS: these tables are
+-- new, so no existing row can collide with them (unlike a unique index
+-- added to an old table, which is never done here).
+CREATE TABLE IF NOT EXISTS version_files (
+    version_id TEXT NOT NULL,     -- manuscript_versions.id
+    manuscript_id TEXT NOT NULL,
+    position INTEGER NOT NULL,    -- order within the version, from 0
+    name TEXT NOT NULL,           -- relpath as recorded then
+    text_hash TEXT NOT NULL,      -- version_texts.hash
+    PRIMARY KEY (version_id, name)
+);
+
+-- Every distinct file text any version holds, once: the sha256 of its
+-- UTF-8 bytes, and those bytes zlib-compressed.
+CREATE TABLE IF NOT EXISTS version_texts (
+    hash TEXT PRIMARY KEY,
+    body BLOB NOT NULL
 );
 
 -- A manuscript file's identity (docs.py). The id is the document; `relpath`
@@ -505,6 +532,42 @@ CREATE TABLE IF NOT EXISTS filter_runs (
                                          -- active | settled | abandoned
 );
 
+-- One asked-for run of a filter or a lens on one chapter file, written by
+-- the Filters and lenses page (runs_page.py) for a session to carry out
+-- (`authorlm requests`). The row holds only the ask: what the run has done
+-- is read from filter_runs, doc_threads and the lens findings each time,
+-- never stored here. Rows are never deleted; one taken off the list is
+-- `cancelled`.
+CREATE TABLE IF NOT EXISTS run_requests (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    manuscript_id   TEXT NOT NULL,
+    kind            TEXT NOT NULL,   -- filter | lens
+    name            TEXT NOT NULL,   -- the artifact's name
+    file            TEXT NOT NULL,   -- relpath; one file per request
+    status          TEXT NOT NULL DEFAULT 'queued',  -- queued | cancelled
+    cancelled_at    TEXT
+);
+
+-- One paragraph a fix on the Filters page's Lint view changed
+-- (lint_page.py): the text before and after, for the author to read and
+-- undo. A fix goes straight into the file and its tab, never a form; this
+-- is its record. `undone_at` is set when Undo put the before back (the
+-- undo is logged as its own rows). `restaged` holds the forms withdrawn
+-- and restaged to carry the fix, as staged again (JSON), or NULL.
+CREATE TABLE IF NOT EXISTS lint_changes (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    manuscript_id   TEXT NOT NULL,
+    batch_id        TEXT NOT NULL,   -- one Apply click
+    file            TEXT NOT NULL,   -- relpath
+    rule            TEXT NOT NULL,   -- the lint rule(s) fixed, or 'undo'
+    line            INTEGER,         -- the paragraph's first line, before
+    before_text     TEXT NOT NULL,
+    after_text      TEXT NOT NULL,
+    pushed          INTEGER NOT NULL DEFAULT 0,  -- 1: the tab got it too
+    undone_at       TEXT,
+    restaged        TEXT
+);
+
 -- One shared whole-essay reading per (filter family, file), issue #412
 -- (readings.py). A run COPIES it into filter_runs.registry at prelude time
 -- and never reads it again, so a later reading cannot touch a live run.
@@ -660,8 +723,194 @@ CREATE TABLE IF NOT EXISTS step_changes (
     reverted_reason TEXT          -- their reason, verbatim
 );
 
+-- The per-essay editing workflow (workflow/, design
+-- docs/plans/filter-lens-consolidation.md §11.9, §12 row 1). A workflow is
+-- one essay and one kind; each run of it is an instance; the instance's
+-- turns are the editing session, the continuity every engine is fed from
+-- (§11.9 Q5). The author's choices are decisions; a decision is a ruling
+-- only when the author marks it so (Q14).
+CREATE TABLE IF NOT EXISTS workflows (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    manuscript_id TEXT NOT NULL,
+    file TEXT NOT NULL,           -- the essay's relpath
+    kind TEXT NOT NULL,           -- new | refine | re-review
+    UNIQUE (manuscript_id, file, kind)
+);
+
+CREATE TABLE IF NOT EXISTS workflow_instances (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    workflow_id TEXT NOT NULL,    -- workflows.id
+    manuscript_id TEXT NOT NULL,
+    file TEXT NOT NULL,           -- copied from the workflow, for lookups
+    kind TEXT NOT NULL,           -- copied from the workflow
+    number INTEGER NOT NULL,      -- 1, 2, ... per workflow
+    step TEXT NOT NULL DEFAULT 'start',  -- start | letter | construction |
+                                  -- wrapup | filters | lint | done
+    brief TEXT NOT NULL DEFAULT '',      -- what the author wants this time
+    reference TEXT NOT NULL DEFAULT '[]',  -- JSON: essay files, whole text,
+                                  -- content binding, never imitated
+    voice TEXT NOT NULL DEFAULT '[]',      -- JSON: essay files, whole text, style
+    aware TEXT NOT NULL DEFAULT '[]',      -- JSON: essay files, summaries only
+    engine TEXT NOT NULL,         -- claude-headless | openai-api | ...
+    model TEXT NOT NULL DEFAULT '',
+    engine_state TEXT NOT NULL DEFAULT '{{}}',  -- JSON the engine keeps
+                                  -- (e.g. a headless session id)
+    unit TEXT NOT NULL,           -- construction: paragraph | section
+    construction_mode TEXT NOT NULL,  -- beats | apply-findings
+    filter_unit TEXT NOT NULL DEFAULT 'section',  -- paragraph | section
+    filters TEXT NOT NULL DEFAULT '[]',    -- JSON: the passes selected
+    filters_confirmed INTEGER NOT NULL DEFAULT 0,  -- 1: the author set them
+                                  -- this instance (0: carried over, pre-ticked)
+    carried_from TEXT,            -- the instance the choices came from
+    toc_order TEXT NOT NULL DEFAULT '[]',  -- JSON: reading order at start
+    base_text TEXT,               -- the essay as construction found it: every
+                                  -- walk is cut from this, not the live file
+                                  -- (NULL: not yet taken; the file is read)
+    updated_at TEXT NOT NULL,
+    finished_at TEXT,
+    UNIQUE (workflow_id, number)
+);
+
+-- One row per turn of an instance's session, append-only.
+CREATE TABLE IF NOT EXISTS session_turns (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    instance_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    step TEXT NOT NULL,           -- the instance's step when the turn ran
+    unit_label TEXT NOT NULL DEFAULT '',  -- e.g. "paragraph 7", "section 2"
+    action TEXT NOT NULL,         -- accept | reject | redo | edit | reply | start
+    author_text TEXT NOT NULL DEFAULT '',
+    blurbs TEXT NOT NULL DEFAULT '[]',     -- JSON: blurbs ticked
+    reply TEXT NOT NULL DEFAULT '',        -- the model's reply text
+    reason TEXT NOT NULL DEFAULT '',       -- what changed and why
+    proposed TEXT NOT NULL DEFAULT '',     -- the proposed text (the form)
+    engine TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    usage TEXT NOT NULL DEFAULT '{{}}',    -- JSON: input, cached, output,
+                                  -- dollars, est_subscription
+    requests TEXT NOT NULL DEFAULT '[]',   -- JSON: [{{name, args, chars}}]
+    unit_before TEXT NOT NULL DEFAULT '',  -- the unit's original text when
+                                  -- the turn ran: what a ruling lands on
+    edits TEXT NOT NULL DEFAULT '{{}}',    -- JSON: {{changes: [...], placement}}
+                                  -- (workflow/edits.py); {{}}: none
+    UNIQUE (instance_id, seq)
+);
+
+-- Landing (workflow/landing.py): the ruled units written into the essay
+-- file and pushed to its Doc tab. One row per landing run, with the file
+-- before and after it, so a landing can be undone; one row per ruled unit,
+-- keyed by the ruling turn, so landing twice lands nothing twice.
+CREATE TABLE IF NOT EXISTS workflow_land_runs (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    instance_id TEXT NOT NULL,
+    file TEXT NOT NULL,
+    trigger TEXT NOT NULL DEFAULT '',     -- step-end | verb | page | reopen
+    pre_text TEXT,                -- the file before (NULL: it did not exist)
+    post_text TEXT,               -- the file after (NULL: nothing written)
+    landed INTEGER NOT NULL DEFAULT 0,    -- units written this run
+    pushed INTEGER NOT NULL DEFAULT 0,    -- 1: the Doc tab was brought up
+    note TEXT NOT NULL DEFAULT '',        -- why nothing was written or pushed
+    actor TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS workflow_landings (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    instance_id TEXT NOT NULL,
+    step TEXT NOT NULL,           -- construction | wrapup | filters
+    stretch INTEGER NOT NULL DEFAULT 1,  -- the walk's stretch (unit switches)
+    label TEXT NOT NULL,          -- the unit's label in that stretch
+    seq INTEGER NOT NULL,         -- the ruling turn's seq
+    state TEXT NOT NULL,          -- landed | needs-owner | reverted | left
+    original TEXT NOT NULL DEFAULT '',
+    new TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    run_id TEXT,                  -- workflow_land_runs.id that last moved it
+    updated_at TEXT NOT NULL,
+    UNIQUE (instance_id, step, stretch, label, seq)
+);
+
+-- law_id: the style law a principle or ruling was promoted to
+-- (workflow/promote.py), NULL until then.
+CREATE TABLE IF NOT EXISTS workflow_decisions (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    instance_id TEXT NOT NULL,
+    kind TEXT NOT NULL,           -- skip | engine-switch | unit-switch |
+                                  -- list-change | brief-change |
+                                  -- principle | ruling
+    reason TEXT NOT NULL DEFAULT '',
+    words TEXT NOT NULL DEFAULT '',        -- the author's words, verbatim
+    detail TEXT NOT NULL DEFAULT '{{}}',   -- JSON: from, to, list, essay, ...
+    law_id TEXT REFERENCES style_laws(id)
+);
+
+-- A model turn the Workflows page runs in the background (workflow/jobs.py):
+-- one row per attempt. A failed attempt stays, with its error, so the page
+-- can show it with Retry; a turn that succeeded is on session_turns.
+CREATE TABLE IF NOT EXISTS workflow_jobs (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    instance_id TEXT NOT NULL,
+    method TEXT NOT NULL,         -- the page method: recommend, letter, ...
+    params TEXT NOT NULL DEFAULT '{{}}',   -- JSON: what Retry sends again
+    state TEXT NOT NULL,          -- running | done | failed | dismissed;
+                                  -- a draft ahead also adopted | discarded
+    error TEXT NOT NULL DEFAULT '',
+    progress TEXT NOT NULL DEFAULT '{{}}', -- JSON: requests so far, last, ...
+    owner TEXT NOT NULL DEFAULT '',        -- "<pid>:<token>" of the server
+                                  -- process running it
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    result TEXT NOT NULL DEFAULT '{{}}'    -- JSON: a draft ahead's reply and
+                                  -- what it was drafted on (jobs.AHEAD)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_jobs_instance
+    ON workflow_jobs (instance_id, started_at);
+
+-- Short reasons ticked on a redo (Q8b, Q11): one list per manuscript, most
+-- recently used first; a blurb can be hidden, never deleted.
+CREATE TABLE IF NOT EXISTS blurbs (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    manuscript_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    last_used TEXT,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (manuscript_id, text)
+);
+
+CREATE INDEX IF NOT EXISTS idx_workflow_instances_essay
+    ON workflow_instances (manuscript_id, file, created_at);
+CREATE INDEX IF NOT EXISTS idx_workflow_decisions_instance
+    ON workflow_decisions (instance_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_step_changes_run
     ON step_changes (manuscript_id, run_id, seq);
+
+-- A named snapshot of a manuscript's style laws (style_snapshots.py):
+-- the set in force at a moment, under a name the author gives it, so the
+-- set can be brought back. One row per snapshot; never edited, never
+-- deleted.
+CREATE TABLE IF NOT EXISTS style_snapshots (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    manuscript_id TEXT NOT NULL,
+    name TEXT NOT NULL,           -- e.g. v1-2026-full-on-style-laws
+    note TEXT NOT NULL DEFAULT '',
+    UNIQUE (manuscript_id, name)
+);
+
+-- One row per law active when the snapshot was taken: its id, its
+-- version then, and its words and scope then (a restore puts these back).
+CREATE TABLE IF NOT EXISTS style_snapshot_laws (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    manuscript_id TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,    -- style_snapshots.id
+    law_id TEXT NOT NULL,         -- style_laws.id
+    law_version INTEGER NOT NULL, -- style_laws.version at the snapshot
+    aspect TEXT NOT NULL,
+    statement TEXT NOT NULL,
+    notes TEXT,
+    overrides TEXT,
+    guide_id TEXT,
+    file TEXT,                    -- carried on a rename, as style_laws.file
+    UNIQUE (snapshot_id, law_id)
+);
 CREATE INDEX IF NOT EXISTS idx_triage_runs_lookup
     ON triage_runs (manuscript_id, triage_type, profile_id, profile_version, created_at);
 CREATE INDEX IF NOT EXISTS idx_triage_assessments_lookup
@@ -670,6 +919,10 @@ CREATE INDEX IF NOT EXISTS idx_triage_drafts_lookup
     ON triage_drafts (manuscript_id, triage_type, object_id);
 CREATE INDEX IF NOT EXISTS idx_edit_events_item
     ON edit_events (manuscript_id, source, run, item_id);
+CREATE INDEX IF NOT EXISTS idx_manuscript_versions_number
+    ON manuscript_versions (manuscript_id, version_no);
+CREATE INDEX IF NOT EXISTS idx_version_files_name
+    ON version_files (manuscript_id, name);
 """
 
 
@@ -849,8 +1102,27 @@ class Database:
                 )
         if provenance_added:
             self._backfill_provenance()
+        if "base_text" not in self._columns("workflow_instances"):
+            self.conn.execute(
+                "ALTER TABLE workflow_instances ADD COLUMN base_text TEXT")
+        if "unit_before" not in self._columns("session_turns"):
+            self.conn.execute(
+                "ALTER TABLE session_turns ADD COLUMN unit_before TEXT "
+                "NOT NULL DEFAULT ''")
+        if "edits" not in self._columns("session_turns"):
+            self.conn.execute(
+                "ALTER TABLE session_turns ADD COLUMN edits TEXT "
+                "NOT NULL DEFAULT '{}'")
         if "comment_id" in self._columns("doc_threads"):
             self._migrate_thread_origins()
+        if "result" not in self._columns("workflow_jobs"):
+            self.conn.execute(
+                "ALTER TABLE workflow_jobs ADD COLUMN result TEXT "
+                "NOT NULL DEFAULT '{}'")
+        if "law_id" not in self._columns("workflow_decisions"):
+            self.conn.execute(
+                "ALTER TABLE workflow_decisions ADD COLUMN law_id TEXT "
+                "REFERENCES style_laws(id)")
 
     def _tables(self) -> set[str]:
         return {r[0] for r in self.conn.execute(

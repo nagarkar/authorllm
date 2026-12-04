@@ -44,6 +44,7 @@ from .llm import LLMClient
 from .normalize import clamp, normalize_markdown
 from .sessions import NO_EPISODE
 from .summaries import drafting_context_for_write_status, drafting_context_for_writeup
+from . import revisions
 from .revisions import (
     MARKER, PLACEHOLDER, _version_text, is_placeholder, marker_present,
     read_manuscript_files,
@@ -460,17 +461,18 @@ def resolve_file(db: Database, path: str) -> dict | None:
 def status(db: Database, manuscript: dict) -> dict:
     mid = manuscript["id"]
     session = ses.active_session(db, mid)
-    counts = {
+    counts = {"manuscript_versions": revisions.count_versions(db, mid)}
+    counts.update({
         table: db.one(
             f"SELECT COUNT(*) AS n FROM {table} WHERE manuscript_id = ?", (mid,)
         )["n"]
         for table in (
-            "manuscript_versions", "editorial_transitions", "editorial_episodes",
+            "editorial_transitions", "editorial_episodes",
             "declared_intents", "concept_nodes", "concept_edges",
             "editorial_beliefs", "guidance_history", "editorial_reviews",
             "evidence", "knowledge_proposals",
         )
-    }
+    })
     # Open [Footnote: …] / [Explain: …] / [Suggestion: …] tags ride here (footnote design
     # §8): the author learns about an undrafted request without having
     # to remember to ask.
@@ -521,7 +523,10 @@ def expire_idle_session(db: Database, manuscript: dict, config: dict) -> dict | 
         return None
     idle_hours = config.get("session", {}).get("idle_hours", 3)
     candidates = [session["started_at"]]
-    for table in ("manuscript_versions", "guidance_history", "declared_intents"):
+    recorded = revisions.last_recorded_at(db, session["id"])
+    if recorded:
+        candidates.append(recorded)
+    for table in ("guidance_history", "declared_intents"):
         row = db.one(
             f"SELECT MAX(created_at) AS latest FROM {table} WHERE session_id = ?",
             (session["id"],),
@@ -1509,11 +1514,7 @@ def write_start(db: Database, manuscript: dict, config: dict,
     # was already doing, and filing it against a goal declared a moment
     # later would be back-dating. It stays ambient, deliberately.
     collect(db, manuscript, config, source="write-start")
-    source = db.one(
-        "SELECT * FROM manuscript_versions WHERE manuscript_id = ? "
-        "ORDER BY version_no DESC LIMIT 1",
-        (mid,),
-    )
+    source = revisions.latest_version(db, mid)
     if source is None:
         raise LookupError("no collected version to pin — is the manuscript empty?")
     # Create (--new) or truncate. Either way the file's pre-writeup state
@@ -1559,7 +1560,7 @@ def write_start(db: Database, manuscript: dict, config: dict,
                              "intents": block}),
     )
     db.insert("writeups", row)
-    source_text = loads(source["files"], {}).get(relpath, "")
+    source_text = revisions.file_at(db, source["id"], relpath) or ""
     # Q3: a `--new` file has no toc entry yet, so `scope_chain` is
     # [file, None] and no chapter-scoped intent can be derived. Say so
     # at the start rather than letting the author discover the absence.
@@ -2062,15 +2063,10 @@ def write_digest(db: Database, manuscript: dict, payload=None,
     if writeup["status"] != "active":
         raise ValueError(f"writeup {writeup['id']} is {writeup['status']}")
     meta = loads(writeup["metadata"], {})
-    source = db.one("SELECT * FROM manuscript_versions WHERE id = ?",
-                    (writeup["source_version_id"],))
-    from . import docs
-
+    source = revisions.version_by_id(db, writeup["source_version_id"])
     # Under whichever name the file had when the version was pinned.
-    source_text = (docs.snapshot_text(db, manuscript["id"],
-                                      loads(source["files"], {}),
-                                      writeup["file"]) or ""
-                   if source else "")
+    source_text = _version_text(db, writeup["source_version_id"],
+                                writeup["file"]) or ""
     # Two conditions, two truths. Collapsing them into one message told a
     # rewrite over a blank source that "this writeup created" its file,
     # which it did not — a small lie about the writeup's own history, in
@@ -2959,9 +2955,7 @@ def write_abandon(db: Database, manuscript: dict, config: dict,
         raise ValueError(f"writeup {writeup['id']} is {writeup['status']}")
     path = Path(manuscript["path"]) / writeup["file"]
     if loads(writeup["metadata"], {}).get("created_file"):
-        preserved = db.one(
-            "SELECT version_no FROM manuscript_versions WHERE manuscript_id = ? "
-            "ORDER BY version_no DESC LIMIT 1", (manuscript["id"],))
+        preserved = revisions.latest_version(db, manuscript["id"])
         had_text = path.exists() and bool(
             path.read_text(encoding="utf-8").strip())
         path.unlink(missing_ok=True)
@@ -2988,18 +2982,13 @@ def write_abandon(db: Database, manuscript: dict, config: dict,
                 "preserved_in_version": (preserved["version_no"]
                                          if preserved else None),
                 "file": writeup["file"], "collect": report}
-    source = db.one("SELECT * FROM manuscript_versions WHERE id = ?",
-                    (writeup["source_version_id"],))
     restored = False
-    if source:
-        from . import docs
-
-        content = docs.snapshot_text(db, manuscript["id"],
-                                     loads(source["files"], {}),
-                                     writeup["file"])
-        if content is not None:
-            path.write_text(content, encoding="utf-8")
-            restored = True
+    # Under whichever name the file had when the version was pinned.
+    content = _version_text(db, writeup["source_version_id"],
+                            writeup["file"])
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+        restored = True
     report = collect(db, manuscript, config, source="write-abandon")
     db.update("writeups", writeup["id"], {"status": "abandoned"})
     return {"writeup_id": writeup["id"], "restored": restored,
@@ -3064,10 +3053,7 @@ def rename_document(db: Database, manuscript: dict, config: dict,
 
 def diff_versions(db: Database, manuscript: dict, older: int | None = None,
                   newer: int | None = None, file_filter: str | None = None) -> dict:
-    versions = db.all(
-        "SELECT * FROM manuscript_versions WHERE manuscript_id = ? ORDER BY version_no",
-        (manuscript["id"],),
-    )
+    versions = revisions.list_versions(db, manuscript["id"])
     if not versions:
         raise LookupError("no versions collected yet")
     by_no = {v["version_no"]: v for v in versions}
@@ -3085,8 +3071,8 @@ def diff_versions(db: Database, manuscript: dict, older: int | None = None,
         new_v = versions[-1]
         old_v = versions[-2] if len(versions) > 1 else None
 
-    old_files = loads(old_v["files"], {}) if old_v else {}
-    new_files = loads(new_v["files"], {})
+    old_files = revisions.files_at(db, old_v["id"]) if old_v else {}
+    new_files = revisions.files_at(db, new_v["id"])
     old_label = f"v{old_v['version_no']}" if old_v else "∅"
     new_label = f"v{new_v['version_no']}"
     files: dict[str, list[str]] = {}
@@ -3116,16 +3102,11 @@ def diff_versions(db: Database, manuscript: dict, older: int | None = None,
 
 
 def get_version(db: Database, manuscript: dict, version_no: int) -> dict:
-    """A single collected revision snapshot, by version number."""
-    version = db.one(
-        "SELECT * FROM manuscript_versions WHERE manuscript_id = ? AND version_no = ?",
-        (manuscript["id"], version_no),
-    )
+    """A single collected revision snapshot, by version number: its row,
+    no text (`revisions.files_at` reads that)."""
+    version = revisions.version_by_number(db, manuscript["id"], version_no)
     if not version:
-        last = db.one(
-            "SELECT version_no FROM manuscript_versions WHERE manuscript_id = ? "
-            "ORDER BY version_no DESC LIMIT 1", (manuscript["id"],),
-        )
+        last = revisions.latest_version(db, manuscript["id"])
         raise LookupError(
             f"no version v{version_no} (have v1..v{last['version_no'] if last else 0})")
     return version
@@ -3141,7 +3122,7 @@ def restore_version(db: Database, manuscript: dict, version_no: int, config: dic
     # (BUG-2 / A1). A no-op when there is nothing uncollected.
     collect(db, manuscript, config, source=f"pre-restore:v{version_no}")
     version = get_version(db, manuscript, version_no)
-    files = loads(version["files"], {})
+    files = revisions.files_at(db, version["id"])
     root = Path(manuscript["path"])
     for name in set(read_manuscript_files(root)) - set(files):
         (root / name).unlink()
@@ -3287,10 +3268,32 @@ def _find_style_law(db: Database, manuscript: dict, prefix: str,
     return dict(rows[0])
 
 
+def _resolve_overrides(db: Database, manuscript: dict, overrides: str) -> str:
+    """`overrides` names one id (prefix) or a comma list; `default:<key>`
+    names a workspace default (styles.default_laws), checked by key.
+    Returns the full ids, comma-joined."""
+    from . import styles as st
+
+    default_ids = {d["id"] for d in st.default_laws()}
+    ids = []
+    for part in st.overridden_ids(overrides):
+        if part.startswith(st.DEFAULT_PREFIX):
+            if part not in default_ids:
+                raise LookupError(
+                    f"no style default '{part}' (known: "
+                    f"{', '.join(sorted(default_ids)) or 'none'})")
+            ids.append(part)
+        else:
+            ids.append(_find_style_law(
+                db, manuscript, part, "status = 'active'", "active")["id"])
+    return ",".join(ids)
+
+
 def add_style_law(db: Database, manuscript: dict, aspect: str, statement: str,
                       guide_name: str | None = None, file: str | None = None,
                       notes: str | None = None,
-                      overrides: str | None = None) -> dict:
+                      overrides: str | None = None, actor: str = "cli",
+                      copy_of: str | None = None) -> dict:
     from . import styles as st
 
     guide = None
@@ -3300,58 +3303,205 @@ def add_style_law(db: Database, manuscript: dict, aspect: str, statement: str,
             raise LookupError(f"no style guide named '{guide_name}'")
     if file is not None:
         _validate_file(db, manuscript, file)
-    # `overrides` names one id (prefix) or a comma list; `default:<key>`
-    # names a workspace default (styles.default_laws), checked by key.
-    resolved = None
-    if overrides:
-        default_ids = {d["id"] for d in st.default_laws()}
-        ids = []
-        for part in st.overridden_ids(overrides):
-            if part.startswith(st.DEFAULT_PREFIX):
-                if part not in default_ids:
-                    raise LookupError(
-                        f"no style default '{part}' (known: "
-                        f"{', '.join(sorted(default_ids)) or 'none'})")
-                ids.append(part)
-            else:
-                ids.append(_find_style_law(
-                    db, manuscript, part, "status = 'active'", "active")["id"])
-        resolved = ",".join(ids)
-    return dict(st.add_element(
-        db, manuscript["id"], aspect, statement,
-        guide=dict(guide) if guide else None, file=file, notes=notes,
-        overrides=resolved,
-    ))
+    resolved = _resolve_overrides(db, manuscript, overrides) if overrides else None
+    with db.transaction():
+        row = dict(st.add_element(
+            db, manuscript["id"], aspect, statement,
+            guide=dict(guide) if guide else None, file=file, notes=notes,
+            overrides=resolved,
+        ))
+        st.record_event(db, row, "add", actor,
+                        {"copy_of": copy_of} if copy_of else {})
+    return row
 
 
-def retire_style_law(db: Database, manuscript: dict, prefix: str) -> dict:
+def _style_level(db: Database, row: dict) -> str:
+    """Where a law sits, as the page and `style show` name it."""
+    if row.get("default"):
+        return "workspace default"
+    if row.get("file"):
+        return f"{row['file']} (file-local)"
+    guide = db.one("SELECT name FROM style_guides WHERE id = ?", (row["guide_id"],))
+    return guide["name"] if guide else "?"
+
+
+def edit_style_law(db: Database, manuscript: dict, prefix: str,
+                   statement: str | None = None, notes: str | None = None,
+                   aspect: str | None = None, actor: str = "cli",
+                   overrides: str | None = None) -> dict:
+    """Change a law's words in place (`styles.edit_element`): same id,
+    version + 1, the earlier wording in its history. `overrides` (id
+    prefixes or default:<key>, comma list; "" clears) sets which inherited
+    laws it displaces. A workspace default lives in
+    library/style-defaults.toml and is edited there."""
+    from . import styles as st
+
+    if prefix.startswith(st.DEFAULT_PREFIX):
+        raise LookupError(
+            f"{prefix} is a workspace default: edit it in "
+            "authorlm/library/style-defaults.toml, or add a law that "
+            f"overrides it (--overrides {prefix})")
+    row = _find_style_law(db, manuscript, prefix, "status != 'rejected'", "known")
+    if overrides is not None and overrides.strip():
+        overrides = _resolve_overrides(db, manuscript, overrides)
+        if row["id"] in st.overridden_ids(overrides):
+            raise ValueError("a law does not displace itself")
+    return st.edit_element(db, row, actor=actor, statement=statement,
+                           notes=notes, aspect=aspect, overrides=overrides)
+
+
+def move_style_guide(db: Database, manuscript: dict, name: str,
+                     parent_name: str, actor: str = "cli") -> dict:
+    """Give a guide a new parent (`styles.move_guide`): its laws and
+    files go with it; only its files' chains change."""
+    from . import styles as st
+
+    guide = st.get_guide(db, manuscript["id"], name)
+    if not guide:
+        raise LookupError(f"no style guide named '{name}'")
+    parent = st.get_guide(db, manuscript["id"], parent_name)
+    if not parent:
+        raise LookupError(f"no style guide named '{parent_name}'")
+    return st.move_guide(db, manuscript["id"], dict(guide), dict(parent), actor=actor)
+
+
+def rename_style_guide(db: Database, manuscript: dict, name: str,
+                       new_name: str, actor: str = "cli") -> dict:
+    """Rename a guide (`styles.rename_guide`): same id, so its parent,
+    children, attached files and laws are untouched."""
+    from . import styles as st
+
+    guide = st.get_guide(db, manuscript["id"], name)
+    if not guide:
+        raise LookupError(f"no style guide named '{name}'")
+    return st.rename_guide(db, manuscript["id"], dict(guide), new_name, actor=actor)
+
+
+def retire_style_law(db: Database, manuscript: dict, prefix: str,
+                     reason: str | None = None, actor: str = "cli",
+                     replaced_by: str | None = None) -> dict:
     from . import styles as st
 
     row = _find_style_law(db, manuscript, prefix, "status = 'active'", "active")
-    st.retire_element(db, row)
+    if replaced_by:
+        replaced_by = _find_style_law(db, manuscript, replaced_by,
+                                      "status = 'active'", "active")["id"]
+    st.retire_element(db, row, reason=reason, actor=actor, replaced_by=replaced_by)
     return {"id": row["id"], "statement": row["statement"], "status": "retired"}
 
 
-def move_style_law(db: Database, manuscript: dict, prefix: str,
-                       guide_name: str | None = None,
-                       file: str | None = None) -> dict:
-    """Re-scope a style element to another guide or to a file (exactly
-    one). The element keeps its id, status, provenance, and history."""
+def unretire_style_law(db: Database, manuscript: dict, prefix: str,
+                       actor: str = "cli", reason: str | None = None) -> dict:
+    """Put a retired law back in force, same id; its history keeps both."""
+    from . import styles as st
+
+    row = _find_style_law(db, manuscript, prefix, "status = 'retired'", "retired")
+    st.unretire_element(db, row, actor=actor, reason=reason)
+    return {"id": row["id"], "statement": row["statement"], "status": "active"}
+
+
+def style_history(db: Database, manuscript: dict, prefix: str) -> list[dict]:
+    from . import styles as st
+
+    row = _find_style_law(db, manuscript, prefix, "1 = 1", "known")
+    return st.law_history(db, manuscript["id"], row["id"])
+
+
+def _style_target(db: Database, manuscript: dict, guide_name: str | None,
+                  file: str | None) -> tuple[dict | None, str | None]:
     if bool(guide_name) == bool(file):
-        raise ValueError("move needs exactly one of guide_name / file")
-    row = _find_style_law(db, manuscript, prefix, "status != 'retired'", "live")
+        raise ValueError("name exactly one of a guide / a file")
     if guide_name:
         guide = db.one("SELECT * FROM style_guides WHERE manuscript_id = ? "
                        "AND name = ?", (manuscript["id"], guide_name))
         if not guide:
             raise LookupError(f"no style guide named '{guide_name}'")
+        return dict(guide), None
+    _validate_file(db, manuscript, file)
+    return None, file
+
+
+def move_style_law(db: Database, manuscript: dict, prefix: str,
+                       guide_name: str | None = None,
+                       file: str | None = None, actor: str = "cli") -> dict:
+    """Re-scope a style element to another guide or to a file (exactly
+    one). The element keeps its id, status, provenance, and history."""
+    from . import styles as st
+
+    if bool(guide_name) == bool(file):
+        raise ValueError("move needs exactly one of guide_name / file")
+    row = _find_style_law(db, manuscript, prefix, "status != 'retired'", "live")
+    guide, file = _style_target(db, manuscript, guide_name, file)
+    was = _style_level(db, row)
+    with db.transaction():
         db.update("style_laws", row["id"],
-                  {"guide_id": guide["id"], "file": None})
-        return {"id": row["id"], "statement": row["statement"],
-                "guide": guide["name"], "file": None}
-    db.update("style_laws", row["id"], {"guide_id": None, "file": file})
-    return {"id": row["id"], "statement": row["statement"], "guide": None,
-            "file": file}
+                  {"guide_id": guide["id"] if guide else None, "file": file})
+        st.record_event(db, {**row, "file": file}, "move", actor, {
+            "from": was, "to": guide["name"] if guide else f"{file} (file-local)"})
+    return {"id": row["id"], "statement": row["statement"],
+            "guide": guide["name"] if guide else None, "file": file}
+
+
+def copy_style_law(db: Database, manuscript: dict, prefix: str,
+                   guide_name: str | None = None, file: str | None = None,
+                   actor: str = "cli") -> dict:
+    """A new law at another level with the same aspect, statement and
+    note (not its `overrides`: what it displaces depends on where it
+    sits). Both laws' histories say so."""
+    from . import styles as st
+
+    row = _find_style_law(db, manuscript, prefix, "status = 'active'", "active")
+    guide, file = _style_target(db, manuscript, guide_name, file)
+    with db.transaction():
+        new = add_style_law(db, manuscript, row["aspect"], row["statement"],
+                            guide_name=guide["name"] if guide else None,
+                            file=file, notes=row["notes"], actor=actor,
+                            copy_of=row["id"])
+        st.record_event(db, row, "copy", actor, {
+            "copy": new["id"],
+            "to": guide["name"] if guide else f"{file} (file-local)"})
+    return {**new, "guide": guide["name"] if guide else None}
+
+
+SIMILAR_AT = 0.5   # styles.similarity at or above which add warns
+
+
+def similar_style_laws(db: Database, manuscript: dict, statement: str,
+                       guide_name: str | None = None, file: str | None = None,
+                       exclude: str | None = None) -> list[dict]:
+    """Active laws at this level or an ancestor (the defaults included)
+    that read like `statement`, most alike first. A warning, never a
+    block: add goes ahead."""
+    from . import styles as st
+
+    mid = manuscript["id"]
+    if file:
+        laws = [e for e in st.effective_layers(db, mid, file)]
+    else:
+        guide = st.get_guide(db, mid, guide_name or "")
+        if not guide:
+            raise LookupError(f"no style guide named '{guide_name}'")
+        chain, g, seen = [], dict(guide), set()
+        while g and g["id"] not in seen:
+            chain.append(g["id"])
+            seen.add(g["id"])
+            g = (db.one("SELECT * FROM style_guides WHERE id = ?", (g["parent"],))
+                 if g["parent"] else None)
+        laws = [dict(r) for gid in chain for r in db.all(
+            "SELECT * FROM style_laws WHERE manuscript_id = ? AND guide_id = ? "
+            "AND status = 'active' ORDER BY created_at", (mid, gid))]
+        laws += st.default_laws(mid)
+    out = []
+    for law in laws:
+        if law["id"] == exclude:
+            continue
+        score = st.similarity(statement, law["statement"])
+        if score >= SIMILAR_AT:
+            out.append({"id": law["id"], "aspect": law["aspect"],
+                        "statement": law["statement"],
+                        "level": _style_level(db, law),
+                        "score": round(score, 2)})
+    return sorted(out, key=lambda x: -x["score"])
 
 
 def merge_concepts(db: Database, manuscript: dict,
@@ -4056,10 +4206,7 @@ def file_improvement(db: Database, title: str, evidence: str, given: str,
     context: dict = {}
     if manuscript:
         session = ses.active_session(db, manuscript["id"])
-        version = db.one(
-            "SELECT id, version_no FROM manuscript_versions WHERE "
-            "manuscript_id = ? ORDER BY version_no DESC LIMIT 1",
-            (manuscript["id"],))
+        version = revisions.latest_version(db, manuscript["id"])
         if version:
             context["manuscript_version_id"] = version["id"]
             context["manuscript_version_no"] = version["version_no"]
@@ -4195,6 +4342,10 @@ def _filter_capture(db: Database, manuscript: dict, file: str,
         structure.refuse_sidecar(Path(file).name)
         raise LookupError(
             f"'{file}' is not in the manuscript's reading order")
+    if not verb.endswith("resolve"):
+        # A file only the owner edits takes no new pass (toc `edits =
+        # "owner"`); a resolve only carries the owner's own verdicts home.
+        structure.decline_owner_edits(manuscript["path"], rel, verb)
     if rel in inflight:
         # The refusal borrows `passes.build_context`'s wording verbatim:
         # what is on disk is a placeholder, not the essay, so a filter
@@ -4326,9 +4477,7 @@ def _touched_filter_run(db: Database, row: dict) -> dict:
 
 
 def _latest_version_id(db: Database, manuscript_id: str) -> str | None:
-    row = db.one(
-        "SELECT id FROM manuscript_versions WHERE manuscript_id = ? "
-        "ORDER BY version_no DESC LIMIT 1", (manuscript_id,))
+    row = revisions.latest_version(db, manuscript_id)
     return row["id"] if row else None
 
 
@@ -6603,6 +6752,13 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
     if not revisions:
         result["url"] = tab_link()
         return result
+    owner_only = structure.owner_edits_reason(
+        (Path(manuscript["path"]) / structure.TOC_FILENAME).read_text(
+            encoding="utf-8")
+        if (Path(manuscript["path"]) / structure.TOC_FILENAME).exists()
+        else "", rel)
+    if owner_only:
+        return held(owner_only)
     pending = gdocs.forms_pending(db, mid, rel)
     if pending:
         n = db.one(
@@ -7218,6 +7374,25 @@ def caller_metadata(db: Database, manuscript: dict, origin: str) -> dict:
     if own is None and isinstance(meta.get(origin), dict):
         own = meta[origin]
     return dict(own or {})
+
+
+# Callers that kept their settings at the top level of the column, under
+# their own name, before `callers` existed (`caller_metadata` reads them).
+LEGACY_CALLERS = ("ytlm", "beelm", "corpuslm")
+
+
+def outside_callers(db: Database, manuscript: dict) -> list[str]:
+    """The outside callers that keep settings on this manuscript, sorted;
+    empty for the owner's own books. Read from the row: a manuscript kept
+    by ytlm or beelm (through corpuslm) is one whose metadata names its
+    caller. The extraction switch is no test, since the owner turns it
+    off on books of their own."""
+    meta = _metadata_row(db, manuscript)
+    names = {name for name, own in (meta.get(CALLERS_KEY) or {}).items()
+             if isinstance(own, dict)}
+    names.update(name for name in LEGACY_CALLERS
+                 if isinstance(meta.get(name), dict))
+    return sorted(names)
 
 
 def set_caller_metadata(db: Database, manuscript: dict, origin: str,

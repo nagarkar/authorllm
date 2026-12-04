@@ -18,6 +18,7 @@ Run: python3 tests/test_forms_page.py
 from __future__ import annotations
 
 import contextlib
+from unittest import mock
 import hashlib
 import io
 import json
@@ -93,7 +94,7 @@ REVISIONS = [
 ]
 
 
-def _staged(root: Path, name: str, essay: str = ESSAY):
+def _staged(root: Path, name: str, essay: str = ESSAY, revisions=None):
     """A manuscript whose solo.md was pushed as ESSAY (collected, so the
     base is a version snapshot) and has REVISIONS staged in its tab by
     the outside caller 'harvest'."""
@@ -120,9 +121,9 @@ def _staged(root: Path, name: str, essay: str = ESSAY):
                         "pushed_hash": _h(normalize_markdown(tab))}
     gdocs._save_mapping(db, manuscript, meta)
     with _google(fake), contextlib.redirect_stdout(io.StringIO()):
-        out = api.stage_revisions(db, manuscript, "solo.md", REVISIONS,
-                                  "harvest", fake, fake)
-    assert len(out["written"]) == 4, out
+        out = api.stage_revisions(db, manuscript, "solo.md",
+                                  revisions or REVISIONS, "harvest", fake, fake)
+    assert len(out["written"]) == len(revisions or REVISIONS), out
     # The page's session, without its worker threads.
     audiobook._SESSIONS.pop((str(ws), "book"), None)
     audiobook.session(str(ws), "book", inline=True)
@@ -247,12 +248,29 @@ def list_shows_the_doc_as_it_stands(root: Path) -> None:
     with contextlib.redirect_stdout(io.StringIO()):
         cli_main(["--workspace", str(ws2), "init", "--name", "book",
                   "--path", str(ws2 / "book"), "--extraction", "off"])
-    audiobook.session(str(ws2), "book", inline=True)
+    sess = audiobook.session(str(ws2), "book", inline=True)
     with _no_google():
         got = forms_page.dispatch("list", {"manuscript": "book"},
                                   workspace=str(ws2))
     check("no open forms: an empty list and no Google call",
           got["files"] == [] and got["total"] == 0, got)
+    with _no_google(), mock.patch.object(
+            type(sess), "_doc_services",
+            return_value=({}, None, None)):
+        r = forms_page.dispatch("merge", {"manuscript": "book",
+                                          "file": "solo.md"},
+                                workspace=str(ws2))
+    check("merging a file with no open forms skips it, no Google call, "
+          "and the message reads as no failure",
+          r["stopped"] == "none" and "nothing to merge" in r["message"]
+          and " not " not in f" {r['message']} ", r)
+    src = (Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+           / "MergeForms.tsx").read_text(encoding="utf-8")
+    check("the page shows a skipped file as a neutral note, not a red "
+          "failure, and leaves it out of the not-merged count",
+          'r.stopped === "none"' in src
+          and 'forms-result note' in src
+          and "results.length - merged - nothing" in src)
 
 
 def list_sorts_gone_forms_as_invalid(root: Path) -> None:
@@ -296,6 +314,33 @@ def decide_holds_rulings(root: Path) -> None:
     again = _by_note(_call(ws, fake, "list"))["r-beta"]
     check("the list shows the held ruling",
           again["ruling"]["verdict"] == "edit", again)
+    # The edit box holds the whole passage the card shows (2026-11-15: it
+    # held only the span, so the author could not edit what was shown).
+    alpha = forms["r-alpha"]
+    check("the card shows the span inside its sentence",
+          alpha["suffix"] == " as it is.", alpha)
+    whole = alpha["prefix"] + "Alpha drifts" + alpha["suffix"]
+    r = _call(ws, fake, "decide", id=alpha["id"], verdict="edit",
+              seen=alpha["current"], text=whole,
+              prefix=alpha["prefix"], suffix=alpha["suffix"])
+    check("an edit of the whole passage holds the span's words alone",
+          r["ruling"]["text"] == "Alpha drifts", (alpha, r))
+    r = _call(ws, fake, "decide", id=alpha["id"], verdict="edit",
+              seen=alpha["current"], text="Alpha drifts as it was.",
+              prefix=alpha["prefix"], suffix=alpha["suffix"])
+    check("an edit that changes words after the span widens the form to "
+          "the whole passage",
+          r["ruling"]["text"] == "Alpha drifts as it was."
+          and r["ruling"]["context"] == {"head": "", "tail": " as it is."}, r)
+    shown = _by_note(_call(ws, fake, "list"))["r-alpha"]
+    check("a widened card diffs the whole old passage and drops its "
+          "prefix and suffix",
+          shown["widened"] and "".join(g["text"] for g in shown["segments"]
+                                       if g["op"] != "insert")
+          == "Alpha stays as it is.", shown)
+    r = _call(ws, fake, "decide", id=alpha["id"], verdict="clear", seen=None)
+    r = _call(ws, fake, "decide", id=beta["id"], verdict="edit",
+              seen=beta["current"], text="Beta, in my words.")
     for label, text in (("an edit with form markers",
                          "Beta {{x}}"),
                         ("an empty edit", "  "),
@@ -321,6 +366,100 @@ def decide_holds_rulings(root: Path) -> None:
 
 
 # ----------------------------------------------------------------- merge
+
+def widened_edit_lands(root: Path) -> None:
+    print("merge, widened edit:")
+    ws, db, manuscript, ms, fake = _staged(root, "widened-ws")
+    forms = _by_note(_call(ws, fake, "list"))
+    alpha = forms["r-alpha"]
+    r = _call(ws, fake, "decide", id=alpha["id"], verdict="edit",
+              seen=alpha["current"], text="Alpha drifts, as it was.",
+              prefix=alpha["prefix"], suffix=alpha["suffix"])
+    assert "error" not in r, r
+    _rule_all(ws, fake, {"r-beta": ("accept", None),
+                         "r-gamma": ("decline", None),
+                         "r-add": ("decline", None)})
+    r = _call(ws, fake, "merge", file="solo.md")
+    text = (ms / "solo.md").read_text()
+    check("a widened edit lands as the whole new passage, once, and pushes",
+          r["stopped"] is None and r["pushed"] is True
+          and "Alpha drifts, as it was.\n" in text
+          and "as it is." not in text and text.count("Alpha") == 1, (r, text))
+    check("the tab reads the widened passage after the push",
+          "Alpha drifts, as it was." in fake.tab_text("solo.md")
+          and "as it is." not in fake.tab_text("solo.md"),
+          fake.tab_text("solo.md"))
+
+
+def widened_edit_over_another_form(root: Path) -> None:
+    print("decide, widened edit over another form:")
+    essay = ("# Topic\n\nAlpha stays and Omega waits as it is.\n\n"
+             "Beta is to be replaced.\n\nGamma is to be reworded.\n\n"
+             "Delta closes the essay.\n")
+    ws, db, manuscript, ms, fake = _staged(root, "overlap-ws", essay)
+    forms = _by_note(_call(ws, fake, "list"))
+    alpha = forms["r-alpha"]
+    # A second open form in the same paragraph (a tab takes one producer's
+    # batch at a time, so it is written straight into the record here).
+    cols = [r["name"] for r in db.all("PRAGMA table_info(doc_threads)")]
+    db.conn.execute(
+        f"INSERT INTO doc_threads ({', '.join(cols)}) SELECT "
+        + ", ".join("'dt-omega'" if c == "id" else "'Omega waits'"
+                    if c == "proposed_old" else "origin_id || '-omega'"
+                    if c == "origin_id" else c for c in cols)
+        + " FROM doc_threads WHERE id = ?", (alpha["id"],))
+    db.conn.commit()
+    r = _call(ws, fake, "decide", id=alpha["id"], verdict="edit",
+              seen=alpha["current"], text="Alpha moves and Omega sleeps here.",
+              prefix=alpha["prefix"], suffix=alpha["suffix"])
+    check("a widened edit over another open form's words is turned down",
+          "error" in r and "another open form" in r["error"], r)
+
+
+def widened_edit_after_accepting_a_neighbour(root: Path) -> None:
+    print("merge, widened edit beside an accepted form:")
+    essay = ("# Topic\n\nAlpha stays and Omega waits as it is.\n\n"
+             "Delta closes the essay.\n")
+    revs = [{"old": "Alpha stays", "new": "Alpha moves", "note": "r-alpha"},
+            {"old": "Omega waits", "new": "Omega leaves", "note": "r-omega"}]
+    ws, db, manuscript, ms, fake = _staged(root, "neighbour-ws", essay, revs)
+    forms = _by_note(_call(ws, fake, "list"))
+    r = _call(ws, fake, "decide", id=forms["r-omega"]["id"], verdict="accept",
+              seen=forms["r-omega"]["current"])
+    assert "error" not in r, r
+    alpha = _by_note(_call(ws, fake, "list"))["r-alpha"]
+    check("after the neighbour is accepted, the card reads it as landed",
+          "Omega leaves" in alpha["suffix"] and "Omega waits" not in alpha["suffix"],
+          alpha)
+    r = _call(ws, fake, "decide", id=alpha["id"], verdict="edit",
+              seen=alpha["current"], text="Alpha drifts and Omega leaves at last.",
+              prefix=alpha["prefix"], suffix=alpha["suffix"])
+    check("a widened edit beside an accepted neighbour is held", "error" not in r, r)
+    r = _call(ws, fake, "merge", file="solo.md")
+    text = (ms / "solo.md").read_text()
+    check("it lands as the whole new passage, once, and pushes",
+          r["stopped"] is None and r["pushed"] is True
+          and "Alpha drifts and Omega leaves at last.\n" in text
+          and text.count("Omega") == 1 and "as it is." not in text, (r, text))
+
+
+def summary_counts_open_and_ruled(root: Path) -> None:
+    print("summary:")
+    ws, db, manuscript, ms, fake = _staged(root, "summary-ws")
+    r = _call(ws, fake, "summary")
+    check("summary counts every open form, none ruled",
+          r["open"] == 4 and r["ruled"] == 0
+          and r["tabs"] == {"solo.md": {"open": 4, "ruled": 0}}, r)
+    _rule_all(ws, fake, {"r-beta": ("accept", None)})
+    r = _call(ws, fake, "summary")
+    check("a ruling shows in the summary at once", r["ruled"] == 1, r)
+    _rule_all(ws, fake, {"r-alpha": ("decline", None), "r-gamma": ("accept", None),
+                         "r-add": ("accept", None)})
+    _call(ws, fake, "merge", file="solo.md")
+    r = _call(ws, fake, "summary")
+    check("after a merge the tab has no open forms",
+          r["open"] == 0 and r["tabs"] == {}, r)
+
 
 def merge_lands_the_rulings(root: Path) -> None:
     print("merge:")
@@ -740,18 +879,165 @@ def word_diff_segments(_root: Path) -> None:
           == {"op": "delete", "text": "bold"})
 
 
+# ------------------------------------------------------------ accept all
+
+def accept_all_rules_every_open_form(root: Path) -> None:
+    """Accept all on a file's card: every form To rule takes an accept
+    ruling through `decide`, as a single Accept does; nothing merges."""
+    print("accept all:")
+    ws, db, manuscript, ms, fake = _staged(root, "accept-all-ws")
+    forms = _by_note(_call(ws, fake, "list"))
+    _call(ws, fake, "decide", id=forms["r-beta"]["id"], verdict="decline",
+          seen=forms["r-beta"]["current"])
+    todo = [f for n, f in forms.items() if n != "r-beta"]
+    r = _call(ws, fake, "accept_all", file="solo.md",
+              forms=[{"id": f["id"], "seen": f["current"]} for f in todo]
+              + [{"id": "no-such-form", "seen": "x"}])
+    check("each form still to rule is accepted, as the page showed it",
+          r["accepted"] == 3 and all(
+              r["rulings"][f["id"]]["verdict"] == "accept"
+              and r["rulings"][f["id"]]["seen"] == f["current"]
+              for f in todo), r)
+    check("a form not open in this file is named, the rest still ruled",
+          list(r["errors"]) == ["no-such-form"], r["errors"])
+    after = _by_note(_call(ws, fake, "list"))
+    check("the list shows them Decided; the earlier decline stands",
+          all(after[n]["ruling"]["verdict"] == "accept"
+              for n in ("r-alpha", "r-gamma", "r-add"))
+          and after["r-beta"]["ruling"]["verdict"] == "decline", after)
+    check("nothing merged: the file and the open forms are as they were",
+          (ms / "solo.md").read_text() == ESSAY and _open(db, manuscript) == 4)
+    src = (Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+           / "MergeForms.tsx").read_text(encoding="utf-8")
+    check("the page asks before accepting all and uses accept_all",
+          "window.confirm(`Accept all ${open.length} form" in src
+          and '"accept_all"' in src and "Open tab ↗" in src)
+
+
+# -------------------------------------------------------- cached listing
+
+def cached_listing_answers_at_once(root: Path) -> None:
+    """The page's list is the server's cached copy, with rulings laid
+    over it; the Doc is read again in the background."""
+    print("cached listing:")
+    ws, db, manuscript, ms, fake = _staged(root, "cache-ws")
+    key = (str(ws), "book")
+    forms_page._CACHE.pop(key, None)
+    reads = []
+
+    def read(tdb):
+        reads.append(1)
+        with _google(fake), contextlib.redirect_stdout(io.StringIO()):
+            return forms_page.listing(tdb, manuscript, fake, fake)
+
+    first = forms_page.cached_listing(key, db, manuscript, read, watch=False)
+    check("with no copy yet, the first list reads the Doc",
+          len(reads) == 1 and first["total"] == 4
+          and first["refreshing"] is False and first["cached_at"], first)
+    fake.edit("tab-2", "{{Gamma, as proposed.}}", "{{Gamma, my words.}}")
+    again = forms_page.cached_listing(key, db, manuscript, read,
+                                      refresh=True, watch=False)
+    check("the next list answers from the copy, with its age, no read",
+          len(reads) == 1 and isinstance(again["age"], float)
+          and _by_note(again)["r-gamma"]["current"] == "Gamma, as proposed.",
+          again)
+    check("asking for a refresh says a read is under way",
+          again["refreshing"] is True)
+    alpha = _by_note(again)["r-alpha"]
+    forms_page.decide(db, manuscript, alpha["id"], "accept", alpha["current"])
+    ruled = forms_page.cached_listing(key, db, manuscript, read, watch=False)
+    check("a ruling made since the read shows at once on the copy",
+          _by_note(ruled)["r-alpha"]["ruling"]["verdict"] == "accept"
+          and ruled["files"][0]["undecided"] == 3 and len(reads) == 1, ruled)
+    fp = forms_page._fingerprint(db, manuscript)
+    beta = _by_note(ruled)["r-beta"]
+    db.update("doc_threads", beta["id"], {"state": "resolved"})
+    check("a form settled elsewhere changes the database's fingerprint",
+          forms_page._fingerprint(db, manuscript) != fp)
+    gone = forms_page.cached_listing(key, db, manuscript, read, watch=False)
+    check("and drops off the copy before the next read",
+          "r-beta" not in _by_note(gone) and gone["total"] == 3, gone)
+    forms_page.refresh_cache(key, db, manuscript, read)
+    fresh = forms_page.cached_listing(key, db, manuscript, read, watch=False)
+    check("a read brings in the Doc's edit",
+          len(reads) == 2
+          and _by_note(fresh)["r-gamma"]["current"] == "Gamma, my words.",
+          fresh)
+
+    def broken(_tdb):
+        raise RuntimeError("quota")
+    forms_page.refresh_cache(key, db, manuscript, broken)
+    kept = forms_page.cached_listing(key, db, manuscript, read, watch=False)
+    check("a failed read keeps the last copy and says why",
+          kept["total"] == 3 and "quota" in kept["refresh_error"], kept)
+    src = (Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+           / "MergeForms.tsx").read_text(encoding="utf-8")
+    check("the page asks for the cached copy and reads about once a minute",
+          "cached: true" in src and "REFRESH_MS = 60000" in src)
+    forms_page._CACHE.pop(key, None)
+
+
+def background_reader_follows_kicks_and_the_database(root: Path) -> None:
+    print("background reader:")
+    ws, db, manuscript, ms, fake = _staged(root, "watch-ws")
+    key = (str(ws), "watch")
+    forms_page._CACHE.pop(key, None)
+    reads = []
+
+    def read(_tdb):
+        reads.append(1)
+        return {"doc_url": None, "files": [], "total": 0, "conflicts": 0}
+
+    import time
+    saved = forms_page.WATCH_EVERY, forms_page.REFRESH_EVERY
+    forms_page.WATCH_EVERY, forms_page.REFRESH_EVERY = 0.05, 3600.0
+
+    def settle_until(n):
+        end = time.monotonic() + 5
+        while len(reads) < n and time.monotonic() < end:
+            time.sleep(0.02)
+        time.sleep(0.15)
+    try:
+        forms_page.start_watch(key, manuscript, read,
+                               lambda: api.open_db(str(ws)))
+        settle_until(1)
+        check("it reads once when started", len(reads) == 1, reads)
+        time.sleep(0.2)
+        check("then waits: nothing changed, the minute is not up",
+              len(reads) == 1, reads)
+        forms_page.kick(key)
+        settle_until(2)
+        check("a kick (a merge, the page) reads at once", len(reads) == 2)
+        tid = db.one("SELECT id FROM doc_threads WHERE state = 'written'")["id"]
+        db.update("doc_threads", tid, {"state": "resolved"})
+        settle_until(3)
+        check("forms pushed or settled by another process read within "
+              "seconds", len(reads) == 3, reads)
+        forms_page.REFRESH_EVERY = 0.1
+        settle_until(5)
+        check("and it reads again once the interval is up", len(reads) >= 4)
+    finally:
+        forms_page.WATCH_EVERY, forms_page.REFRESH_EVERY = saved
+
+
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="forms-page-"))
     for fn in (word_diff_segments, rulings_on_marked_text, list_shows_the_doc_as_it_stands,
                list_sorts_gone_forms_as_invalid, decide_holds_rulings,
-               merge_lands_the_rulings, merge_declines_everything,
+               merge_lands_the_rulings, widened_edit_lands,
+               widened_edit_over_another_form,
+               widened_edit_after_accepting_a_neighbour,
+               summary_counts_open_and_ruled, merge_declines_everything,
                merge_stops_on_a_doc_edit_after_ruling,
                merge_stops_on_conflict, merge_never_pulls_a_stale_tab,
                merge_keeps_illustration_lines, unknown_method,
                queue_runs_one_merge_at_a_time,
                filter_forms_are_cards_and_merge,
                lens_forms_are_cards_and_merge,
-               lens_resolve_reads_an_emptied_half_as_decline):
+               lens_resolve_reads_an_emptied_half_as_decline,
+               accept_all_rules_every_open_form,
+               cached_listing_answers_at_once,
+               background_reader_follows_kicks_and_the_database):
         fn(root)
     print(f"OK — {PASSED} Merge forms checks")
 

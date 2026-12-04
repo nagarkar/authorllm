@@ -70,6 +70,7 @@ import re
 from pathlib import Path
 
 from .db import Database, ko_fields, loads, now_iso
+from . import revisions
 from .revisions import MANUSCRIPT_EXTENSIONS, iter_manuscript_paths
 
 RETIRED_DIR = "_retired"
@@ -86,6 +87,9 @@ _UNSAFE = re.compile(r'[\\/:*?"<>|#]')
 NAME_COLUMNS = (
     ("style_attachments", "file"),
     ("style_laws", "file"),
+    # A snapshot's law keeps the name its law has, so a restore after a
+    # rename does not move the law back to a name that no longer exists.
+    ("style_snapshot_laws", "file"),
     ("declared_intents", "scope"),
     ("writeups", "file"),
     ("essay_summaries", "file"),
@@ -93,12 +97,16 @@ NAME_COLUMNS = (
     ("section_summaries", "file"),
     ("filter_runs", "file"),
     ("filter_readings", "file"),
+    ("run_requests", "file"),
+    ("lint_changes", "file"),
     ("illus_proposals", "file"),
     ("doc_comments", "file"),
     ("doc_threads", "file"),
     ("concept_nodes", "introduced_in"),
     ("devedit_items", "file"),
     ("edit_events", "file"),
+    ("workflows", "file"),
+    ("workflow_instances", "file"),
 )
 _DEVEDIT_TABLES = ("devedit_items", "edit_events")
 
@@ -117,13 +125,19 @@ NAME_JSON_COLUMNS = (
     ("critique_passes", "pinned_versions"),
     ("guidance_history", "metadata"),     # file, target_file, dedupe_key
     ("manuscripts", "metadata"),          # gdocs links, by gdocs.rename_link
+    ("workflow_instances", "reference"),  # the workflow's three lists, and
+    ("workflow_instances", "voice"),      # the reading order at its start
+    ("workflow_instances", "aware"),
+    ("workflow_instances", "toc_order"),
 )
 
 # Recorded history: keeps the name it was recorded under.
 NAME_HISTORY_COLUMNS = (
-    ("manuscript_versions", "files"),
+    ("version_files", "name"),
     ("illustration_prompt_versions", "files"),
     ("editorial_transitions", "location"),
+    # A landing run records the file as it was landed, with its text.
+    ("workflow_land_runs", "file"),
 )
 
 
@@ -403,10 +417,8 @@ def ensure_documents(db: Database, manuscript: dict) -> list[dict]:
     if not root.is_dir() or not document_ids_enabled(db, manuscript):
         return []
     mid = manuscript["id"]
-    latest = db.one(
-        "SELECT files FROM manuscript_versions WHERE manuscript_id = ? "
-        "ORDER BY version_no DESC LIMIT 1", (mid,))
-    snapshot = set(loads(latest["files"], {})) if latest else set()
+    latest = revisions.latest_version(db, mid)
+    snapshot = set(revisions.manifest_at(db, latest["id"])) if latest else set()
     on_disk = set(iter_manuscript_paths(root))
     retired_root = root / RETIRED_DIR
     in_retired = {p.name for p in (retired_root.iterdir()
@@ -692,6 +704,20 @@ def _carry_rows(db: Database, mid: str, old: str, new: str,
             moved("guidance_history", "metadata", db.conn.execute(
                 "UPDATE guidance_history SET metadata = ? WHERE id = ?",
                 (json.dumps(renamed), row["id"])))
+
+
+    # workflow_instances: JSON lists of essay files.
+    lists = ("reference", "voice", "aware", "toc_order")
+    for row in db.all(
+            "SELECT id, reference, voice, aware, toc_order FROM "
+            "workflow_instances WHERE manuscript_id = ?", (mid,)):
+        for column in lists:
+            value = loads(row[column], [])
+            if old in value and new not in value:
+                moved("workflow_instances", column, db.conn.execute(
+                    f"UPDATE workflow_instances SET {column} = ? WHERE id = ?",
+                    (json.dumps([new if v == old else v for v in value],
+                                ensure_ascii=False), row["id"])))
 
 
 def _carry_audio(root: Path, old: str, new: str, changes: DiskChanges,

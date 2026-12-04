@@ -427,6 +427,21 @@ by hand.
    DON pinned `openai/gpt-image-2` at `1024x1536`; SMSTTD stamped at its
    current `1536x1024`. `illustration_cast.md` drafted (8 cast, 9 stages)
    under Omit, in the toc as back matter, awaiting the cast sitting.
+   MOVED 2026-11-20 (nagarkar/llmlm#20): the manuscript-free half now
+   lives in llmlm, `llmlm.cast`, so musiclm's stills share it:
+   `resolve_references`, `reference_block`, `compose` (DEPICT,
+   REFERENCES, STYLE), `render`, `candidate_name`, `desc_hash`,
+   `style_hash`, `image_with_metadata`, `read_metadata`, and the pin
+   file (`load_pin`, `write_pin`, `ensure_pin`, `resolve_pin`).
+   `authorlm/illus.py` keeps the tag grammar, `cast_index`,
+   `illustration_law`, the description files, the embed line and
+   `slot_status`, and hands llmlm a plain list of characters with their
+   picked plates. "of this book" and the `authorlm:` field prefix are
+   settings authorlm passes (`illus.CAST_SETTINGS`). Proof that nothing
+   a manuscript holds changed: `tests/test_illus_shared_cast.py`.
+   A clip's `cast:` ids are checked by the same call
+   (`authorlm/media.py` `_check`), so a clip and an illustration get the
+   same sentences for an undefined or unpicked cast member.
 3. **Verse export profile and the poetry sweep.** `form = "verse"`; the
    spread layout in the book profile with plates inside the type area;
    the 2x export upscale and the pixels-per-inch check (§8a); the EPUB
@@ -500,6 +515,7 @@ by hand.
 | Illustration model and size, global default today | `authorlm/config.toml:109` `[illustrations]` | Hand edit; read by `authorlm/llm.py:1306` `resolve_image_setting` |
 | Per-manuscript illustration pin (§7) | *proposed, does not exist yet*: `<manuscript>/_illustrations/settings.toml` | Written at first render; changed by an explicit verb (tool change 2) |
 | `form`, `matter`, `register`, `illustrations` per file | `<manuscript>/toc.toml` | Hand edit; parsed in `authorlm/structure.py:127` (`form` is *proposed*, tool change 3) |
+| `summary` per file: one hidden sentence stating what the essay argues; the dev edit's standard of drift, never shown to a reader | `<manuscript>/toc.toml` | Hand edit; parsed and validated by `structure.toc_summaries` / `toc_problems` |
 | Audio text rules, TTS model, credits | `<manuscript>/_audio/audiobook.toml` | Hand edit after `audio init` |
 | Market, audience, pitch | `<manuscript>/_profiles/*.md` | `authorlm profile set` |
 | Style law (verse, commentary, glossary, illustration) | `style_laws` table, `~/.authorlm/authorlm.db`, guide "DON house style" | `authorlm style add … --guide "DON house style"` |

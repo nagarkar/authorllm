@@ -149,7 +149,15 @@ def lint_draft(db: Database, manuscript: dict, file: str, draft: str,
 
     With `writeup`, the italic-term check is seeded from the accepted
     text and the brief, where a borrowed term is first set in italics."""
+    from .export import published_text
+
+    # `[Omit: all]` regions never reach the book: lint reads past them,
+    # in the draft and in the chapters it is compared with. Their places
+    # are kept, so a finding's line is the file's.
     files, _order = book(manuscript)
+    files = {name: published_text(text, keep_places=True)
+             for name, text in files.items()}
+    draft = published_text(draft, keep_places=True)
     corpus = lint.corpus_from_files(files, exclude=None if include_self
                                     else file)
     accepted = brief = ""

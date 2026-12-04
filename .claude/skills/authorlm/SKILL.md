@@ -117,6 +117,21 @@ Narration is read-only: never edit the file, never record evidence, never
 call the curation or filter tools while narrating.
 
 ## The beat loop (`authorlm write` — beat-by-beat co-writing)
+**Retired as an entry point (§11.9 Q2).** A new essay or a rebuild goes
+through the essay's workflow (`authorlm workflow start <essay> --kind new`,
+or `--kind refine` with construction set to `beats`); the beat loop is that
+workflow's construction step, built beat by beat. `write start` runs the
+old machinery, which carries none of the instance's lists, engine or unit,
+so it always runs outside the workflow, even at construction: without a
+reason it stops and prints the `authorlm workflow` command that starts or
+continues the essay's workflow. To run it anyway, the author gives one
+sentence of why: `write start <file> --skip-reason "<why>"`, recorded as a
+skip decision on the essay's open instance (a refine instance, a re-review
+for an essay already through the workflow, or a new one with `--new`, is
+started when there is none) once the verb's own checks pass. Never supply
+the reason yourself. The rest
+of this section is how the loop runs once it is open.
+
 When the author wants a chapter written or rewritten beat by beat (design:
 `docs/autoregressive-writing-design.md`, §13 for the two use cases below),
 `write draft --dry-run --out` assembles the payload to a file, a DRAFTER
@@ -477,8 +492,9 @@ not re-ask at each beat.
    ratified laws (no "What" openers, no term in its own definition, no
    stacked em-dashes, nothing verbatim from the book). Its warnings
    ("not X but Y", a definitional sentence about a concept another essay
-   introduced, a sentence over 40 words, a reading grade above 13) are
-   for the critic to weigh. An override is evidence and needs a reason.
+   introduced, a sentence over 40 words, a reading grade above 13, an
+   em-dash) are for the critic to weigh; the em-dash warning is yours to
+   judge by the law, as "Em-dash warnings" under the book workflow says. An override is evidence and needs a reason.
 
    **The billed verb is the exception, not the default.** `authorlm write draft`
    without `--dry-run` sends the payload to the pinned `[writing]` model, self-checks
@@ -665,7 +681,13 @@ Profile registry (key → standing rule):
   matter so the payload carries it.
 
 - `synopsis` — consult for agent or publisher submissions and any
-  request for the book in brief.
+  request for the book in brief. **Keep it current:** whenever parts,
+  chapters or sections are added, removed or moved (toc.toml changes,
+  `doc add`, `doc rename`, a dev edit decision or stage close), or the
+  reader or comparable titles change, read `_profiles/synopsis.md`
+  against toc.toml, the ratified reader and the comparables; propose the
+  changed lines, and on the author's word `authorlm profile set synopsis`
+  then `authorlm profile push`. It changes many times in a dev edit.
 - `series-<series>` — a show manuscript's series charter (goal, topics
   and coverage, terms, ingredients): consult before any episode work for
   that series (podlm reads it).
@@ -754,6 +776,19 @@ workflow over `authorlm devedit` (devedit.py owns the run folder,
   puts outside the book), plus a subagent's read of the profiles and
   style law for staleness against the author's rulings; fix it all with
   the author before locking.
+- **Essay summaries (`summary` in toc.toml):** each `[[chapter]]` entry
+  may carry `summary = "…"`, one line, one sentence: what the essay argues,
+  written from the current text (only claims it supports). It is hidden:
+  no export, Doc tab, audio or reader-facing text ever shows it (toc.toml
+  is never a tab). `devedit pack <file>` carries it as "What this essay
+  claims"; each checker quotes the words that still support every claim
+  and writes `summary.drift` in its check when an item moves the essay off
+  it; `build-queue` puts the drift on the item, and `devedit next` and the
+  review card show it to the author. A drift is a finding, never fixed
+  quietly; no agent edits a summary without the author's word. An essay
+  without one is said once. `devedit audit` names a summary that is not a
+  non-empty one-line string. The synopsis check takes its per-essay lines
+  from these summaries. Read in code by `structure.toc_summaries`.
 - **Status and resume:** `authorlm -m <ms> devedit status` and `devedit
   stage`. Coverage lists every TOC file, front and back matter included,
   all edited by default; confirm with `devedit coverage --lock` only on
@@ -816,6 +851,7 @@ workflow over `authorlm devedit` (devedit.py owns the run folder,
   runs once at the end, over the notebook, for drift. The author ratifies
   arcs worth keeping into `examples.md`; several passes are normal.
 - **Between agents:** `devedit terms` (finished essays only), `gather`, `group`, `build-queue`.
+- **Stale forms: withdraw and restage them** (author ruling 2026-11-21). When a later discussion has made open forms stale, ruling on them serves no purpose, so do not ask the author to rule first. Withdraw them yourself: list the tab's forms (`/api/forms` `list`), decline each stale one (`decide`, verdict `decline`, `seen` = its `current`), `merge` the file, then `revise stage` the corrected set (a tab takes no new forms while any are open, so withdraw and restage the tab's other forms with them, carrying each one's `old`, `proposed` and `note` unchanged). Forms that are still current are the author's to rule; do not withdraw them merely to get new forms in. Moving paragraphs or sections cannot be a form (a form is one paragraph): make the move in the file with a word count before and after that shows nothing lost, `doc push`, then restage. Keep the round's JSON in the scratchpad so the next restage starts from it, and tell the author that tab's page is empty for a minute or two while the run lasts.
 - **Watch the page while the author works it** (author ruling 2026-11-09):
   start a Monitor running `python3 -u authorlm/tools/author_watch.py --run <run folder>`
   over the run folder (decisions.json under `stages/`) and the database
@@ -838,6 +874,246 @@ workflow over `authorlm devedit` (devedit.py owns the run folder,
   `devedit next` / `devedit verdict`. Publish with the page's Push or `doc
   push <file>`; a file whose tab has pending suggested edits is settled
   first, never pushed over.
+
+## The per-essay workflow (`authorlm workflow`; being built)
+
+Design: `docs/plans/filter-lens-consolidation.md` §11.9 (the owner's
+decisions, with his words) and §12. The record and its gates, the engines
+and the Workflows page are in; model turns are sent from the page and
+from the walk verbs below.
+
+- A workflow is one essay and one kind (`new`, `refine`, `re-review`); each
+  run is an instance with three lists (`reference`: whole text, content
+  binding; `voice`: whole text, style; `aware`: summaries), an engine and
+  model, a construction unit and mode, a filter unit, and a filter
+  selection. `workflow start <essay> --kind K` carries all of these over
+  from the essay's last instance; `show` says what came from where and
+  which essays were added to the book since.
+- Steps: start → letter → construction → wrapup → filters → lint → done.
+  `advance` moves on only when the gate is met (construction once every
+  letter finding is accepted, rejected or deferred; the filters only after
+  the wrap-up; lint once the filters are chosen with `filters <i> --set`).
+  `skip <i> --reason "<one sentence>" [--to STEP]` moves past a gate and
+  records the reason.
+- Landing: accepted and edited units reach the essay only by landing,
+  which writes the file and then pushes its Doc tab through the Doc road
+  (`push_doc`, guarded; never a second push path). It runs when
+  `advance` or `skip` leaves construction, the wrap-up or the filters, and
+  on demand: `workflow land <i>` (`--dry-run` shows each unit's from/to
+  and writes nothing; Land and Preview on the Workflows page). Each unit
+  lands on its original text, never its position; walks are cut from the
+  instance's base text (the essay when construction began), so the
+  author's edits between turns stay. A unit whose original is gone is not
+  landed: `workflow status` and the page show it as needing the author,
+  with both texts; he edits the file by hand or settles it with `land
+  <i> --leave <label>`. Nothing is written while the tab has edits not in
+  the file (pull, or `doc merge`, then land again) or forms pending; a
+  stopped push puts the file back. A reopen of a landed unit takes it
+  back out of the file. A beat walk lands whole, only while the file is
+  still the text it started from. `edits = "owner"` declines a landing;
+  `register = "protected"` does not.
+- `set-engine` and `set-unit` mid-instance take `--reason`; each is
+  recorded. `decide --kind principle|ruling --words` records the author's
+  words; nothing is a ruling unless the author marks it so.
+- The author's brief can change at any step of an open instance: when he
+  has thoughts to add (after reading a recap, say), run `workflow brief <i>
+  --set "TEXT"` or `--file PATH` (`-` for stdin; the whole new brief, not
+  an addition; `--dry-run` first if unsure), or he uses Edit on the brief
+  card of the Workflows page. The next model turn reads the new brief and
+  rebuilds its session; earlier turns keep the one they had; a turn
+  already running keeps the brief it started with. Each change is a
+  `brief-change` decision holding the old and new text. A done instance
+  keeps its brief. Never change the brief without the author's words.
+- The letter is the author's to edit (owner, 2026-11-26: "if I can edit
+  the recommendation as well, that would be ideal. So I can tweak it in
+  minor ways"). From the letter step to the filters, on the letter in
+  force, `workflow finding <i> F2 --set what=TEXT [--set
+  direction=TEXT ...]` changes a finding's title, where, what, why,
+  direction or tier, before or after its verdict; `workflow keep <i>
+  --file PATH` (one item a line, `-` for stdin) or `--item TEXT` (repeated)
+  replaces the whole Keep list. Both take `--dry-run`, and without a
+  change they show the finding or the list. On the Workflows page: Edit on
+  a finding card or on the Keep card. The model's words stay on the record
+  (the finding's body and the letter's text; each edit is an `edit_events`
+  row with from and to); every later turn works from the author's version
+  (an edit is also a session turn the engine is sent, and construction's
+  unit messages spell out edited findings and an edited Keep list). An
+  edit after construction began steers the units still ahead; units
+  already ruled keep the words they were ruled on. Edit only on the
+  author's words.
+- Revising the letter (owner, 2026-11-26: "Even if I accept the findings,
+  it need not necessarily cause me to not be able to redraft"): when the
+  author wants the rest of construction or the filters to work from a
+  changed view of the essay, run `workflow revise-letter <i> [--note
+  "what to look at differently"]` (`--dry-run` first; one model turn,
+  billed on openai-api), or he uses "Revise the letter" on the Workflows
+  page at the letter, construction, wrap-up or filters step. The new
+  letter is written on the essay as it now stands (accepted units in it)
+  and becomes the letter in force; the earlier one stays on the record as
+  superseded (its findings and verdicts kept; a `letter-revision`
+  decision). New findings start unruled, each showing the author's
+  verdict on the earlier finding it continues ("Accept again" on the
+  page); the walk waits until they are ruled, then goes on from where it
+  was; accepted units stay accepted. A new finding whose Where quotes an
+  accepted unit proposes reopening that unit (Reopen, or Leave as
+  accepted). At the filters, the new letter's passes re-tick the
+  checklist, and the choice then made applies only to the units still
+  ahead. The engine's session is rebuilt once when the letter in force
+  changes; earlier letters reach the model only marked as history.
+- Starting over (owner, 2026-11-26: "abandoning the workflow instance...
+  copying the selections of voice and reference and everything that's
+  already there and starting from scratch, but then changing the brief as
+  you want it and regenerating the letter"): `workflow restart <i>
+  --reason "<one sentence>" [--brief TEXT | --brief-file PATH]`
+  (`--dry-run` first), or "Start over from here" on the page. The
+  instance is closed as abandoned (kept, not deleted; it never counts as
+  finished; nothing more lands) and a new instance of the same essay and
+  kind starts with its lists, engine, units, filters and brief, the brief
+  editable before the first turn. The new letter reads the abandoned one
+  through the `earlier_instances` request. Never start over without the
+  author's words and reason.
+- The walks (construction, the wrap-up, the filters) are driven from the
+  CLI as from the Workflows page, through the page's own calls, so both
+  write the same records (`authorlm/authorlm/workflow/drive.py`):
+  - `workflow walk <i> [--label L]` (read-only): each unit's state, then
+    one unit in full (the form waiting for the author, else the next):
+    its reason, its original and its proposed text exactly, between
+    `--- … ---` lines; the job, the gate and the next command.
+  - `workflow propose <i> [--label L] [--wait]`: the engine's form for the
+    walk's next unit. A model turn runs as the page's background job:
+    without `--wait` the verb returns with the job id and the job runs on
+    in a detached process; `--wait` blocks, progress on stderr.
+  - `workflow unit <i> <label> --accept | --reject | --redo [--blurb B
+    ...] [--note TEXT] | --edit TEXT | --edit-file PATH [--wait]`: the
+    author's verdict on the form (wrap-up items `w:…` too). `--note`
+    carries the author's own words to the engine on a redo; an edit with
+    a `[bracket]` is an instruction to the engine (a model turn); an edit
+    without one is his text, recorded as is. `--keep`, `--cut` and
+    `--move WHERE[:QUOTE]` (start, end, or before:/after: a paragraph's
+    opening words) are his own changes, no model call. A proposal is a
+    list of changes (replace, insert, cut, move; `authorlm/workflow/edits.py`);
+    several at one unit are forms of their own, `p3:c1`, `p3:c2`, and
+    `walk` prints each with its kind and texts exactly (what is replaced
+    and with what, inserted where, cut, moved from and to). At the
+    filters a turn returns only its changes, each reason line naming its
+    filter, and a unit's changes stay one form (`s3`), accepted together;
+    a form whose quoted original is not in the unit cannot be accepted
+    (redo or edit it). The filters run in a fresh engine session (the
+    brief, the chosen filters, the style laws, the recorded principles
+    and rulings, the essay; not construction's conversation), at
+    `[engines] filter_effort` (authorlm/config.toml, default low) on
+    claude-headless. While the author reviews a filter unit, the page
+    drafts the next one ahead in a session of its own; once he rules,
+    it is that unit's form at once (`walk` prints "drafted ahead: …").
+    A redo of the unit, a discussion that revises its form or flags a
+    principle, or a principle recorded, discards the draft; a plain
+    question about the unit keeps it. `propose` waits for a draft still running rather than
+    proposing the unit twice; the CLI drafts nothing ahead itself.
+  - Beat by beat inserts: each beat's plan names where its new text goes
+    in and the old paragraphs it supersedes; its text (`b<n>:insert`, or
+    `b<n>:p<k>`) goes in there and the old essay stays. Then one leftover
+    form per superseded paragraph (`b<n>:x<k>`: accept cuts it, `--keep`,
+    a redo to merge or move). `conclude` first opens one coverage form per
+    old paragraph no beat claimed (`beats:cover:p<k>`: `--keep`, `--cut`,
+    `--move`), then, once they are ruled, concludes.
+  - `workflow reopen <i> <label> [--wait]`: back to a ruled unit (a
+    landed one is taken out of the file first). After a revised letter,
+    `walk` lists each reopen it proposes; `reopen <i> <label> --leave` is
+    the page's "Leave as accepted".
+  - `workflow beat-done <i>` and `workflow conclude <i>`: beat by beat,
+    the beat is done; the essay is built (then `advance`).
+  - `workflow wrapup <i> [--wait]` drafts the wrap-up; `workflow principle
+    <i> --words W [--scope S]` ticks a principle it offered. Ticking only
+    records the decision; it is not law.
+  - `workflow promote <i>` (read-only) lists the instance's principles
+    and rulings with their laws. `workflow promote <i> <decision>
+    --aspect A [--statement TEXT] [--guide G] [--dry-run]` makes one of
+    them a style law (default wording: the decision's words; default
+    guide: the root), notes quoting the decision and the instance; the
+    decision keeps the law's id (`workflow_decisions.law_id`) and is not
+    promoted again. Promotion is the owner's separate decision on a
+    subset he chooses: promote only the decision he names, with the
+    wording he approves (show `--dry-run` first), never several unasked.
+    The Workflows page's "Principles and rulings" card does the same;
+    `authorlm doctor` checks every promoted decision's law exists.
+  - `workflow discuss <i> <label> --text TEXT [--wait]`: the author talks
+    with the engine about one unit (a beat's plan, a paragraph or section,
+    a wrap-up item, a filter unit), or about the letter with the label
+    `letter`, as the page's reply box under each unit and under the
+    letter does. The reply is printed verbatim. The engine decides what
+    the message is: when it asks for a change to the waiting proposal
+    (or for a new one), the reply carries a revised form in the shape the
+    unit's step uses (at the filters, changes only), it replaces the
+    waiting form, and the CLI prints it; a question gets words only and
+    the form stays. A ruled unit is not revised this way (reopen it
+    first). `unit <i> <label> --back` (the page's "Back to the previous
+    proposal") restores the form the discussion replaced, with no model
+    call; both forms stay on the record. `unit <i> <label> --redo
+    --with-discussion [--note TEXT]` hands the unit's discussion since
+    its last form to a redo (the page's "Redo with this discussion").
+    `walk --label` shows the thread.
+    Every turn (discussion, construction, the letter's) carries the
+    author's current verdicts and tiers on the letter's findings.
+  - `workflow job <i>` (read-only): the running job or the failed
+    attempt with its error; `--retry` sends it again, `--dismiss` hides
+    it, `--wait` blocks until it ends. A failed turn exits 1 naming
+    `--retry`.
+  - Every write verb takes `--dry-run` (what would be sent or recorded,
+    the billed estimate on openai-api; nothing sent or written) and
+    `--json`.
+- **Driving construction from chat.** When the owner works a walk in the
+  conversation: run `workflow walk <i>` and show him the unit's original
+  and proposed text verbatim, with the engine's reason, never a summary
+  or a clip of it. Ask for his verdict. Record only his words: `--accept`
+  or `--reject` on his say-so, a redo's `--note` in his words (blurbs he
+  picks), an edit's text as he wrote it (`--edit-file` for anything
+  long); never pick a verdict or write a note for him. When he wants to
+  talk a proposal over rather than rule it, send his words as they are:
+  `discuss <i> <label> --text "<his words>" --wait`, and show him the
+  engine's reply verbatim. If the reply revised the proposal, show him
+  the revised form verbatim too, and that `--back` restores the old one
+  on his word; otherwise, when he is ready, `unit <i> <label> --redo
+  --with-discussion` (plus `--note` in his words if he adds direction).
+  Then `propose <i> --wait` for the next unit and show it the same way. One driver at
+  a time: if the page is open on the same instance, he works there or
+  here, not both (a running job holds the instance either way; a stale
+  verdict is refused, never written over his text). When the walk ends,
+  `advance` (which lands the rulings), and say what landed.
+- Read-only: `list`, `status`, `show`, `turns`, `usage [--essay|--month]`,
+  `walk`, `job` without a flag, `filters <i>` without `--set`, `brief <i>`
+  without `--set`/`--file` (or with `--dry-run`), `finding <i> <item>`
+  without `--set` (or with `--dry-run`), `keep <i>` without
+  `--file`/`--item` (or with `--dry-run`), `revise-letter <i> --dry-run`,
+  `restart <i> --dry-run`, `blurbs` without a change, `land <i>
+  --dry-run`, and every `--dry-run` of the walk verbs.
+- Any essay in the reading order can have a workflow; no file is treated
+  specially (owner, 2026-11-26: "there should be no special casing").
+  An essay whose toc entry says `register = "protected"` gets the
+  protected-register block in every step's standing context (the flag
+  decides, never the file name).
+- The old roads send here (Q2, owner 2026-11-25: "I want to retire the old
+  workflow for beats and the old workflow for independently adding filters
+  and lenses ... it could be that I skip some steps and give a reason and
+  just run the filters. But by default ... you go through that workflow").
+  `filter run`/`prelude`, `lens run`, `write start` and the Filters view's
+  run requests run the old machinery, which does not read the instance
+  (its lists, engine, unit, filter selection), so they always print how to
+  start or continue the workflow, even at their own step; `--skip-reason
+  "<one sentence>"` runs them anyway and records a skip decision (detail:
+  road, name, step, `outside_workflow`) on the open instance, starting a
+  refine (or re-review) instance when there is none. The skip does not
+  move the step.
+- Lint versus copyedit (U8, U9): `book lint` alone owns quote marks, dash
+  form, spelling by dictionary, footnote anchors and doubled words; the
+  copyedit filter never touches them. At the lint step run `authorlm book
+  lint <file> --fix`: the mechanical fixes (quote marks, dash form,
+  tracking tags) go straight into the file and its tab and are listed;
+  spelling and footnotes stay findings for the author. On the Workflows
+  page the lint step is the Lint view on that essay (each finding with
+  its section, line and paragraph, and its actions); send the author
+  there for the one-by-one findings. The step's record lints the file
+  once nothing waits to land, and leaves out what he marked a legitimate
+  use. Lint passes over `[Omit: all] … [/Omit]` regions everywhere.
 
 ## The book workflow and the register (`authorlm book`, `authorlm register`)
 
@@ -969,7 +1245,102 @@ this book: …").
   holds no verdicts for that run: the change list is the record.
 - `authorlm book lint <file>`: the deterministic lint over one whole
   chapter against the rest of the book, words quoted, no model call. Open
-  under either setting.
+  under either setting. It runs the nine style checks and the eight proof
+  checks (`spelling`, `doubled-word`, `spelling-variant`, `quote-style`,
+  `dash-form`, `footnote`, `link-tracking`, `banned-word`); a proof
+  finding names its line, and the report ends with a count per rule.
+  `--only a,b` and `--skip a,b` choose rules by name. `dash-form` finds a
+  hyphen or double hyphen typed for a dash, a spaced en dash used as one,
+  and an em dash of the wrong form (closed unless a style law says
+  spaced; ranges and hyphenated words are left alone).
+- `authorlm book lint <file> --fix` (or `--all --fix`): first applies
+  lint's mechanical fixes straight into the file and its Doc tab (the
+  Lint view's guarded road; a guard that stops applies nothing to that
+  tab) and lists each changed paragraph before and after: quote marks to
+  the house style, dashes to the house form, tracking tags out of links.
+  No form is staged; each change is logged in `lint_changes` (Undo on the
+  Lint view). Then the report of what is left. This is the workflow's
+  lint step (§11.9 U9).
+- `authorlm book lint --all`: the proof checks over every file of the
+  book in reading order, one line per finding (`file:line`), a count per
+  rule, and how many American-only and British-only spellings the book
+  holds. About two seconds for a whole book. The nine style checks join
+  only when `--only` names them. The spelling variant is the manuscript's
+  language (`authorlm manuscript set --language en-GB` for British; unset is
+  American). Banned words and the quote style are read from the style
+  laws that govern each file.
+- **Em-dash warnings are yours to interpret** (author ruling
+  2026-11-25). The law, in the author's words: "Em dashes are welcome as
+  long as they are used to explain something inline and the explanation
+  is expendable. Never stack multiple em-dash pairs in one sentence."
+  Lint reports every sentence with an em-dash as a warning (`em-dash`),
+  with its line, the sentence, and the words the dash sets off; a
+  warning stops nothing. For each one, judge two things: does the dash
+  explain something inline, and could that explanation be cut without
+  loss to the sentence? Where both hold, leave it. Where either fails,
+  stage a form that rewrites it, as its own sentence or as a clause,
+  through `authorlm revise stage <file> --origin <name>`; if a pending
+  form already covers that span, replace that form instead of adding a
+  second one (withdraw and restage, as "Stale forms" above). Never
+  rewrite a dash silently, and never treat the warning as a fault to
+  clear. More than one pair in a sentence is a separate finding,
+  `em-dash-stack`, an error: `write propose` stops on it. To see a
+  chapter's dashes: `authorlm book lint <file> --only
+  em-dash,em-dash-stack`; for the whole book add `--all` in place of the
+  file.
+- `authorlm book lint-accept <word>…`: the author accepts words for the
+  spell check. They are appended to `_lint/accepted-words.txt` in the
+  manuscript folder; nothing else is written (`--dry-run` writes
+  nothing). Run it only on the author's word: a name or term the author
+  confirms is spelled as intended. Never accept a word to quiet the
+  report.
+- **The Lint view of the Filters page applies lint fixes directly
+  (author's word, 2026-11-25).** His words: "Lint output should be
+  reviewed in the UI if possible (e.g. accepting spelling corrections) or
+  just fixed (e.g. quote style) directly in the doc by clicking an
+  'apply' button. I don't want to review each quote change or other
+  formatting standardization one at a time; it has to be bulk. Bulk is
+  not possible for spellings and things like 'unbalanced quotes'; I have
+  to rule on it one by one in the UI for those. I assume you won't use
+  forms for lint output". This extends the punctuation exception of
+  2026-11-11 ("a punctuation fix or a ratified punctuation preference ...
+  is applied directly even after the first draft, then pushed, and listed
+  in the reply; it never needs a form") to every lint fix he accepts on
+  that page, spelling corrections included: the page writes it into the
+  file at once and the tab follows in the background (one tab at a time,
+  a tab's fixes within two seconds in one push; when the Doc moved, the
+  file is put back, pulled, fixed and pushed; a tab whose guard stops
+  shows "not applied, the file is as it was: <why>" with Try again, and
+  one Google cannot be reached for shows "not in the Doc: <why>" with the
+  change kept in the file and Push again; the page's tabs and log show
+  each state, `lint.status`), never a form. One-by-one fixes are written
+  into the file at the click too, but their tab waits: when its last
+  one-by-one finding is ruled (applied, legitimate, word accepted; Skip
+  is not a ruling) the page pushes it once (`lint.push`), and until then
+  it says "The file is N fix(es) ahead of its Doc tab" with "Push to the
+  Doc now". His words (2026-11-28): "I think when the last fix is either
+  applied or rejected, um, then you can do a doc pull, push, or
+  reconciliation at that point. But I think we should save the changes I
+  make when I hit apply to individual lint findings, because I don't want
+  to lose that information if I reload the page." So a file with lint
+  fixes can be ahead of its tab by design: check `lint.status` (or the
+  page's line) before reading the gap as a stray edit, and never pull
+  over it. It does NOT extend to a
+  session: a word change a session finds is still a form. Where it lives:
+  https://<tailnet name>/#<manuscript>/runs:lint (`lint_page.py`). Bulk:
+  quote marks to the style law's style, tracking tags out of links, a
+  spelling variant per word. One by one: spelling, doubled words,
+  unbalanced quote marks, footnotes, banned words, em-dash stacks, the
+  style checks. Every change is logged (table `lint_changes`, with Undo
+  on the page); "Legitimate use" adds the finding to
+  `_lint/ignored-findings.tsv` in the manuscript folder. A fix that falls
+  inside a pending outside form withdraws and restages that tab's forms
+  with the fix carried into their old and new words (the stale-forms
+  road); a filter's or lens's form, or one he has ruled on or edited,
+  leaves the fix "blocked by a pending form". Em-dash warnings show only
+  their count there: he said "in the UI, we don't have the chat session
+  connected, so those warnings will be ignored and that's ok"; they stay
+  yours to judge as above.
 
 **Restart from any point:** `authorlm book restart <step> [--scope <s>]
 --reason '<what was wrong>'` (`--dry-run` lists first). The run and every
@@ -1052,6 +1423,42 @@ an item (author ruling 2026-11-09):
    (meaning, cadence, a term, a promise the book must keep), and what
    breaks a rule. End with the options the author can pick, ours, theirs,
    or a combination, and recommend one.
+
+## Engines and the read catalogue (`authorlm engine`)
+The per-essay workflow's model turns run on an **engine** chosen per
+workflow instance (design `docs/plans/filter-lens-consolidation.md` 11.9
+Q6): `claude-headless` (Claude Code `claude -p`, the subscription) or
+`openai-api` (billed); `claude-api` and `codex-headless` are named but not
+built. Code: `authorlm/authorlm/engines/`. Every engine replies with a
+structured reason, proposed text and suggested blurbs, and reads the book
+only through the **read catalogue** (`authorlm engine catalogue`): essays
+in toc.toml's reading order, their summaries (refreshed first), the style
+rules for a file, concept notes, profiles, earlier workflow instances,
+and **`essay_version(file, as_of, section?)`**: a file as it stood at a
+past date (the latest collected snapshot at or before it; a bare date is
+the whole day, local time). When the file did not exist then (an essay
+split out of another, as SMSTTD's recap-sermon-three.md was out of
+recapitulation.md), the reply lists the files that did and the old
+sections whose headings match its title, and the model asks again for
+that file and section. A brief that says "check the version of <date>"
+is answered this way on both engines.
+Anything outside the book comes back DECLINED with its reason; every
+request is listed on the reply. By hand:
+- `authorlm engine read <request> --arg file=<essay>`: what an engine gets.
+- `authorlm history file <file> --as-of <YYYY-MM-DD[THH:MM]> [--section N]
+  -m <ms>`: the same essay_version read, for the author ("what did this
+  say on 10 October?"); prints the old text or where it stood then.
+
+**What a turn is sent of the other essays.** Each essay on the
+instance's reference or voice list goes in once, whole, labelled
+`[reference]` (content binds, style never imitated), `[voice]` (style
+only) or `[reference and voice]`; one also on the aware list is labelled
+"also aware" and gets no summary. Aware-only essays go as summaries
+(`authorlm/authorlm/workflow/context.py`, `ESSAY_LABEL_LEGEND`).
+- `authorlm engine try <engine> [--model M] --essay <file> --message "…"`:
+  one turn on the essay; prints the reply, the requests and the usage
+  (billed dollars, or the subscription estimate). Say the cost to the
+  author before running `openai-api`.
 
 ## External critique intake (critic input is never law until triaged)
 Design reference: `docs/critique-pass-design.md`. When the author brings a
@@ -1165,6 +1572,28 @@ recorded reason, `critique reopen` sends an item back to proposed.
 Related repairs: `concept revive <name>` (inverse of a mistaken retire,
 incl. collateral edges — `curate_concepts` op "revive"); `style move <id>
 --guide NAME` / `move_style_element` when a rule sits at the wrong level.
+A law's words change IN PLACE with `style edit <id> [--statement S]
+[--notes N] [--aspect A] [--overrides IDS]`: same id (overrides and
+statements cite ids), version + 1, the earlier wording kept in `style
+history <id>`, never retire + re-add. `--overrides` sets which inherited
+laws it displaces (id prefixes or `default:<key>`, comma list; `''`
+clears). A whole guide takes a new parent with `style guide-move <guide>
+--parent NAME`: its laws and files go with it, only its files' chains
+change (the root and cycles are declined); `style guide` never reparents. A guide takes a new name with `style guide-rename <guide> "<new name>"`: guides are keyed by id, so parents, attached files and laws keep their links (a name another guide holds is declined). `style retire <id> --why REASON [--replaced-by ID]`, `style
+unretire <id>`, `style copy <id> --guide NAME | --file FILE`. The owner's
+page for all of these is the Style chip of the audiobook page
+(`#<manuscript>/style:<level>`, `style_page.py`), the same functions with
+the road "web" in each law's history.
+
+A named set: `style snapshot <name> [--note "..."]` records every active
+law of the manuscript (id, version, words and scope) under a name taken
+once (`style_snapshots.py`); `style snapshot list`, `style snapshot show
+<name>` (each law's status now and what changed since). `style snapshot
+restore <name> [--dry-run]` is a write verb: it brings back exactly that
+set (un-retires and puts back the recorded words and scope of the laws in
+it, retires the active laws not in it, each change in the law's history
+citing the snapshot); proposed or rejected laws are left alone and listed.
+Run `--dry-run` first and show the owner the list.
 
 ## The knobs table (every new filter, lens, or interlocutor)
 **Author ruling 2026-09-06: "Whenever I ask you to create a filter or
@@ -1302,7 +1731,7 @@ of one critic: `interlocutor list` shows what every installed artifact
 carries as `position`, the draft payload's POSITION ON RECORD block seeds
 the new artifact with it, and you put it to the author in the same breath
 as the rest of the reading — "the other critics carry the Recapitulation
-and the Metaphysic as your position; same here?" — naming any file one
+and Which Nothing as your position; same here?" — naming any file one
 critic carries and the others do not. When the author names a different
 position for one critic, ask once whether the change is for that critic
 or for all of them, and edit the other artifacts if it is for all. Ratified order of first use: Epictetus,
@@ -1311,6 +1740,23 @@ rough comparison. The checked-in canonical copies live in
 `docs/interlocutors.md`, the lenses' pattern.
 
 ## The filter pass (one concern, one essay, unit by unit)
+**Retired as an entry point (§11.9 Q2).** Filters and lenses run inside
+the essay's workflow, at its filter step (`authorlm workflow status
+<essay>`; start one with `authorlm workflow start <essay> --kind refine`).
+`filter run`, `filter prelude` and `lens run` run the old machinery, which
+carries none of the instance's lists, engine or filter selection, so they
+always run outside the workflow, even at the `filters` step: without a
+reason they stop and print the `authorlm workflow` command that starts or
+continues it. To run one anyway, the author gives one sentence of why:
+`--skip-reason "<why>"`, recorded as a skip decision on the essay's open
+instance (a refine or re-review instance is started when there is none)
+once the verb's own checks pass, so a mistyped filter, lens or file leaves
+no trace; later windows of the same filter on that instance need no second
+reason. Never supply the reason
+yourself. The developmental edit's whole-book run is a book-level pass and
+is not affected (Q1a). The rest of this section is how a pass runs once
+it is open.
+
 Design reference: `docs/filter-pass-design.md`. A **lens** reads one essay
 whole and reports findings. A **filter** reads one essay UNIT BY UNIT and
 proposes an edit to each unit — one ratified prompt applied to every
@@ -1358,6 +1804,18 @@ place, so an edit in the repo reaches every book. A manuscript's own
 `_filters/<name>.md` of the same name overrides the library's for that book
 only (`filter add` of a library name writes that override). Never copy a
 library filter into a manuscript unless the author wants that book to differ.
+
+**The lens library.** `authorlm/library/lenses/` holds lenses written for any
+manuscript (`plain-reader`, promoted from SMSTTD 2026-11-13). Every book sees
+them in `lens list` and `lens show`, marked `(library)`, and runs them by name
+(`lens run plain-reader <essay.md>`) with no install step; they are read in
+place. A library lens never joins `lens sweep` by itself: name it with
+`--only plain-reader` (ruled 2026-11-13, so a book that is not ready is never
+handed a lens nobody chose). A book's own `_lenses/<name>.md` of the same name
+wins for that book. `authorlm lens promote <name>` moves a book's own lens
+into the library byte for byte (the book keeps it by the same name; an
+existing library lens is left as it is). A lens that names the `audience` or
+`passes` input reads that book's own profile and filter roster.
 
 **Shared readings.** A global filter whose front matter says `reading =
 "<group>"` shares one whole-essay reading per essay with the rest of its group
@@ -1442,7 +1900,7 @@ measured numbers.
 **The payload already carries cross-essay DEFINITIONS without it.**
 `scoped_concepts(file=…)` selects a concept if it was introduced in this
 essay OR its name or alias appears in the essay's text — so a term
-defined in `metaphysic.md` and used in `hierarchy.md` arrives with its
+defined in `which-nothing.md` and used in `hierarchy.md` arrives with its
 notes, its aliases, and the graph edges among the selected nodes. The
 limit worth knowing: an essay only receives the definition of a concept
 whose name it ALREADY WRITES. A concept the essay needs but has not yet
@@ -1599,6 +2057,57 @@ occasion for this rule: on 2026-09-06 a merged hierarchy.md was
 "verified" mechanically, and a second reader then found a run of
 introduced-but-undeployed distinctions the checklist repairs had left
 behind.
+
+### The Sermons are the owner's alone (`edits = "owner"`)
+The owner's ruling, 2026-11-25: "The aphorisms and 'name the thing itself'
+should not bind the sermons. In fact, I don't want to change the sermons at
+all at this stage. All further edits there will be by me manually." So no
+session proposes, stages, lands or applies any change to `sermons_new.md`
+(or `sermons.md`, retired to `_retired/`), by any road, until he says
+otherwise. The toc.toml key `edits = "owner"` on a file's `[[chapter]]`
+entry enforces it (`structure.owner_edits_reason`): filter
+run/prelude/record/apply/push, lens run and push, morph push, the critique
+pass, `revise stage`, an agent step's land or draft, a developmental edit's
+apply and the Lint view's fixes all decline for it and say why, and the
+Filters and Lint views show the reason. Not blocked: his own edits in the
+Doc, `doc pull` of them, and the audiobook page's paragraph box, where he
+types the text himself. `register = "protected"` is a different key: it
+only keeps lenses off a file's voice. The style laws `se-ef3dbcd6d7bf`
+(aphorisms) and `se-ef7624b77c75` ("Name the thing itself") are displaced
+for the Sermons by `se-e873158f4ff0` and `se-1d2ea6a4d111`.
+
+### The Filters page and run requests (`authorlm requests`)
+The audiobook page's **Filters** view (`#<manuscript>/runs`, `runs_page.py`,
+`/api/runs`) lists every filter and lens the manuscript sees, with where
+each lives and its last run; opens one to edit its text (the save parses it
+first, never writes outside `_filters/`, `_lenses/` or the two library
+folders, and copies the replaced text to `<workspace>/prompt-backups/`); and
+lets the author tick filters, lenses and tabs and **ask for runs**. The page
+calls no model and stages nothing: each (filter or lens, tab) becomes a
+`run_requests` row. A tab with forms out, a protected register (lenses), an
+artifact that does not parse, and a filter that already ran on the same text
+are left out with the reason shown. Every other request runs the old
+machinery, outside the essay's workflow, so it is left out too, with the
+`authorlm workflow` command that starts or continues it, unless the author
+fills the page's "outside the workflow" box with one sentence of why (or
+gave one before for that filter or lens on the essay's open instance);
+then each request is queued and a skip decision is recorded on the essay's
+workflow, so the session's `filter run` / `lens run` for it opens with no
+second reason. The queue is all or nothing, and the box empties after it.
+
+`authorlm requests [-m <ms>]` lists the requests waiting for a session, each
+with its verbs in order; `requests list --all` adds the ones further on;
+`requests cancel <id>` takes one off the list. When the author says "run the
+requests" (or a session starts with requests waiting and the author agrees),
+carry them out oldest first by the roads above: a filter request is one
+filter beat (`filter prelude` first for a global filter, `filter run`, the
+empty-context drafter, `filter apply`); a lens request is the lens road
+(`lens run --out`, the drafter, `lens register`). A tab checked out to the
+Doc is pulled first (`doc pull`), which the request's verbs say. Several
+requests on one tab are beats: each waits for the earlier one's forms to be
+settled. Nothing marks a request done: its state is read from the run's own
+rows (queued, drafting, staged, in the tab, settled), so finish the run and
+the page follows.
 
 ### Morph — paragraph-defect detection (design: docs/morph-design.md)
 When the author asks to "run a morph" (or names one of its four checks —
@@ -1862,6 +2371,25 @@ The loop, when a filter declares a pronunciation prelude:
    block A's PRONUNCIATION DICTIONARY and the audio filter never flags
    it again — the dictionary IS the fix.
 
+**Suggest on the workbench, with a try hint (author ruling 2026-11-15).**
+The proposal loop above cannot be heard: a proposal never reaches the
+pronunciation workbench, and the author wants to listen before ruling.
+So when you suggest readings, write each term as a row in
+`pronunciations.md` with "Say it" EMPTY and the note ending
+`· try <RESPELLING>`:
+
+    | Bhṛgu |  | Sanskrit proper name, the sage of the Taittiriya · try BHRIH-goo |
+
+The workbench (`http://127.0.0.1:8792/#<manuscript>/pron`; the manuscript
+must be in the hash, or the page opens the server's own) lists the row
+with ★ "no reading" and shows the hint. The author types it in, presses
+Regenerate all voices (ElevenLabs credits, one sentence per voice),
+listens, and Save this reading settles it. An empty-reading row is not a
+settled reading, so this does not break the rule that only the author
+settles a row. The author asking for suggestions is the word to write
+these rows; then `doc push pronunciations.md`. Leave the prelude's
+proposals open rather than dismissing them (a dismissal is final, below).
+
 **Say this out loud the first time: a term you propose is a term the
 author will never be asked about again.** One proposal per term, ever, in
 any state — a dismissal is final, and the remedy if they change their
@@ -1951,7 +2479,19 @@ the manifest matches the text.
 **The page — the author's surface, on the Mac and the phone.** The launch
 agent `com.nagarkar.authorlm.serve` keeps it running (`scripts/install-launch-agent.sh`;
 restart only with `launchctl kickstart -k gui/$(id -u)/com.nagarkar.authorlm.serve`,
-never `nohup`; if the agent is not loaded, ask the author to load it). Verify
+never `nohup`; if the agent is not loaded, ask the author to load it). That
+restart also deploys the page: at start, before the port opens, the server
+rebuilds `authorlm/audiobook_dist/` when it is older than its sources under
+`authorlm/web/audiobook/` (`npm ci` too when `node_modules/` is missing or
+older than the lockfile; about 20 s). A build that cannot run (no npm on the
+agent's PATH, an npm error) never stops the server: it serves the old page,
+logs why to `~/.authorlm/logs/serve.log`, and `authorlm doctor` (each check
+with its state, detail and fix; `--json`; exit 1 when one fails; needs no
+workspace) shows the page as `stale` or `missing` with the fix. It also
+checks that the Workflows page's claude-headless engine finds `claude`
+(`[engines] claude_binary` in `authorlm/config.toml` when set, else PATH,
+else `~/.local/bin/claude`; the install script puts claude's folder on the
+agent's PATH). Verify
 `curl -s http://127.0.0.1:8792/health`
 and show `http://127.0.0.1:8792/#<stem>` in the in-app Browser pane. The
 page is one chapter at a time with a dropdown, under a manuscript
@@ -2155,6 +2695,33 @@ standard confidential wording; review PDFs only. `--file` also builds a one-off
 markdown file under the manuscript root that is not part of the book (an
 excerpt in `_drafts/`).
 
+**Named review copies in Word (2026-11-17, #469).** `export docx --watermark
+"Review copy for X"` draws the text faint and diagonal behind every page (a
+Word header watermark) and repeats it in a small footer beside the page
+number; `export pdf --watermark "…"` puts the same text on a review PDF's
+diagonal (and in its footer when no `--notice`). `export docx --format
+"font=Times New Roman; size=12; line-spacing=2"` (keys `font`, `size` in pt,
+`line-spacing` as in Google Docs; footnotes stay single) also starts each
+chapter on a new page and indents body paragraphs. Without either flag the
+docx is pandoc's output, untouched. `[Illustration: …]` slot notes still
+appear with the images variant.
+
+**Publishing formats (2026-12-01).** `export docx|epub|pdf --publishing-format
+NAME` (also `--publishing_format`) lays the book out by a named stylesheet in
+`authorlm/authorlm/publication/formats/NAME.toml`: `shunn` (Shunn manuscript
+format, novel length) or `chicago` (a Chicago-style manuscript for a
+copyeditor or proofreader). Layout only, never the words. It writes its own
+file, `<title> - <format>.docx`, beside the plain export. Docx and a print PDF
+(`--print-ready`; the review copy is turned away) take all of it: font, size,
+spacing, margins, indents, each essay on a new page, the running header
+(surname / short title / page, not on the title page), the title page, and a
+centered scene break in place of `---` (the rule above a file's notes is left
+alone). Epub takes the type, indents and scene breaks, and names what it left
+out. `--format` keys win over the stylesheet's. The title page and header read
+`contact` (lines joined by ` | `), `surname` and `short_title` from
+`_exports/settings.toml` (`authorlm export set contact '…'`). A new format is
+one TOML file; `authorlm doctor` checks they all load.
+
 **Print geometry (2026-09-02).** Trim size and bleed are manuscript
 properties beside the ISBNs — `authorlm manuscript set --trim-size 6x9
 --bleed no` (inches; MCP `set_manuscript_metadata(trim_size=, bleed=)`).
@@ -2170,13 +2737,45 @@ footnote and math normalisation, and the review furniture. Exclusive with
 file goes to the manuscript's Drive folder through the Doc bridge's token
 (non-interactive; an expired token says to run `authorlm doc auth`, which
 runs only on the author's word, and the local file is still written).
-PDF, EPUB and MD go up as-is; DOCX too, unless `--as-doc` converts it to a
-Google Doc (a separate Drive file from the plain .docx). Re-exporting
+PDF, EPUB and MD go up as-is; DOCX too, unless `--as-doc` makes it a
+Google Doc (a separate Drive file from the plain .docx; next section).
+Re-exporting
 replaces the same Drive file in place — same id, same link — remembered per
 output in the manuscript's link store (`gdocs._uploads`). `--drive-id <id>`
 adopts a file already on Drive (one uploaded by hand) as that output's
 target. Print the link the verb prints; never hand-roll Drive uploads.
 For a monologue PDF meant for reading on camera, pass `--print-ready`.
+
+**Google Doc copies have tabs (#599).** `export docx --upload --as-doc` makes a
+Doc with a tab per file, nested as in `toc.toml` (Google nests three deep; a
+deeper file sits beside its parent) and named by the file's own first heading,
+because Google's phone view prints tab names inside the text. `--chapters`
+gives that selection's tabs only. Text, styles, real footnotes, pictures, lists
+and tables are kept; what is not (an equation becomes its TeX, a nested list
+Google's own markers) is printed as a warning. Never build tabs by hand.
+
+- A page the book does not have: `--page PATH[:after=FILE|:before=FILE|:for=FILE]`,
+  repeatable, for any markdown file under the manuscript folder. `for` stands
+  in for a file of the book; a bare PATH goes first. It works for md, docx, epub
+  and pdf too. Part I for a beta reader, with its own note in place of the
+  book's:
+  `authorlm export docx --chapters title,preface,chapter1 --page
+  _drafts/note.md:after=title --watermark "Beta copy for X" --upload --as-doc`.
+- `--file X --as-doc` is one page, so one tab, a one-off draft included. So are
+  `teleprompter` and `--publishing-format` (one continuous manuscript).
+- Page number and diagonal watermark: Google's API can add neither to a tab, so
+  a watermarked Doc is copied from a template Doc whose blank tabs have both.
+  `authorlm export doc-template` makes it (one tab) and, run again, counts its
+  tabs; the author duplicates its tab in the Docs page until there is one per
+  file of the largest export. Its id is the setting `doc_template` in
+  `_exports/settings.toml`. Without it, or past its last tab, a tab has the
+  watermark words in its footer only, and the export says which.
+- A re-export writes into the same Doc: same id, link, sharing and tab ids. A
+  Doc that was one tab gets its tabs in place. If readers have left comments
+  (resolved ones too) or suggested edits, it stops and changes nothing; read
+  them with the author first. `--force` replaces the Doc anyway, only on the
+  author's word; the comments stay on the file without their passages, so the
+  next re-export stops again.
 
 **Teleprompter (2026-10-19).** "Export to teleprompter" means
 `authorlm export teleprompter --file <file> -m <manuscript> [--upload]`: the
@@ -2513,6 +3112,15 @@ on pull). An explicit `illus pick <fragment> <N>` is the author's
 approval and PINS the candidate — renders never move a pinned embed.
 `--from N` evolves an approved image under new style law instead of
 starting fresh.
+**Where the code lives**: the manuscript-free half (plate lookup and
+its "no pick" sentences, the reference text, the render with plates
+attached, candidate names and hashes, the `authorlm:` fields stored in
+each image, the pin file) is llmlm's `llmlm.cast`, shared with musiclm
+(nagarkar/llmlm#20). `authorlm/authorlm/illus.py` keeps what needs a
+manuscript (tag scan and `cast_index`, style law, description files
+and their snapshots, the embed line, the Doc round trip) and calls
+llmlm with plain data. A change to the shared half is a change in the
+llmlm checkout, tested there and by its `tools/check-consumers.sh`.
 
 Image style law is the `illustration` aspect of the style system —
 inheritance, file overrides, and ratification work exactly like prose
@@ -2886,7 +3494,7 @@ do all three in the same turn:
    aspect, the exact statement (the author's words preferred), and the
    SCOPE. Scope heuristic: the house style (root guide) when the
    instruction is about the author's prose generally; the part-level
-   guide (e.g. "Part II essays — modern English") when it belongs to that
+   guide (e.g. "Essay Laws", the essays' guide, named "Part II essays — modern English" until 2026-11-25) when it belongs to that
    register; a file-level element (`style add … --file <essay>`) only
    when it is about this one essay's voice. Name the recommended guide
    explicitly, and never ratify silently — the author's one-word answer

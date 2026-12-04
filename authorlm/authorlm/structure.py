@@ -31,6 +31,7 @@ all concept scanning — it is structure, not content.
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -181,6 +182,92 @@ def toc_attrs(toc_text: str) -> dict[str, dict]:
             for c in _toc_chapters(toc_text)}
 
 
+
+# A file only the owner edits (owner ruling 2026-11-25 on the Sermons: "I
+# don't want to change the sermons at all at this stage. All further edits
+# there will be by me manually."). `edits = "owner"` on the file's
+# [[chapter]] entry, a toc key and not a marker in the file, for the
+# reason SIDECAR_FILES gives: a Doc round trip cannot eat it. Every road
+# that writes to a file without the owner's hand checks it and declines
+# with `owner_edits_reason`: filter run/prelude/record/apply/push, lens
+# run and push, morph push, the critique pass, revise stage, an agent
+# step's landing or draft, a developmental edit's apply, and the Lint
+# view's fixes; the Filters and Lint views show the reason. Not checked,
+# by design: the owner's own edits in the Doc, `doc pull` of them, and the
+# audiobook page's paragraph editor, where the owner types the text.
+# `register = "protected"` is a different key: it keeps a lens off the
+# file's VOICE and nothing else.
+OWNER_EDITS_KEY = "edits"
+OWNER_EDITS_VALUE = "owner"
+
+
+def owner_edits_files(toc_text: str) -> list[str]:
+    """Files whose toc entry says `edits = "owner"`, in toc order."""
+    return [f for f, a in toc_attrs(toc_text).items()
+            if a.get(OWNER_EDITS_KEY) == OWNER_EDITS_VALUE]
+
+
+def owner_edits_reason(toc_text: str, file: str) -> str | None:
+    """Why no automated pass may write to `file`, or None. Matches by file
+    name, as toc entries name files."""
+    name = Path(file).name
+    if file not in owner_edits_files(toc_text) and name not in owner_edits_files(toc_text):
+        return None
+    return (f'{name} is marked edits = "owner" in toc.toml: the owner edits '
+            f"it by hand, so no automated pass writes to it (owner ruling "
+            f"2026-11-25). His edits in the Doc and 'doc pull' still work.")
+
+
+def decline_owner_edits(root, file: str, road: str = "") -> None:
+    """Raise ValueError with the reason when `file` under the manuscript
+    folder `root` is the owner's alone."""
+    try:
+        toc_text = (Path(root) / TOC_FILENAME).read_text(encoding="utf-8")
+    except OSError:
+        return
+    why = owner_edits_reason(toc_text, file)
+    if why:
+        raise ValueError(f"{road + ': ' if road else ''}nothing was changed. {why}")
+
+
+# The `summary` key of a [[chapter]] entry: one sentence, hidden from the
+# reader, stating what the essay argues. It is the developmental edit's
+# standard of drift (devedit.essay_pack carries it to every checker) and the
+# source of the synopsis's per-essay lines. Nothing that renders the book
+# reads it: exports, Doc tabs and audio take text from the essay files, and
+# toc.toml itself is never a tab.
+SUMMARY_KEY = "summary"
+
+
+def _summary_problem(file: str, value: object) -> str | None:
+    if not isinstance(value, str):
+        return f"toc.toml: {file}: summary must be a string"
+    if not value.strip():
+        return f"toc.toml: {file}: summary is empty"
+    if "\n" in value.strip() or "\r" in value:
+        return f"toc.toml: {file}: summary must be one line"
+    return None
+
+
+def toc_problems(toc_text: str) -> list[str]:
+    """What is wrong with the TOC's per-file keys that a reader would not
+    see: today, each `summary` that is not a non-empty one-line string."""
+    return [p for c in _toc_chapters(toc_text) if SUMMARY_KEY in c
+            for p in [_summary_problem(c["file"], c[SUMMARY_KEY])] if p]
+
+
+def toc_summaries(toc_text: str) -> dict[str, str]:
+    """filename -> its valid `summary` (an invalid one is left out and
+    named by `toc_problems`)."""
+    return {c["file"]: c[SUMMARY_KEY].strip() for c in _toc_chapters(toc_text)
+            if SUMMARY_KEY in c
+            and _summary_problem(c["file"], c[SUMMARY_KEY]) is None}
+
+
+def toc_summary(toc_text: str, file: str) -> str | None:
+    return toc_summaries(toc_text).get(file)
+
+
 def matter_map(files: dict[str, str]) -> dict[str, str]:
     """filename → front|main|back for the manuscript's files, from the
     TOC's `matter` attribute (default main; unknown values read as main)."""
@@ -211,7 +298,9 @@ def serialize_toc_tree(entries: list[tuple[str, int]],
             lines.append(f'parent = "{parent}"')
         for key, value in sorted(((attrs or {}).get(name) or {}).items()):
             if isinstance(value, str):
-                lines.append(f'{key} = "{value}"')
+                # A JSON string is a valid TOML basic string: quotes and
+                # backslashes in a summary survive the round trip.
+                lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
     return "\n".join(lines) + "\n"
 
 
@@ -420,6 +509,51 @@ def select_chapters(files: dict[str, str],
                 break
             wanted.add(later)
     return [name for name in order if name in wanted]
+
+
+def place_page(order: list[str], parents: dict[str, str | None], page: str,
+               where: str, anchor: str | None) -> None:
+    """Put a page the book does not have into a selection, in place.
+
+    `order` is the selection in reading order and `parents` each file's
+    parent within it. `where` is "first" (before everything), "before" or
+    "after" `anchor` (its sibling; after means after everything filed
+    under the anchor), or "for" (it stands in for the anchor, whose
+    children become its own)."""
+    if where == "first":
+        order.insert(0, page)
+        parents[page] = None
+        return
+    at = order.index(anchor)
+    parents[page] = parents[anchor]
+    if where == "for":
+        order[at] = page
+        del parents[anchor]
+        for child, parent in parents.items():
+            if parent == anchor:
+                parents[child] = page
+        return
+    if where == "after":
+        under = {anchor}
+        at += 1
+        while at < len(order) and parents[order[at]] in under:
+            under.add(order[at])
+            at += 1
+    order.insert(at, page)
+
+
+def selection_parents(files: dict[str, str],
+                      order: list[str]) -> dict[str, str | None]:
+    """Each selected file's nearest ancestor in the TOC that is selected
+    too, None when there is none."""
+    above = dict(tree_to_parents(parse_toc_tree(files.get(TOC_FILENAME) or "")))
+    out: dict[str, str | None] = {}
+    for name in order:
+        parent = above.get(name)
+        while parent is not None and parent not in order:
+            parent = above.get(parent)
+        out[name] = parent
+    return out
 
 
 def ordered_items(files: dict[str, str]) -> list[tuple[str, str]]:

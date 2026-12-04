@@ -6,7 +6,9 @@ on a loopback port and opens it in the browser; the page posts to
 which is `workbench.dispatch` — the pronunciation workbench is a mode of
 the same page — and `/api/devedit`, `devedit.dispatch`, the developmental
 edit's review mode, and `/api/forms`, `forms_page.dispatch`, the Merge
-forms mode), and streams audio from
+forms mode, `/api/runs`, `runs_page.dispatch`, the Filters and lenses
+mode, `/api/style`, `style_page.dispatch`, the Style laws mode, and
+`/api/workflow`, `workflow_page.dispatch`, the Workflows mode), and streams audio from
 `/preview/<stem>/<id>.mp3` (rendered on the request when missing — the
 lazy listen), `/take/<stem>/<id>.mp3` and `/stitched/<stem>.mp3`
 with HTTP ranges honoured so a phone can seek, and the brand icons
@@ -104,6 +106,14 @@ def make_handler(workspace: str | None, manuscript: str | None):
                 if not head:
                     self.wfile.write(payload)
                 return
+            if path == "/api/voices":
+                named = (parse_qs(query).get("m") or [None])[0]
+                try:
+                    s = audiobook.session(workspace, named or manuscript)
+                    self._json(200, audiobook.listen_voices(s.manuscript))
+                except Exception as err:  # noqa: BLE001
+                    self._json(500, {"error": str(err)})
+                return
             if path == "/health":
                 self._json(200, {"ok": True})
                 return
@@ -161,9 +171,19 @@ def make_handler(workspace: str | None, manuscript: str | None):
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict) or not isinstance(body.get("markdown"), str):
                     raise ValueError("Paste some text to listen to.")
-                s = audiobook.session(workspace, manuscript)
-                payload = audiobook.render_pasted_preview(s.manuscript, body["markdown"])
-            except (ValueError, RuntimeError) as err:
+                named = body.get("manuscript")
+                if named is not None and not isinstance(named, str):
+                    raise ValueError("manuscript is a name")
+                # The page's open manuscript, so its preview voice and
+                # offered voices apply (2026-11-21: the server's default
+                # manuscript read SMSTTD's Listen in another voice).
+                s = audiobook.session(workspace, named or manuscript)
+                voice = body.get("voice")
+                if voice is not None and not isinstance(voice, str):
+                    raise ValueError("voice is a name")
+                payload = audiobook.render_pasted_preview(s.manuscript, body["markdown"],
+                                                          voice or None)
+            except (ValueError, RuntimeError, LookupError) as err:
                 self._json(400, {"error": str(err)})
                 return
             except Exception as err:  # noqa: BLE001 — the local server stays up
@@ -184,7 +204,8 @@ def make_handler(workspace: str | None, manuscript: str | None):
             # ruling 2026-09-26: "all in one place"); its transport is
             # unchanged, so the standalone `authorlm workbench` still works.
             if self.path not in ("/api/audiobook", "/api/workbench", "/api/devedit",
-                                 "/api/forms"):
+                                 "/api/forms", "/api/runs", "/api/style",
+                                 "/api/workflow"):
                 self.send_error(404)
                 return
             try:
@@ -209,6 +230,28 @@ def make_handler(workspace: str | None, manuscript: str | None):
                     from . import forms_page
                     result = forms_page.dispatch(body.get("method", ""), params,
                                                  workspace=workspace)
+                elif self.path == "/api/runs":
+                    # Filters and lenses: browse, edit, and ask for runs
+                    # (runs_page.py). No model call, no Google call.
+                    from . import runs_page
+                    result = runs_page.dispatch(body.get("method", ""), params,
+                                                workspace=workspace)
+                elif self.path == "/api/style":
+                    # Style laws: browse, edit, add, retire by level
+                    # (style_page.py); every write is the CLI verb's own.
+                    from . import style_page
+                    result = style_page.dispatch(body.get("method", ""), params,
+                                                 workspace=workspace)
+                elif self.path == "/api/workflow":
+                    # Workflows: the per-essay editing workflow, one
+                    # instance at a time (workflow_page.py); model turns go
+                    # through the engine contract, as background jobs
+                    # (workflow/jobs.py), so this request returns at once.
+                    from . import workflow_page
+                    result = workflow_page.dispatch(body.get("method", ""), params,
+                                                    workspace=workspace,
+                                                    background=True,
+                                                    ahead=True)
                 else:
                     result = audiobook.dispatch(body.get("method", ""), params,
                                                 workspace=workspace)
@@ -224,14 +267,37 @@ def make_handler(workspace: str | None, manuscript: str | None):
     return Handler
 
 
+def rebuild_page(log=print) -> dict:
+    """Rebuild the compiled page when a merge left it older than its
+    sources (web_pages.py says why here, at start, before the port opens).
+    Whatever happens, the server goes on to serve what is built."""
+    from . import web_pages
+    try:
+        return web_pages.rebuild_if_stale("audiobook", log=log)
+    except Exception as err:  # noqa: BLE001 — a failed build never stops the server
+        log(f"  audiobook page not rebuilt: {type(err).__name__}: {err}")
+        return {"page": "audiobook", "state": "failed", "detail": str(err)}
+
+
 def run(workspace: str | None, manuscript: str | None, host: str = "127.0.0.1",
         port: int = 8792, open_browser: bool = True) -> None:
+    rebuild_page()
     server = ThreadingHTTPServer((host, port), make_handler(workspace, manuscript))
     url = f"http://{host}:{server.server_port}/"
     # Open the session (and its worker) now, so the first request is
     # not the one that pays for the database open. Previews render when
     # first played, so nothing is rendered ahead.
     s = audiobook.session(workspace, manuscript)
+    # The Merge forms page's listing is read in the background from now
+    # on (about once a minute), so it is ready when the author arrives.
+    try:
+        from . import forms_page
+        forms_page.warm(workspace, s.manuscript["name"])
+        for name in forms_page.warm_all(workspace):
+            if name != s.manuscript["name"]:
+                print(f"  merge forms: reading {name} in the background")
+    except Exception as err:  # noqa: BLE001 — the page reads on demand then
+        print(f"  merge forms: background reading not started ({err})")
     print(f"audiobook page for {s.manuscript['name']}: {url}")
     print("  phone: tailscale serve --bg "
           f"{server.server_port}   (then https://<mac>.<tailnet>.ts.net)")

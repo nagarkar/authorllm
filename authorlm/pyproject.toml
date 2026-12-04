@@ -18,6 +18,7 @@ gdocs = [
     "google-api-python-client",
     "google-auth-httplib2",
     "google-auth-oauthlib",
+    "pillow",
 ]
 dev = [
     "pre-commit",
@@ -29,6 +30,7 @@ all = [
     "google-api-python-client",
     "google-auth-httplib2",
     "google-auth-oauthlib",
+    "pillow",
 ]
 
 [project.scripts]
@@ -36,7 +38,7 @@ authorlm = "authorlm.cli:main"
 authorlm-mcp = "authorlm.mcp_server:main"
 
 [tool.setuptools]
-packages = ["authorlm", "authorlm.adapters"]
+packages = ["authorlm", "authorlm.adapters", "authorlm.engines", "authorlm.workflow"]
 
 [tool.setuptools.package-data]
 authorlm = [
@@ -44,6 +46,8 @@ authorlm = [
     "brand/*",
     "prompts/*.md",
     "publication/*",
+    "publication/formats/*",
+    "spelling/*",
     "triage_profiles/*.json",
     "triage_dist/*.html",
     "workbench_dist/*.html",

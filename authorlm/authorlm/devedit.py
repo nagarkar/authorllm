@@ -734,21 +734,9 @@ def _published_text(text: str) -> str:
     """The text with every `[Omit: all]` region removed: what reaches some
     output of the book. A region omitted from every output is the author's
     working note, not the manuscript, so a file it names opens nothing."""
-    from .export import _REGION_CLOSE, _REGION_OPEN
+    from .export import published_text
 
-    out, skipping = [], False
-    for line in text.splitlines():
-        if skipping:
-            if _REGION_CLOSE.match(line.strip()):
-                skipping = False
-            continue
-        m = _REGION_OPEN.match(line.strip())
-        if m and m["kind"].lower() == "omit" and "all" in [
-                n.strip().lower() for n in m["names"].split(",")]:
-            skipping = True
-            continue
-        out.append(line)
-    return "\n".join(out)
+    return published_text(text)
 
 
 def _resolve_ref(base: Path, name: str, here: Path) -> Path | None:
@@ -1313,7 +1301,7 @@ def audit(db, manuscript: dict, folder: Path) -> list[str]:
     base = Path(manuscript["path"])
     files = _disk_files(manuscript)
     toc = files.get(structure.TOC_FILENAME, "")
-    problems: list[str] = []
+    problems: list[str] = list(structure.toc_problems(toc))
     for key in PROFILES:
         if not (base / "_profiles" / f"{key}.md").exists():
             problems.append(f"profile missing: _profiles/{key}.md")
@@ -1465,6 +1453,15 @@ def essay_pack(db, manuscript: dict, folder: Path, file: str,
             out += [f"## The letter for stage {stage['n']}", "",
                     re.sub(r"^(#+)", r"##\1", letter.read_text(encoding="utf-8").strip(),
                            flags=re.M), ""]
+    claim = structure.toc_summary(files.get(structure.TOC_FILENAME, ""), file)
+    out += ["## What this essay claims (toc.toml summary: hidden, the standard of drift)", "",
+            (f"> {claim}\n\nThe author's one-sentence statement of what this "
+             "essay argues. Every item must leave the essay supporting each "
+             "claim in it; an edit that weakens a claim or moves the essay "
+             "away from it is a drift to report to the author, never to fix "
+             "quietly.") if claim else
+            (f"(no summary in toc.toml for {file}: the drift check cannot "
+             "run on this essay; say so once in your report)"), ""]
     out += ["## This essay", "",
            _essay_summary(db, manuscript, file) or "(no essay summary)", ""]
     sections = sums._current_section_rows(db, manuscript["id"], file)
@@ -1777,6 +1774,14 @@ def build_queue(db, folder: Path) -> list[dict]:
         if result == "reconsider":
             item["reconsider"] = check.get("reason", "")
         item["check"] = {"result": result, "reason": check.get("reason", "")}
+        # The essay's toc summary is the standard of drift: a checker that
+        # finds the item moves the essay off one of its claims names it, and
+        # it goes to the author with the item, never fixed in the proposal.
+        drift = ((check.get("summary") or {}).get("drift") or "").strip() \
+            if isinstance(check.get("summary"), dict) else ""
+        if drift:
+            item["drift"] = drift
+            item["check"]["drift"] = drift
         out.append(item)
     mid, run = _key(db, folder)
     with db.transaction():
@@ -1833,6 +1838,9 @@ def apply_item(manuscript: dict, item: dict, text: str | None = None) -> str:
     when None) in its file. The original must occur exactly once; anything
     else means the file changed since the item was made, and nothing is
     written. Returns the file name."""
+    from .structure import decline_owner_edits
+
+    decline_owner_edits(manuscript["path"], item["file"], "developmental edit")
     path = Path(manuscript["path"]) / item["file"]
     body = path.read_text(encoding="utf-8")
     original = item["original"]

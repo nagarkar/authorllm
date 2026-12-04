@@ -10,6 +10,7 @@ Run: python3 tests/test_audio.py
 """
 
 from __future__ import annotations
+from urllib.parse import quote
 
 import os
 
@@ -948,6 +949,66 @@ def check_live_is_rejected_where_it_means_nothing() -> None:
         shutil.rmtree(ws, ignore_errors=True)
 
 
+def check_compiled_by_for_an_outside_callers_manuscript() -> None:
+    """`audio init` seeds "Compiled by" credits for a manuscript an outside
+    caller keeps (caller metadata under `callers` in the row, written by
+    `api.set_caller_metadata`), and "Written by" for every other one, even
+    one whose extraction switch is off (the owner's own books use it)."""
+    def seed(name: str, caller: bool, extraction_off: bool = False) -> str:
+        book = Path(tempfile.mkdtemp(prefix="authorlm-audio-credits-"))
+        ws = Path(tempfile.mkdtemp(prefix="authorlm-audio-credits-ws-"))
+        try:
+            (book / "one.md").write_text("# One\n\nText.\n", encoding="utf-8")
+            argv = ["-w", str(ws), "init", "--name", name, "--path", str(book),
+                    "--author", "Chinmay Nagarkar"]
+            if extraction_off:
+                argv += ["--extraction", "off"]
+            out, code = run_cli(*argv)
+            assert code == 0, out
+            if caller:
+                db = api.open_db(str(ws))
+                api.set_caller_metadata(db, api.get_manuscript(db, name),
+                                        "ytlm", {"corpus": "cor-x"})
+            out, code = run_cli("-w", str(ws), "-m", name, "audio", "init")
+            assert code == 0, out
+            return (book / "_audio" / "audiobook.toml").read_text(encoding="utf-8")
+        finally:
+            shutil.rmtree(book, ignore_errors=True)
+            shutil.rmtree(ws, ignore_errors=True)
+
+    corpus = seed("Corpus", caller=True, extraction_off=True)
+    check("an outside caller's manuscript is seeded with Compiled by",
+          'opening = "{title}. {subtitle}. Compiled by {author}. Narrated by '
+          '{narrator}."' in corpus
+          and 'closing = "This has been {title}, compiled by {author} and '
+          'narrated by {narrator}.' in corpus
+          and "ritten by {author}" not in corpus, corpus)
+    check("only the two credit lines change",
+          corpus.replace("Compiled by {author}", "Written by {author}")
+          .replace("compiled by {author}", "written by {author}")
+          == audio.DEFAULT_CONFIG_TEXT.replace(
+              'dictionary = ""', 'dictionary = "Corpus"', 1))
+    ws = Path(tempfile.mkdtemp(prefix="authorlm-audio-credits-legacy-"))
+    try:
+        out, code = run_cli("-w", str(ws), "init", "--name", "Old", "--path",
+                            str(ws), "--author", "Chinmay Nagarkar")
+        assert code == 0, out
+        db = api.open_db(str(ws))
+        old = api.get_manuscript(db, "Old")
+        db.update("manuscripts", old["id"], {"metadata": json.dumps(
+            {"ytlm": {"a": 1}, "gdocs": {}})})
+        check("settings a caller kept at the top level, before `callers`, "
+              "still mark its manuscript", api.outside_callers(db, old) == ["ytlm"])
+        db.update("manuscripts", old["id"], {"metadata": json.dumps({"gdocs": {}})})
+        check("a Doc mapping alone marks nothing", api.outside_callers(db, old) == [])
+    finally:
+        shutil.rmtree(ws, ignore_errors=True)
+    own = seed("Own", caller=False, extraction_off=True)
+    check("the owner's own book keeps Written by, extraction off or not",
+          "Written by {author}" in own and "written by {author}" in own
+          and "ompiled by" not in own, own)
+
+
 def check_dictionary_by_default() -> None:
     """Every book that renders audio has a dictionary (ruling 2026-10-18):
     an empty `[tts].dictionary` means the manuscript's name, init seeds
@@ -1110,6 +1171,54 @@ def check_say() -> None:
     finally:
         shutil.rmtree(book, ignore_errors=True)
         shutil.rmtree(ws, ignore_errors=True)
+
+
+def check_reads_as_spelled() -> None:
+    """A row whose reading is the word itself ("the voice reads it fine
+    as spelled") is settled but carries no rule: no alias term -> term on
+    push, no change to any section id, and the workbench marks it."""
+    from authorlm import workbench
+    check("reads_as_spelled: the word itself, whitespace-normalized, case exact",
+          audio.reads_as_spelled("Basilides", " Basilides ")
+          and not audio.reads_as_spelled("Basilides", "basilides")
+          and not audio.reads_as_spelled("Basilides", "ba-SIL-i-deez")
+          and not audio.reads_as_spelled("Basilides", ""))
+    table = ("| term | say | note |\n|---|---|---|\n"
+             "| Basilides | Basilides | heard the default |\n"
+             "| Abraxas | uh-BRAK-suss |  |\n")
+    rules = audio.pronunciation_rules(table)
+    check("pronunciation_rules leaves a reads-as-spelled row out (section ids unchanged)",
+          [r["term"] for r in rules] == ["Abraxas"], str(rules))
+    book = _book_copy()
+    ws, _out = _workspace(book)
+    workbench.CLIENT_FACTORY = lambda: audio.ElevenLabs("k", opener=_opener([], {
+        "/text-to-speech/": (b"MP3BYTES", {"request-id": "r"}),
+    }))
+    workbench._SESSIONS.clear()
+    try:
+        call = lambda m, **p: workbench.dispatch(m, {"manuscript": "Scratch", **p},
+                                                 workspace=str(ws))
+        ctx = call("contexts", term="Basilides")["contexts"][0]
+        call("render", term="Basilides", say="", context=ctx, mode="default")
+        call("save", rows=[{"term": "Basilides", "say": "Basilides", "note": ""}])
+        row = next(t for t in call("state")["terms"] if t["term"] == "Basilides")
+        check("a same-spelling row is settled (no star), flagged as_spelled, and tested by its default clip",
+              row["say"] == "Basilides" and row["as_spelled"] and row["tested"], str(row))
+        ms, _db = _manuscript(ws)
+        desired = audio.desired_rules(ms, audio.load_config(Path(ms["path"])))
+        check("desired_rules builds no alias for a reads-as-spelled row",
+              "Basilides" not in desired and "basilides" not in desired, str(sorted(desired)))
+        other = next(t for t in call("state")["terms"] if t["say"] and t["term"] != "Basilides")
+        check("an ordinary respelling is not marked as spelled", not other["as_spelled"], str(other))
+    finally:
+        workbench.CLIENT_FACTORY = None
+        workbench._SESSIONS.clear()
+    from authorlm import audiobook as audiobook_page
+    page = audiobook_page.app_html()
+    check("the page labels the respelling mode 'read my respelling', never 'read as written'",
+          "read my respelling" in page and "read as written" not in page)
+    check("the page offers a note's '· try' hint as a one-click button, never a prefill",
+          "use try:" in page and "empty = as spelled" in page)
 
 
 def check_workbench() -> None:
@@ -2146,7 +2255,7 @@ def check_audiobook_page() -> None:
               ch["total"] == 4 and ch["sections"][1]["text"].startswith("The Dharmic")
               and ch["sections"][1]["preview"] is None and ch["sections"][1]["takeUrl"] is None
               and ch["sections"][1]["previewUrl"]
-              == f"/preview/kindness/{ch['sections'][1]['id']}.mp3?m=Scratch"
+              == f"/preview/kindness/{ch['sections'][1]['id']}.mp3?m=Scratch&v={quote(st['previewVoice']['current'])}"
               and ch["sections"][3]["moved"]["detail"] == ["speed", "removed Dharmic"], str(ch)[:400])
         job = s.enqueue("preview", stem="kindness")
         check("a preview job runs inline in tests and reports",
@@ -2157,7 +2266,7 @@ def check_audiobook_page() -> None:
               job["state"] == "done" and "4 preview(s) rendered" in job["message"], str(job))
         check("preview urls name their chapter and manuscript",
               st["chapter"]["sections"][0]["previewUrl"]
-              == f"/preview/kindness/{st['chapter']['sections'][0]['id']}.mp3?m=Scratch")
+              == f"/preview/kindness/{st['chapter']['sections'][0]['id']}.mp3?m=Scratch&v={quote(st['previewVoice']['current'])}")
         # The lazy listen: a missing preview renders when it is asked for.
         lazy = ch["sections"][2]["id"]
         gen.preview_path(s.root, lazy).unlink()
@@ -2484,7 +2593,7 @@ def check_audiobook_page() -> None:
             # of chapter takes, previews, or manuscript edits.
             try:
                 with urllib.request.urlopen(f"{base}/try-text") as resp:
-                    check("Try text opens its own view", "Try text" in resp.read().decode())
+                    check("Try text opens its own view (the Audition page)", "Audition" in resp.read().decode())
             except urllib.error.HTTPError as err:
                 check("Try text opens its own view", False, str(err))
             original_files = {p.relative_to(book): p.read_bytes()
@@ -2531,13 +2640,42 @@ def check_audiobook_page() -> None:
         finally:
             server.shutdown()
             server.server_close()
+        # The preview-voice drop-down: the current voice and Alex are offered;
+        # choosing one rewrites only [preview] voice and clears old previews.
+        audiobook.INSTALLED_VOICES = lambda: {"Jamie (Premium)", "Alex", "Daniel"}
+        pv = s.status("kindness")["previewVoice"]
+        check("the preview voice drop-down offers the current voice and Alex",
+              pv["choices"][0] == pv["current"] and "Alex" in pv["choices"], str(pv))
+        toml_before = (s.root / audio.CONFIG_FILENAME).read_text(encoding="utf-8")
+        got_pv = s.set_preview_voice("Alex")
+        toml_after = (s.root / audio.CONFIG_FILENAME).read_text(encoding="utf-8")
+        check("choosing Alex writes it to [preview] and clears the old previews",
+              got_pv["current"] == "Alex" and got_pv["cleared"] >= 1
+              and gen.preview_settings(s.manuscript)[0] == "Alex"
+              and toml_after.startswith(toml_before.rstrip("\n")[:20]), str(got_pv))
+        try:
+            s.set_preview_voice("Bad News")
+            offered_only = False
+        except ValueError:
+            offered_only = True
+        check("a voice the drop-down does not offer is declined", offered_only)
+        s.set_preview_voice("Jamie (Premium)")
+        audiobook.INSTALLED_VOICES = lambda: {"Jamie (Premium)", "Daniel"}
+        check("a voice missing from the Mac is shown as missing",
+              s.preview_voice()["missing"] == ["Alex"], str(s.preview_voice()))
+        try:
+            s.set_preview_voice("Alex")
+            declined = False
+        except ValueError as err:
+            declined = "not installed" in str(err)
+        check("choosing a voice missing from the Mac is declined, naming where to add it", declined)
+        audiobook.INSTALLED_VOICES = audiobook.installed_say_voices
     finally:
         audiobook.CLIENT_FACTORY = None
         audiobook.PREVIEW_RENDERER = None
         audiobook._SESSIONS.clear()
         shutil.rmtree(ws, ignore_errors=True)
         shutil.rmtree(book, ignore_errors=True)
-
 
 def check_audiobook_continuation_edit() -> None:
     """Editing a continuation file's paragraph on the page (2026-10-26, the
@@ -2727,8 +2865,10 @@ def main_test() -> None:
     check_paid_verbs_spend_only_with_live()
     check_live_is_rejected_where_it_means_nothing()
     check_dictionary_by_default()
+    check_compiled_by_for_an_outside_callers_manuscript()
     check_say()
     check_workbench()
+    check_reads_as_spelled()
     check_audiostation_launch()
     check_casting_filter_block()
     check_generation_plan()

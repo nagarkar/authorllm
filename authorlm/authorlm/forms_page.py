@@ -49,6 +49,7 @@ import io
 import json
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -222,6 +223,54 @@ def _form_row(thread: dict, form: dict | None, marked: str | None,
             local, at, at + len(old))
     row["edited_in_doc"] = (row["current"] is not None
                             and row["current"] != row["proposed"])
+    return _apply_ruling(row, ruling_of(thread))
+
+
+def summary(db: Database, manuscript: dict) -> dict:
+    """The manuscript's forms at a glance, for every page's header (author's
+    ask 2026-11-21: one count the whole app shares): open forms, how many of
+    them already carry a ruling, and the same per tab. Read from the
+    database alone, so it is cheap to poll."""
+    tabs = {}
+    for rel, threads in open_threads(db, manuscript).items():
+        ruled = sum(1 for t in threads if ruling_of(t))
+        tabs[rel] = {"open": len(threads), "ruled": ruled}
+    return {"open": sum(t["open"] for t in tabs.values()),
+            "ruled": sum(t["ruled"] for t in tabs.values()),
+            "tabs": tabs}
+
+
+def _ruled_neighbours(forms: list[dict]) -> list[dict]:
+    """Each card's prefix and suffix with the other forms of its file that
+    are already accepted or edited read as what they will land as, not as
+    their old words (author's ask 2026-11-21: after accepting one form in a
+    paragraph, an edit of the other must build on it). The old-half text
+    stays in prefix_old / suffix_old so this can run again on every read."""
+    landing = {}
+    for f in forms:
+        r = f.get("ruling") or {}
+        if f.get("old") and r.get("verdict") in ("accept", "edit") \
+                and not r.get("context"):
+            landing[f["id"]] = (f["old"], r["text"] if r["verdict"] == "edit"
+                                else r["seen"])
+    for f in forms:
+        f.setdefault("prefix_old", f.get("prefix", ""))
+        f.setdefault("suffix_old", f.get("suffix", ""))
+        pre, suf = f["prefix_old"], f["suffix_old"]
+        for fid, (old, new) in landing.items():
+            if fid == f["id"]:
+                continue
+            pre, suf = pre.replace(old, new, 1) if old in pre else pre, \
+                suf.replace(old, new, 1) if old in suf else suf
+        f["prefix"], f["suffix"] = pre, suf
+    return forms
+
+
+def _apply_ruling(row: dict, ruling: dict | None) -> dict:
+    """Set `row`'s ruling (and its staleness and diff) from `ruling`, the
+    one held on its thread now. The cached listing (below) runs this again
+    on every read, so a ruling made since the Doc was read shows at once."""
+    row["ruling"] = ruling
     # A ruling made on a green half the tab no longer reads (the Doc was
     # edited after it) does not count: the form goes back to To rule,
     # flagged, and merging waits for a new ruling. The held ruling stays
@@ -235,7 +284,14 @@ def _form_row(thread: dict, form: dict | None, marked: str | None,
     ruling = row["ruling"] or {}
     shown = (ruling.get("text") if ruling.get("verdict") == "edit"
              else None) or row["current"] or row["proposed"]
-    row["segments"] = word_diff(old, shown) if old else []
+    row["segments"] = word_diff(row["old"], shown) if row["old"] else []
+    # A widened edit (it changed words around the span too) is the whole
+    # passage: its diff runs over the whole old passage, and the card shows
+    # no separate prefix or suffix.
+    row["widened"] = bool(ruling.get("verdict") == "edit" and ruling.get("context"))
+    if row["widened"]:
+        ctx = ruling["context"]
+        row["segments"] = word_diff(ctx["head"] + row["old"] + ctx["tail"], shown)
     return row
 
 
@@ -278,8 +334,8 @@ def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
         pairs = api.pair_external_forms(marked, threads) if marked else {}
         path = root / rel
         local = path.read_text(encoding="utf-8") if path.exists() else ""
-        rows = [_form_row(t, pairs.get(t["id"]), marked, local)
-                for t in threads]
+        rows = _ruled_neighbours([_form_row(t, pairs.get(t["id"]), marked, local)
+                                  for t in threads])
         tab = (links.get(rel) or {}).get("tab_id") if isinstance(
             links.get(rel), dict) else None
         others = _other_forms(db, manuscript, rel)
@@ -287,6 +343,8 @@ def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
         info: dict[str, Any] = {
             "file": rel, "url": gdocs.tab_url(master, tab) if master else None,
             "state": state, "count": len(rows), "forms": rows,
+            # When the author's push last landed this tab (`gdocs.pushed_at`).
+            "pushed_at": gdocs.pushed_at(db, manuscript, [rel]),
             "origins": sorted({r["origin"] for r in rows}),
             "others": others,
             "undecided": sum(1 for r in rows if r["found"] and not r["ruling"]),
@@ -320,13 +378,48 @@ def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
 
 # ----------------------------------------------------------------- ruling
 
+def _span_of_passage(text: str, prefix: str, suffix: str
+                     ) -> tuple[str, dict | None]:
+    """The form's own words out of an edit of its whole passage: `text`
+    with the passage's unchanged `prefix` and `suffix` taken off, and None.
+    An edit that also changes words before or after the span (author's ask
+    2026-11-21) widens the form to the whole passage: the words are the
+    whole new passage, and the context {head, tail} it replaces besides the
+    span is returned, for the merge to take out once the form has landed."""
+    head, tail = prefix.lstrip(), suffix.rstrip()
+    if text.startswith(head):
+        rest = text[len(head):]
+        if rest.endswith(tail):
+            return (rest[:len(rest) - len(tail)] if tail else rest), None
+    return text, {"head": head, "tail": tail}
+
+
+def _overlapping_form(db: Database, thread: dict, context: dict) -> str | None:
+    """The old words of another open form of the same file that lie in the
+    passage a widened edit rewrites, or None. Such an edit is turned down:
+    its words would overwrite that form's span."""
+    rows = db.all("SELECT id, proposed_old FROM doc_threads WHERE "
+                  "manuscript_id = ? AND file = ? AND state = 'written' "
+                  "AND id != ?", (thread["manuscript_id"], thread["file"],
+                                  thread["id"]))
+    for row in rows:
+        old = row["proposed_old"] or ""
+        if old and (old in context["head"] or old in context["tail"]):
+            return old
+    return None
+
+
 def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
-           seen: str | None, text: str | None = None) -> dict:
+           seen: str | None, text: str | None = None,
+           prefix: str | None = None, suffix: str | None = None) -> dict:
     """Hold a ruling on one open form until its file is merged. `verdict`
     is accept, edit or decline, or clear to take a ruling back. `seen` is
     the green half as the page showed it; merging stops if the tab no
     longer reads so. An edit's `text` is one paragraph on one line, free
-    of the form markers. Nothing is written to the Doc or the file."""
+    of the form markers. When `prefix` and `suffix` are given, `text` is
+    the whole passage the card showed (prefix, new words, suffix), and the
+    form's new words are what lies between them. Nothing is written to the
+    Doc or the file."""
     row = db.one("SELECT * FROM doc_threads WHERE id = ? AND manuscript_id = ?",
                  (thread_id, manuscript["id"]))
     if row is None or row["origin_type"] not in PRODUCERS:
@@ -345,6 +438,7 @@ def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
     if seen is None:
         raise ValueError("this form is not in the tab, so the tab decides it "
                          "at merge; it takes no ruling here")
+    context = None
     if verdict == "edit":
         text = (text or "").strip()
         if not text:
@@ -352,6 +446,18 @@ def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
                              "Decline it")
         if "\n" in text:
             raise ValueError("the new text is one paragraph on one line")
+        if prefix is not None or suffix is not None:
+            text, context = _span_of_passage(text, prefix or "", suffix or "")
+            if not text.strip():
+                raise ValueError("an edit needs text; to turn the form down, "
+                                 "Decline it")
+            if context:
+                other = _overlapping_form(db, thread, context)
+                if other:
+                    raise ValueError(
+                        "the edit changes words of another open form in this "
+                        f"paragraph (“{clamp(other)}”); rule on that form "
+                        "first, or keep this edit to this form's own words")
         form_grammar.assert_no_pending_markers("", text)
         if text == seen:
             verdict = "accept"
@@ -362,6 +468,8 @@ def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
                              "write your own")
     ruling = {"verdict": verdict, "seen": seen, "at": now_iso(),
               "text": text if verdict == "edit" else None}
+    if verdict == "edit" and context:
+        ruling["context"] = context
     meta[RULING_KEY] = ruling
     db.update("doc_threads", thread_id, {"metadata": json.dumps(meta)})
     return {"id": thread_id, "ruling": ruling}
@@ -392,19 +500,24 @@ def older_version_of(db: Database, manuscript: dict, rel: str, doc: str,
     target = gdocs.text_hash(doc)
     if target == gdocs.text_hash(local):
         return None
-    rows = db.all(
-        "SELECT version_no, json_extract(files, ?) AS text FROM "
-        "manuscript_versions WHERE manuscript_id = ? ORDER BY version_no DESC",
-        ('$."' + rel.replace('"', '\\"') + '"', manuscript["id"]))
-    for row in rows:
-        raw = row["text"]
+    from . import revisions
+
+    # Newest first; equal hashes are equal texts, so each distinct text is
+    # read and tried once, and the newest version holding it answers.
+    tried: set[str] = set()
+    for version_no, digest in revisions.file_history(db, manuscript["id"],
+                                                     rel):
+        if digest in tried:
+            continue
+        tried.add(digest)
+        raw = revisions.text_of(db, digest)
         if not raw:
             continue
         normalized = normalize_markdown(raw)
         for text in (strip_embed_lines(normalized), normalized,
                      strip_embed_lines(raw), raw):
             if gdocs.text_hash(text) == target:
-                return row["version_no"]
+                return version_no
     return None
 
 
@@ -460,7 +573,8 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
         return result
 
     if not threads:
-        return stop("none", f"{rel} has no open forms")
+        return stop("none", "nothing to merge: its forms were already "
+                    "resolved elsewhere")
     view = gdocs.doc_three_way(db, manuscript, rel, service, docs_service)
     if view["state"] == "conflict":
         return stop("conflict",
@@ -542,6 +656,16 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
         for k in ("accepted", "modified", "declined"):
             result[k] += done.get(k) or 0
 
+    unwidened = _take_out_widened_context(path, threads, pairs)
+    if unwidened:
+        result["warnings"].append(
+            f"{len(unwidened)} edit(s) that changed words around their form "
+            f"landed, but the old surrounding words could not be found to "
+            f"take out, so nothing was pushed; fix the passage by hand: "
+            + "; ".join("«" + clamp(t) + "»" for t in unwidened))
+        result["message"] = f"{rel}: landed, but a widened edit needs a hand fix"
+        return result
+
     after = path.read_text(encoding="utf-8") if path.exists() else ""
     kept, put_back, missing = keep_embeds(before, after,
                                           Path(manuscript["path"]))
@@ -578,6 +702,29 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
                          + ("" if result["pushed"] else "; the tab was not "
                             "brought up to the file"))
     return result
+
+
+def _take_out_widened_context(path: Path, threads: list[dict],
+                              pairs: dict) -> list[str]:
+    """A widened edit lands as the whole new passage in place of the span,
+    so the file reads head + passage + tail; leave the passage alone.
+    Returns the passages whose old surroundings were not found."""
+    widened = [ruling_of(t) for t in threads if t["id"] in pairs
+               and ruling_of(t) and (ruling_of(t).get("context"))
+               and ruling_of(t)["verdict"] == "edit"]
+    if not widened or not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8")
+    lost = []
+    for ruling in widened:
+        ctx, passage = ruling["context"], ruling["text"]
+        needle = ctx["head"] + passage + ctx["tail"]
+        if needle in text:
+            text = text.replace(needle, passage, 1)
+        else:
+            lost.append(passage)
+    path.write_text(text, encoding="utf-8")
+    return lost
 
 
 def _land_filter(db: Database, manuscript: dict, rel: str, name: str,
@@ -1006,6 +1153,241 @@ def enqueue(key: tuple, file: str, run_one, start: bool = True) -> dict:
     return queue_status(key)
 
 
+# --------------------------------------------------------------- accept all
+
+def accept_all(db: Database, manuscript: dict, file: str,
+               forms: list[dict]) -> dict:
+    """Accept every form the page showed under To rule in `file`, each
+    through `decide` as a single Accept is: `forms` is [{id, seen}], `seen`
+    the green half as the page showed it. Nothing is merged. A form that
+    no longer takes a ruling (merged meanwhile, not in the tab) is named
+    under `errors`; the rest are still ruled."""
+    ruled: dict[str, dict] = {}
+    errors: dict[str, str] = {}
+    for f in forms:
+        tid = str(f.get("id") or "")
+        row = db.one("SELECT file FROM doc_threads WHERE id = ? AND "
+                     "manuscript_id = ?", (tid, manuscript["id"]))
+        if row is None or row["file"] != file:
+            errors[tid] = f"no open form {tid} in {file}"
+            continue
+        try:
+            ruled[tid] = decide(db, manuscript, tid, "accept",
+                                f.get("seen"))["ruling"]
+        except (LookupError, ValueError) as err:
+            errors[tid] = str(err)
+    return {"file": file, "accepted": len(ruled), "rulings": ruled,
+            "errors": errors}
+
+
+# ------------------------------------------------------- cached listing
+# Reading the forms means exporting the whole master Doc: seconds. So the
+# server keeps the last listing per manuscript and a background thread
+# reads it again about once a minute, at once when kicked (after a merge
+# here, or when asked by the page), and within seconds when the database
+# shows forms pushed or settled by another process (`filter push`,
+# `revise stage`, a CLI resolve): `_fingerprint` is a local query, no
+# Google call. The page gets the cache at once with its age. A ruling
+# made since the read is laid over the cache on every read
+# (`_overlay`), so rulings never wait for Google.
+
+REFRESH_EVERY = 60.0   # seconds between background reads of the Doc
+WATCH_EVERY = 5.0      # seconds between the database's cheap checks
+_CACHE: dict[tuple, dict] = {}
+_CLOCK = threading.Lock()
+
+
+def _entry(key: tuple) -> dict:
+    with _CLOCK:
+        return _CACHE.setdefault(key, {
+            "data": None, "at": None, "mono": 0.0, "fp": None,
+            "error": None, "refreshing": False, "thread": None,
+            "kick": threading.Event()})
+
+
+def _fingerprint(db: Database, manuscript: dict) -> str:
+    """What the listing depends on locally: the threads' states and
+    files, and the tabs' push stamps. Rulings are left out (laid over)."""
+    rows = db.all("SELECT state, file, COUNT(*) AS n, MAX(created_at) AS c "
+                  "FROM doc_threads WHERE manuscript_id = ? "
+                  "GROUP BY state, file ORDER BY state, file",
+                  (manuscript["id"],))
+    stamps = {k: v.get("pushed_at") for k, v in
+              gdocs.doc_status(db, manuscript).items() if isinstance(v, dict)}
+    return json.dumps([[tuple(r) for r in rows], stamps], sort_keys=True,
+                      default=str)
+
+
+def _read_listing(session, db: Database, manuscript: dict) -> dict:
+    if not gdocs.doc_status(db, manuscript).get("_master_id"):
+        return listing(db, manuscript, None, None)
+    _config, service, docs_service = session._doc_services()
+    return listing(db, manuscript, service, docs_service)
+
+
+def _store(key: tuple, data: dict, db: Database, manuscript: dict) -> dict:
+    e = _entry(key)
+    fp = _fingerprint(db, manuscript)
+    with _CLOCK:
+        e.update(data=data, at=now_iso(), mono=time.monotonic(), fp=fp,
+                 error=None)
+    return data
+
+
+def _overlay(db: Database, manuscript: dict, data: dict) -> dict:
+    """The cached listing with each form's ruling as held now; a form
+    merged or withdrawn since the read is left out."""
+    out = json.loads(json.dumps(data))
+    ids = [f["id"] for g in out["files"] for f in g["forms"]]
+    now: dict[str, dict] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        for r in db.all("SELECT id, state, metadata FROM doc_threads WHERE "
+                        f"id IN ({', '.join('?' for _ in part)})",
+                        tuple(part)):
+            now[r["id"]] = dict(r)
+    files = []
+    for g in out["files"]:
+        g["forms"] = _ruled_neighbours(
+            [_apply_ruling(f, ruling_of(now[f["id"]]))
+             for f in g["forms"]
+             if now.get(f["id"], {}).get("state") == "written"])
+        g["count"] = len(g["forms"])
+        g["undecided"] = sum(1 for f in g["forms"]
+                             if f["found"] and not f["ruling"])
+        g["invalid"] = sum(1 for f in g["forms"] if not f["found"])
+        if g["forms"] or g.get("state") == "conflict":
+            files.append(g)
+    out["files"] = files
+    out["total"] = sum(g["count"] for g in files)
+    return out
+
+
+def refresh_cache(key: tuple, db: Database, manuscript: dict, read) -> None:
+    """Read the listing again (`read(db)`) into the cache; an error is
+    kept beside the last good listing, never over it."""
+    e = _entry(key)
+    with _CLOCK:
+        e["refreshing"] = True
+    try:
+        _store(key, read(db), db, manuscript)
+    except Exception as err:  # noqa: BLE001 — shown on the page
+        with _CLOCK:
+            e["error"] = f"{type(err).__name__}: {err}"
+            e["mono"] = time.monotonic()
+    finally:
+        with _CLOCK:
+            e["refreshing"] = False
+
+
+def kick(key: tuple) -> None:
+    """Ask the background thread (if running) to read the Doc now."""
+    with _CLOCK:
+        e = _CACHE.get(key)
+    if e is not None:
+        e["kick"].set()
+
+
+def _watch(key: tuple, manuscript: dict, read, open_db) -> None:
+    e = _entry(key)
+    db = open_db()
+    while True:
+        kicked = e["kick"].wait(WATCH_EVERY)
+        with _CLOCK:
+            if kicked:
+                # Say a read is under way before the kick is cleared, so
+                # the page never sees neither.
+                e["refreshing"] = True
+            e["kick"].clear()
+        try:
+            due = (kicked or e["data"] is None
+                   or time.monotonic() - e["mono"] >= REFRESH_EVERY
+                   or _fingerprint(db, manuscript) != e["fp"])
+        except Exception:  # noqa: BLE001 — try again on the next tick
+            due = False
+        if due:
+            refresh_cache(key, db, manuscript, read)
+
+
+def start_watch(key: tuple, manuscript: dict, read, open_db) -> None:
+    """Start the manuscript's background reader once (a daemon thread with
+    its own database connection)."""
+    e = _entry(key)
+    with _CLOCK:
+        if e["thread"] is not None:
+            return
+        e["thread"] = threading.Thread(
+            target=_watch, args=(key, manuscript, read, open_db),
+            daemon=True, name=f"forms-cache-{key[1]}")
+        e["thread"].start()
+
+
+def cached_listing(key: tuple, db: Database, manuscript: dict, read, *,
+                   refresh: bool = False, now: bool = False,
+                   watch: bool = True, open_db=None) -> dict:
+    """The page's read: the cached listing with rulings laid over it,
+    `cached_at` and `age` (seconds), and `refreshing`. With no cache yet
+    it reads at once. `refresh` asks the background thread to read
+    again; `now` reads at once (after a conflict choice, which the
+    cache does not lay over). `watch` starts that thread when it is not running."""
+    e = _entry(key)
+    if watch:
+        start_watch(key, manuscript, read,
+                    open_db or (lambda: api.open_db(key[0])))
+    if now or e["data"] is None:
+        refresh_cache(key, db, manuscript, read)
+        if e["data"] is None:
+            raise ValueError(e["error"] or "the forms could not be read")
+    elif refresh:
+        e["kick"].set()
+    with _CLOCK:
+        data, at, mono = e["data"], e["at"], e["mono"]
+        refreshing = e["refreshing"] or e["kick"].is_set()
+        error = e["error"]
+    out = _overlay(db, manuscript, data)
+    out.update(cached_at=at, age=round(time.monotonic() - mono, 1),
+               refreshing=refreshing, refresh_error=error)
+    return out
+
+
+def warm(workspace: str | None, name: str | None) -> None:
+    """Start the background reader for the server's manuscript when the
+    server starts, so the forms are ready before the page is opened."""
+    from . import audiobook
+
+    session = audiobook.session(workspace, name)
+    m = session.manuscript
+    start_watch((workspace, m["name"]), m,
+                lambda tdb: _read_listing(session, tdb, m),
+                lambda: api.open_db(workspace))
+
+
+def warm_all(workspace: str | None) -> list[str]:
+    """Start the background reader for every manuscript with forms open
+    in its Doc (a `written` thread), not only the server's own, so whichever
+    manuscript the author opens on the page is already read. Returns the
+    names started."""
+    db = api.open_db(workspace)
+    try:
+        names = [r["name"] for r in db.all(
+            "SELECT DISTINCT m.name FROM manuscripts m "
+            "JOIN doc_threads t ON t.manuscript_id = m.id "
+            "WHERE t.state = 'written' ORDER BY m.name")]
+    finally:
+        try:
+            db.close()
+        except Exception:  # noqa: BLE001
+            pass
+    started = []
+    for name in names:
+        try:
+            warm(workspace, name)
+            started.append(name)
+        except Exception as err:  # noqa: BLE001 — that one reads on demand
+            print(f"  merge forms: background reading for {name} not started ({err})")
+    return started
+
+
 def dispatch(method: str, params: dict[str, Any],
              workspace: str | None = None) -> dict:
     """The page's API (`/api/forms`): list, decide, merge (at once),
@@ -1022,27 +1404,46 @@ def dispatch(method: str, params: dict[str, Any],
     db = session._thread_db()
     try:
         if method == "list":
-            if not gdocs.doc_status(db, manuscript).get("_master_id"):
-                return listing(db, manuscript, None, None)
-            _config, service, docs_service = session._doc_services()
-            return listing(db, manuscript, service, docs_service)
+            if params.get("cached"):
+                # The page: the cached listing at once, its age, and (with
+                # `refresh`) a background re-read it polls for.
+                return cached_listing(
+                    (workspace, manuscript["name"]), db, manuscript,
+                    lambda tdb: _read_listing(session, tdb, manuscript),
+                    refresh=bool(params.get("refresh")),
+                    now=bool(params.get("now")))
+            return _store((workspace, manuscript["name"]),
+                          _read_listing(session, db, manuscript), db,
+                          manuscript)
+        if method == "summary":
+            return summary(db, manuscript)
         if method == "decide":
             return decide(db, manuscript, str(params["id"]),
                           str(params["verdict"]), params.get("seen"),
-                          params.get("text"))
+                          params.get("text"), params.get("prefix"),
+                          params.get("suffix"))
+        if method == "accept_all":
+            return accept_all(db, manuscript, str(params["file"]),
+                              params.get("forms") or [])
         if method == "merge":
             config, service, docs_service = session._doc_services()
-            return merge(db, manuscript, str(params["file"]), service,
-                         docs_service, config)
+            try:
+                return merge(db, manuscript, str(params["file"]), service,
+                             docs_service, config)
+            finally:
+                kick((workspace, manuscript["name"]))
         if method == "settle":
             return settle(db, manuscript, str(params["file"]),
                           str(params["region"]), str(params["verdict"]),
                           params.get("text"))
         if method == "land":
             config, service, docs_service = session._doc_services()
-            return land_conflict(db, manuscript, str(params["file"]),
-                                 params.get("key"), service, docs_service,
-                                 config)
+            try:
+                return land_conflict(db, manuscript, str(params["file"]),
+                                     params.get("key"), service,
+                                     docs_service, config)
+            finally:
+                kick((workspace, manuscript["name"]))
         key = (workspace, manuscript["name"])
         if method == "enqueue":
             seen_key = params.get("key")
@@ -1052,11 +1453,15 @@ def dispatch(method: str, params: dict[str, Any],
                 # The worker's own thread: its own database connection.
                 tdb = session._thread_db()
                 config, service, docs_service = session._doc_services()
-                if conflict:
-                    return land_conflict(tdb, manuscript, file, seen_key,
-                                         service, docs_service, config)
-                return merge(tdb, manuscript, file, service, docs_service,
-                             config)
+                try:
+                    if conflict:
+                        return land_conflict(tdb, manuscript, file, seen_key,
+                                             service, docs_service, config)
+                    return merge(tdb, manuscript, file, service,
+                                 docs_service, config)
+                finally:
+                    # A merge changes the tab and the forms: read again.
+                    kick(key)
             return enqueue(key, str(params["file"]), run_one)
         if method == "queue":
             return queue_status(key)

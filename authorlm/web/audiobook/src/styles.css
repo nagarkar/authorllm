@@ -97,6 +97,7 @@ footer.player{position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(-
 footer.player.on{background:var(--chip)}
 .player-row{display:flex;gap:8px;align-items:center;margin-bottom:4px;max-width:640px;margin-inline:auto}
 .player-row .now{flex:1;color:var(--band);font-size:18px}
+.player-stuck{display:flex;gap:8px;align-items:center;max-width:640px;margin:0 auto 4px;font-size:14px;color:var(--bad,#b00020)}
 .nav{font:inherit;font-size:16px;min-height:38px;padding:4px 12px;border-radius:999px;border:1.5px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
 .nav:disabled{opacity:.35}
 footer audio{max-width:640px;display:block;margin:0 auto}
@@ -223,8 +224,6 @@ footer audio{max-width:640px;display:block;margin:0 auto}
 .md-raw{box-sizing:border-box;width:100%;min-height:60vh;font:14px/1.5 ui-monospace,Menlo,monospace;padding:10px;border-radius:10px;border:1px solid var(--focus);background:var(--ground);color:var(--ink)}
 .md-note{margin-top:6px}
 
-/* The page's own pages, first thing in the header (author's ask). */
-.top-nav{margin:0 0 8px;flex-wrap:wrap}
 .listen{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 10px 0}
 .listen audio{flex:1 1 16rem;min-width:0}
 
@@ -241,7 +240,353 @@ footer audio{max-width:640px;display:block;margin:0 auto}
 .forms-merge{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px}
 .forms-result{margin:10px 0 0;padding:8px 12px;border-radius:10px;font-size:14px}
 .forms-result.ok{background:var(--good-soft);color:var(--ink)}
+.forms-result.note{background:var(--chip);color:var(--muted)}
 .forms-result.bad{background:var(--bad-soft);color:var(--ink)}
 .forms-result ul{margin:6px 0 0;padding-left:18px}
 .forms-diff pre{white-space:pre-wrap;word-break:break-word;font-size:13px;background:var(--ground);border:1px solid var(--line);border-radius:8px;padding:8px;margin:4px 0 8px;max-height:40vh;overflow:auto}
 a.pill{text-decoration:none;display:inline-flex;align-items:center}
+.forms-results>summary{cursor:pointer;font-weight:600;list-style:none;overflow-wrap:anywhere}
+.forms-results>summary::-webkit-details-marker{display:none}
+.forms-results>summary::after{content:" ▸"}
+.forms-results[open]>summary::after{content:" ▾"}
+.forms-results.has-bad>summary{color:var(--bad)}
+.forms-result{overflow-wrap:anywhere}
+.forms-pushed{font-size:13px}
+.listen-voice{display:block;margin:0 0 10px;font-size:14px}.listen-voice select{margin-left:6px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--ground);color:var(--ink);font:inherit}
+html.typing header{display:none}
+html.typing textarea:focus{resize:none;scroll-margin-top:0}
+/* While typing on a phone nothing pinned may sit over the box's own
+   buttons (owner, 2026-11-28: the accepted-fixes bar "is overlaid on top
+   ... preventing me from scrolling down to the apply my edits button"):
+   pinned bars scroll with the page and the player hides. */
+html.typing .bar.confirm,html.typing .lint-legacy.bar.confirm{position:static}
+html.typing footer.player,html.typing .wb-footer{display:none}
+.page-volume{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:14px}.page-volume input{flex:1 1 auto;accent-color:var(--band-ink)}
+/* Header drop-downs keep a modest width and cut long names short; the
+   phone's own picker shows the whole name when opened (2026-11-21). */
+header select{flex:0 1 auto;width:auto;max-width:min(15rem,58vw);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+header .bar{flex-wrap:wrap}
+.para-nav{display:inline-flex;align-items:center;gap:4px;margin-left:auto}
+.para-nav .chip{min-width:36px;padding:6px 8px}
+header select.para-pick{flex:0 0 auto;max-width:5.5rem;min-height:36px;padding:4px 6px}
+header .bar:has(.para-nav) select[aria-label="Chapter"]{max-width:40vw}
+header .bar:has(.para-nav){flex-wrap:nowrap}
+.para-nav .chip{min-width:32px;padding:4px 6px}
+header select.para-pick{max-width:4.6rem}
+#new-build{position:fixed;left:12px;right:12px;top:calc(8px + env(safe-area-inset-top));z-index:60;padding:12px 14px;border:0;border-radius:12px;background:var(--yellow);color:#222;font:inherit;font-weight:700;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+/* Header rows (2026-11-21): selects share their row, truncating. */
+header .bar.hrow{flex-wrap:nowrap}
+header .hrow select{flex:1 1 0;min-width:0;max-width:none}
+header .hrow select.voice-pick{flex:0 1 38%}
+header .hrow .page-volume{flex:1 1 0;margin:0;min-width:0}
+header .hrow.actions{justify-content:space-between}
+header .hrow.actions .para-nav{margin:0}
+header .bar:has(.para-nav) select[aria-label="Chapter"]{max-width:none}
+
+/* The header's one bar (App.tsx): the view menu, the manuscript, the speaker. */
+.topbar{display:flex;gap:8px;align-items:center;min-width:0}
+.topbar .brand-icon{margin-right:0;flex:0 0 auto}
+.view-pick{flex:0 1 auto;min-width:0;min-height:44px;padding:8px 12px;border:0;border-radius:10px;background:var(--band-ink);color:var(--band);font:inherit;font-weight:700;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.view-pick:focus-visible{outline:2px solid var(--band-ink);outline-offset:2px}
+header .topbar select.ms-pick{flex:1 1 0;min-width:0;max-width:12rem}
+.topbar .pop-wrap{position:relative;margin-left:auto;flex:0 0 auto}
+.chip.icon{min-width:44px;min-height:44px;padding:0;font-size:18px}
+.pop-backdrop{position:fixed;inset:0;z-index:39}
+.popover{position:absolute;right:0;top:calc(100% + 8px);z-index:40;width:min(20rem,calc(100vw - 24px));display:grid;gap:10px;padding:12px 14px;border-radius:12px;background:var(--panel);color:var(--ink);border:1px solid var(--line);box-shadow:0 12px 32px rgba(0,0,0,.3)}
+.pop-row{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+header .popover select{width:100%;max-width:none;flex:none;background:var(--ground);color:var(--ink);border:1.5px solid var(--line)}
+.popover .page-volume{margin:0;color:var(--ink)}
+.popover .page-volume input{accent-color:var(--band)}
+.pop-note{font-size:12px;color:var(--muted)}
+.sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(20,10,30,.55);display:flex;align-items:flex-start;justify-content:center;padding:max(10px,env(safe-area-inset-top)) 10px 10px}
+.sheet{width:min(30rem,100%);max-height:calc(100dvh - 20px);overflow:auto;display:grid;gap:4px;padding:10px;border-radius:14px;background:var(--panel);color:var(--ink);box-shadow:0 18px 50px rgba(0,0,0,.35)}
+.sheet-head{display:flex;gap:10px;align-items:center;padding:2px 4px 6px}
+.sheet-head .display{flex:1 1 auto;font-size:17px;color:var(--band)}
+.sheet-head .close{font:inherit;font-size:18px;min-width:44px;min-height:44px;border:0;border-radius:10px;background:var(--chip);color:var(--ink);cursor:pointer}
+.sheet-note{font-size:12px;color:var(--muted);padding:0 4px 6px}
+.sheet-item{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;min-height:48px;padding:8px 12px;border:0;border-radius:10px;background:transparent;color:var(--ink);font:inherit;text-align:left;text-decoration:none;cursor:pointer}
+.sheet-item b{font-size:16px}
+.sheet-item span{font-size:13px;color:var(--muted);font-weight:600}
+.sheet-item:hover{background:var(--chip)}
+.sheet-item.on{background:var(--band);color:#fff}
+.sheet-item.on span{color:rgba(255,255,255,.85)}
+
+/* Filters and lenses (FiltersLenses.tsx) */
+.runs-find{box-sizing:border-box;width:100%;min-height:44px;margin-top:8px;padding:8px 10px;font:inherit;font-size:15px;border-radius:10px;border:1px solid var(--line);background:var(--ground);color:var(--ink)}
+.runs-group-title{margin:14px 0 4px;font-size:12px;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
+.runs-item{display:flex;flex-wrap:wrap;gap:4px;align-items:stretch;border-top:1px solid var(--line)}
+.runs-item.on{background:var(--chip);border-radius:8px}
+.runs-tick{display:flex;align-items:center;justify-content:center;flex:0 0 44px;min-height:44px;cursor:pointer}
+.runs-tick input,.runs-tab input{width:20px;height:20px;accent-color:var(--band)}
+.runs-open{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:8px 6px;border:0;background:transparent;color:var(--ink);font:inherit;text-align:left;cursor:pointer}
+.runs-open .badge{align-self:flex-start}
+.runs-name{font-weight:700;font-size:15px;color:var(--ink);text-transform:none;letter-spacing:0;overflow-wrap:anywhere}
+.runs-purpose{font-size:14px;font-weight:600}
+.runs-editor{flex:1 1 100%;min-width:0;box-sizing:border-box;padding:8px 10px 12px;border-top:1px dashed var(--line)}
+.runs-editor .runs-close{margin-left:auto}
+.runs-dirty{background:var(--warn-soft);color:var(--warn)}
+.runs-path{overflow-wrap:anywhere;margin:6px 0}
+.runs-text{min-height:50vh;margin-top:8px}
+.runs-tabs{display:flex;flex-direction:column;margin-top:8px}
+.runs-tab{display:flex;gap:10px;align-items:flex-start;padding:8px 2px;border-top:1px solid var(--line);cursor:pointer}
+.runs-tab input{flex:0 0 20px;margin-top:2px}
+.runs-tab.blocked .runs-name{color:var(--muted)}
+.runs-tab-body{min-width:0}
+.runs-tab-body .moved{display:block}
+.runs-road{margin-top:12px}
+.runs-road code,.runs .muted code{font:12px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.runs .bar.confirm.runs-confirm{position:static;margin:10px 0 0}
+.runs-confirm .moved{display:block}
+.runs-skip{display:flex;flex-direction:column;gap:4px;margin:8px 0}
+.runs-skip input{width:100%;max-width:640px;box-sizing:border-box}
+.runs-request{padding:10px 0;border-top:1px solid var(--line)}
+.runs-request:first-of-type{border-top:0}
+.runs-commands{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,Menlo,monospace;margin:6px 0}
+/* The Lint view of the Filters page (Lint.tsx). */
+.runs-views{margin:10px 12px 0}
+.lint .card{min-width:0}
+/* A long word (a file path in "Left out as legitimate uses … listed in <path>") wraps instead of widening the page on a phone (owner, 2026-11-28: "The app width has suddenly reduced on the phone"). */
+.lint p,.lint .bar span,.wf-lint p,.wf-lint .bar span{overflow-wrap:anywhere}
+.lint-rules{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:10px}
+.lint-rules .runs-group-title{flex:1 1 100%;margin:4px 0 0}
+.lint-chips{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+.lint-chips label.pill{display:inline-flex;align-items:center}
+.lint-hide{position:absolute;opacity:0;width:1px;height:1px}
+.lint-tabs{max-height:40vh;overflow:auto}
+.lint-finding p{overflow-wrap:anywhere}
+.lint-quote{font-style:italic;color:var(--muted)}
+.lint-where{margin:6px 0}
+.lint-place{font-size:14px}
+.lint-para{margin:4px 0;padding:8px 10px;border-left:3px solid var(--line);white-space:pre-wrap;overflow-wrap:anywhere}
+.lint-para mark{padding:0 2px;border-radius:2px}
+.wf-lint .lint .card{margin-left:0;margin-right:0}
+.lint-text{min-height:8rem;margin-top:8px;width:100%;box-sizing:border-box}
+.lint-typed{flex:1 1 12rem;margin-top:0}
+.lint-word,.lint-tab-out{border-top:1px solid var(--line);padding:8px 0}
+.lint-pair{margin-top:8px;font-size:14px;overflow-wrap:anywhere}
+.lint-diff{margin:2px 0 0;line-height:1.5}
+.lint-diff del{background:var(--bad-soft);color:var(--bad);text-decoration:line-through;padding:0 2px;border-radius:3px}
+.lint-diff ins{background:var(--good-soft);color:var(--good);text-decoration:none;font-weight:700;padding:0 2px;border-radius:3px}
+.lint-preview{margin-top:10px;padding:10px 12px;border-radius:12px;border:2px solid var(--yellow);background:var(--panel)}
+.lint-outcome,.lint-sync{margin:6px 0}
+.lint-outcome .devedit-actions,.lint-sync .pill{display:inline-flex;margin-left:8px;vertical-align:middle}
+.lint-batch{border-top:1px solid var(--line);padding:8px 0}
+.lint-batch summary{cursor:pointer}
+.lint .bar.confirm.runs-confirm{flex-wrap:wrap}
+.lint-legacy.bar.confirm{position:sticky;bottom:8px;top:auto;z-index:5}
+.lint .btn{white-space:normal;text-align:left;max-width:100%}
+
+/* Style laws (StyleLaws.tsx): a manuscript's laws by level. */
+.sl{padding:0 0 4rem}
+.sl-pick,.sl-tools{display:flex;gap:8px;flex-wrap:wrap;margin:12px 10px 0}
+.sl select{flex:1 1 12rem;background:var(--panel);color:var(--ink);border:1.5px solid var(--line)}
+.sl input[type=search],.sl-panel input{flex:1 1 12rem;min-width:0;min-height:44px;font:inherit;font-size:15px;padding:8px 10px;border-radius:10px;border:1.5px solid var(--line);background:var(--panel);color:var(--ink)}
+.sl-tools select{flex:0 1 9rem}
+.sl-check{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--muted)}
+.sl-sizes{background:var(--panel);border:1px solid var(--line);border-radius:12px;margin:12px 10px 0;padding:10px 14px;font-size:14px}
+.sl-sizes>summary{cursor:pointer}
+.sl-tables{display:grid;grid-template-columns:1fr;gap:10px;margin-top:8px;align-items:start}
+@media (min-width:600px){.sl-tables{grid-template-columns:1fr 1fr}}
+.sl-tables table{border-collapse:collapse;width:100%;max-width:480px;font-size:13px;font-variant-numeric:tabular-nums}
+.sl-tables th,.sl-tables td{padding:3px 6px;border-bottom:1px solid var(--line);text-align:right}
+.sl-tables th:first-child{text-align:left;font-weight:600;overflow-wrap:anywhere}
+.sl-raw{margin-top:8px}
+.sl-raw pre{white-space:pre-wrap;word-break:break-word;font-size:12px;background:var(--ground);border:1px solid var(--line);border-radius:8px;padding:8px;max-height:50vh;overflow:auto}
+.sl-hint{margin:6px 0 0;font-size:13px;color:var(--muted)}
+.sl>.sl-hint{margin:10px 14px 0}
+.sl-note{margin:10px 12px 0;padding:8px 12px;border-radius:10px;background:var(--good-soft);color:var(--ink);font-size:14px}
+.sl-group{margin:18px 14px 0;font-size:15px;color:var(--band);text-transform:uppercase;letter-spacing:.4px}
+.sl-group span{color:var(--muted);text-transform:none;letter-spacing:0;font-weight:600;font-size:13px}
+.sl-add-open{margin:12px 10px 0;width:calc(100% - 20px)}
+.sl-add,.sl-edit{display:grid;gap:8px}
+.sl-edit{margin-top:8px}
+.sl textarea{width:100%;resize:vertical;font:inherit;font-weight:500;font-size:16px;line-height:1.45;padding:8px 10px;border-radius:10px;border:1.5px solid var(--line);background:var(--ground);color:var(--ink)}
+.sl textarea:focus-visible,.sl input:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.sl-add ul{margin:4px 0 0;padding-left:18px}
+.sl-law .card-head{text-transform:none;letter-spacing:0}
+.sl-level{color:var(--band);font-weight:700}
+.sl-id{font-family:ui-monospace,Menlo,monospace;font-weight:500;font-size:12px}
+.sl-statement{white-space:pre-wrap}
+.sl-notes{margin:6px 0 0;font-size:14px;color:var(--muted);white-space:pre-wrap;font-weight:500}
+.sl-why{margin-top:6px;font-size:13px;color:var(--warn)}
+.sl-law.displaced .sl-statement{text-decoration:line-through;opacity:.6}
+.sl-law.displaced{margin-left:28px;border-style:dashed}
+.sl-law.retired{opacity:.7}
+.sl-law.retired .sl-statement{text-decoration:line-through}
+.sl-actions .btn{min-height:40px;padding:6px 12px;font-size:14px}
+.sl-panel{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.sl-panel .btn{min-height:44px}
+.sl-history{margin:8px 0 0;padding-left:20px;font-size:13px;color:var(--muted)}
+.sl-history li{margin-top:4px}
+.sl-was{margin-top:2px;overflow-wrap:anywhere}
+.sl .chip.sl-restore{min-height:28px;padding:2px 10px;margin-left:6px;border-color:var(--line);color:var(--band)}
+@media (max-width:480px){.sl-law.displaced{margin-left:18px}}
+/* Workflows (Workflows.tsx) */
+/* The essay, instance and step drop-downs, one panel at the top. */
+.wf-nav{display:grid;gap:8px}
+.wf-nav-row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.wf-field{display:grid;gap:2px;min-width:0;font-size:12px;color:var(--muted);letter-spacing:.3px;text-transform:uppercase}
+.wf .wf-nav select{width:100%;max-width:none;min-height:44px;font-size:15px;font-weight:700;text-transform:none;letter-spacing:0}
+.wf-nav details>summary,.wf-start>summary{cursor:pointer;color:var(--muted);font-size:13px}
+.wf-usage p{margin:4px 0;font-size:13px;color:var(--muted)}
+.wf-start{border-top:1px solid var(--line);padding-top:8px}
+.wf-start[open]>summary{margin-bottom:6px}
+.wf-start .pill.on{min-height:44px;padding:8px 18px;font-size:15px}
+@media (max-width:480px){.wf-nav-row{grid-template-columns:1fr}}
+.wf-continue{min-height:44px;padding:8px 16px;font-size:15px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf-gate{margin:2px 0}
+.wf-gate .pill.on{min-height:44px;padding:8px 18px;font-size:15px}
+.wf-reason{margin:8px 0 0;padding:8px 10px;border-left:4px solid var(--band);background:var(--ground);border-radius:6px;white-space:pre-line}
+.wf-said{margin:6px 0}
+.wf-brief .card-head .pill{margin-left:auto;min-height:40px}
+.wf-brief-text{white-space:pre-wrap;margin:6px 0}
+.wf-brief-edit{min-height:12em;line-height:1.45;resize:vertical}
+.wf-promote-row{padding:8px 0;border-top:1px solid var(--line)}
+.wf-promote .devedit-actions .pill{min-height:44px;padding:8px 18px}
+.wf-promote a{color:var(--focus)}
+.wf-brief .devedit-actions .pill{min-height:44px;padding:8px 18px}
+.wf-diff del.del{text-decoration:line-through}
+.wf-diff ins.add{text-decoration:none}
+/* The form edited in place (formMarks.ts): the diff's colours, the Doc's
+   brackets and the Markdown characters shown dimmed, never hidden. */
+.fm-edit{box-sizing:border-box;width:100%;min-height:3em;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--ground);color:var(--ink);overflow-wrap:anywhere;outline:none;cursor:text;-webkit-user-modify:read-write-plaintext-only}
+.fm-edit:focus{border-color:var(--focus);box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 30%,transparent)}
+.fm-br,.md-mk{opacity:.45}
+.fm-stray{color:var(--bad);font-weight:700}
+.md-h{font-weight:700;font-size:1.15em}
+.md-fn{font-size:.8em;color:var(--focus)}
+.md-fndef{font-size:.9em;color:var(--muted)}
+.wf-listen{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.wf-listen audio{width:100%}
+.wf-unit.pending{border-color:var(--band);border-width:2px}
+.wf-kind{margin:8px 0 2px}
+.wf-kind-tag{display:inline-block;font-size:12px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.wf-where{margin:4px 0;font-size:14px}
+.wf-placement{margin:6px 0;font-size:14px}
+.wf-change .devedit-diff{margin:4px 0}
+.wf-blurbs{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.wf-blurb{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:999px;padding:4px 6px 4px 10px;font-size:14px}
+.wf-blurb.hidden{opacity:.55}
+.wf-x{border:0;background:transparent;color:var(--muted);font:inherit;font-size:16px;cursor:pointer;padding:0 4px}
+.wf-input{flex:1 1 9rem;min-width:0;min-height:36px;font:inherit;font-size:14px;padding:6px 10px;border-radius:8px;border:1.5px solid var(--line);background:var(--panel);color:var(--ink)}
+.wf-input.wide{flex:2 1 14rem}
+.wf .card select{flex:0 1 auto;min-height:36px;font-size:14px;border:1.5px solid var(--line);background:var(--panel);color:var(--ink)}
+.wf-list{margin:6px 0;padding-left:1.2rem}
+.wf-rec{display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap;padding:6px 0;border-bottom:1px solid var(--line)}
+.wf-tier{font-size:12px;font-weight:700;text-transform:uppercase;padding:2px 8px;border-radius:999px;background:var(--ground);color:var(--ink)}
+.wf-tier.must{background:var(--bad-soft);color:var(--bad)}
+.wf-tier.should{background:#fff4d0;color:var(--yellow-ink)}
+.wf-tier.could{background:var(--good-soft);color:var(--good)}
+.wf-finding.ruled{opacity:.8}
+.wf-edited{font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--ground);color:var(--band);border:1px solid var(--band)}
+.wf-finding .card-head .wf-edit,.wf-keep .card-head .pill{margin-left:auto;min-height:40px}
+.wf-finding-edit{display:flex;flex-direction:column;gap:8px;margin:6px 0}
+.wf-finding-edit label{display:flex;flex-direction:column;gap:2px}
+.wf-finding-edit textarea,.wf-keep-item textarea{width:100%;box-sizing:border-box;line-height:1.45;resize:vertical;font-size:16px}
+.wf-finding-edit select{align-self:flex-start;min-height:40px}
+.wf-keep-item{display:flex;gap:6px;align-items:flex-start;margin:6px 0}
+.wf-keep-item .wf-x{min-width:40px;min-height:40px;font-size:20px}
+.wf-finding-edit .devedit-actions .pill,.wf-keep .devedit-actions .pill{min-height:44px;padding:8px 18px}
+.wf-check{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;padding:4px 0}
+.wf-pre{white-space:pre-wrap;font:inherit;font-size:14px}
+.wf-turn{border-top:1px solid var(--line);padding:4px 0}
+/* Talking with the engine under the letter or a unit (Workflows.tsx, Discussion). */
+.wf-discuss{border-top:1px solid var(--line);margin-top:8px;padding-top:4px}
+.wf-discuss .wf-turn p{white-space:pre-wrap;overflow-wrap:anywhere}
+.wf-discuss .wf-pending{border-left:3px solid var(--line);padding-left:8px}
+.wf-discuss .devedit-actions .pill{min-height:44px;padding:8px 18px}
+.wf-settings summary{cursor:pointer;color:var(--muted);font-size:13px;margin:6px 0}
+.wf-settings .devedit-actions{margin:6px 0}
+/* How construction will walk (WalkChoice): beside the On-to button, a full-width drop-down whose long plain labels wrap in the picker. */
+.wf-walk{display:grid;gap:6px;margin-top:8px}
+.wf .wf-nav .wf-walk select{font-weight:400;text-overflow:ellipsis}
+.wf-walk .devedit-actions .pill{min-height:44px}
+/* Revise the letter, the letter in force, start over (Workflows.tsx). */
+.wf-revise textarea,.wf-restart textarea{width:100%;box-sizing:border-box;line-height:1.45;resize:vertical;font-size:16px}
+.wf-revise .pill,.wf-restart .pill,.wf-in-force .pill,.wf-reopen .pill,.wf-again{min-height:44px;padding:8px 18px}
+.wf-restart{display:flex;flex-direction:column;gap:8px;margin:8px 0}
+.wf-restart .wf-input{flex:none;font-size:16px;min-height:44px}
+.wf-continues{margin:2px 0 6px}
+.wf-revised-line{margin:6px 0;font-weight:600}
+.wf-abandoned{margin:6px 0;color:var(--muted)}
+/* A finding's verdict, unmistakable: a filled line and a filled, ticked button. */
+.wf-verdict{display:inline-block;margin:4px 0;padding:4px 10px;border-radius:8px;font-weight:700;border:1.5px solid var(--line)}
+.wf-verdict.accept{background:var(--good);color:var(--panel);border-color:var(--good)}
+.wf-verdict.reject,.wf-verdict.defer{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.wf-verdict.open{color:var(--muted);font-weight:600}
+.pill.wf-chosen{font-weight:700;background:var(--good);color:var(--panel);border-color:var(--good)}
+.wf-all-decided{font-weight:700;margin:4px 0 8px}
+/* A section outside the present stage folds to one line (owner, 2026-11-29: "The letter should be collapsed so that I don't have to scroll through the whole thing"). */
+.wf-folded{padding:0}
+.wf-fold{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;width:100%;min-height:44px;padding:10px 14px;background:none;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.wf-fold-title{font-weight:600}
+.wf-fold-peek{flex:1 1 12em;min-width:0;overflow-wrap:anywhere}
+.wf-brief .card-head .wf-fold{width:auto;padding:0;min-height:40px}
+/* Workflow page, phone first (UX review): touch targets of at least 44px
+   (Apple HIG; Material asks 48dp for the hit area), inputs at 16px so iOS
+   does not zoom on focus, a visible focus ring on every control. */
+.wf .pill{min-height:44px;padding:8px 14px}
+.wf .wf-input,.wf .card select{min-height:44px;font-size:16px}
+.wf .wf-x{min-width:44px;min-height:44px}
+.wf details>summary{min-height:44px;display:flex;align-items:center;gap:6px}
+.wf details>summary::-webkit-details-marker{display:none}
+.wf details>summary::before{content:"▸";flex:none}
+.wf details[open]>summary::before{content:"▾"}
+.wf .pill:focus-visible,.wf .wf-fold:focus-visible,.wf .wf-x:focus-visible,.wf summary:focus-visible,.wf input:focus-visible,.wf textarea:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+/* The instance line: the engine and walk are words, not a shouted label. */
+.wf-head .card-head>.muted{text-transform:none;letter-spacing:0}
+/* The unit cards land below the sticky header when jumped to. */
+.wf-unit{scroll-margin-top:84px}
+.wf-progress{scroll-margin-top:84px}
+.wf-progress-count{color:var(--ink);font-size:15px}
+.wf-progress-bar{height:6px;margin:6px 0;border-radius:999px;background:var(--chip);overflow:hidden}
+.wf-progress-bar>span{display:block;height:100%;background:var(--band)}
+.wf-progress-how{margin-top:4px}
+/* The engine's Markdown, formatted. */
+.wf-md>:first-child{margin-top:0}.wf-md>:last-child{margin-bottom:0}
+.wf-md p,.wf-md ul,.wf-md ol{margin:6px 0}
+.wf-md ul,.wf-md ol{padding-left:1.3rem}
+.wf-md{overflow-wrap:anywhere}
+.wf-said .wf-md{margin-top:2px}
+.wf-walk-next .pill.on{min-height:48px;padding:8px 18px;font-size:15px}
+.wf-unit .devedit-actions>.pill.on:first-child{font-size:15px}
+.wf-note{margin:6px -14px 0}
+.wf-note>.wf-said{padding:0 14px}
+.wf-gate{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.wf-gate>.wf-walk{align-self:stretch}
+.wf-unit.next{border-color:var(--band);border-width:2px}
+/* A walk unit folded to one line: label, state, and a one-line peek. */
+.wf-unit-line .wf-fold{align-items:center}
+.wf-unit-line .state{margin-left:auto}
+.wf-unit-line .wf-line-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-unit-line+.wf-unit{margin-top:4px}
+.wf-note .wf-fold-peek{flex:1 1 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-walk-next{scroll-margin-top:84px}
+/* The navigation folded to one line once an instance is open. */
+.wf-nav-line{align-items:center;padding:6px 2px;flex-wrap:nowrap;font-size:16px}
+.wf-nav-now{flex:1 1 auto;min-width:0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-nav-change{flex:none;font-size:14px}
+/* One Listen button; its menu is a list in the card, never a floating layer that could run off a phone screen. */
+.wf-textview{display:flex;gap:0;margin:6px 0 2px;border:1.5px solid var(--line);border-radius:10px;overflow:hidden;width:fit-content;max-width:100%}
+.wf-textview-tab{min-height:44px;padding:6px 14px;background:none;border:0;border-left:1px solid var(--line);color:var(--ink);font:inherit;font-size:14px;cursor:pointer}
+.wf-textview-tab:first-child{border-left:0}
+.wf-textview-tab.on{background:var(--band);color:#fff}
+.wf-listen-row{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.wf .wf-listen .pill{min-height:44px}
+.wf-listen-menu{display:flex;flex-direction:column;width:100%;max-width:22rem;border:1.5px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.wf-listen-item{min-height:44px;padding:10px 14px;background:none;border:0;border-top:1px solid var(--line);color:var(--ink);font:inherit;font-size:15px;text-align:left;cursor:pointer}
+.wf-listen-item:first-child{border-top:0}
+.wf-listen-item:hover{background:var(--ground)}
+.wf-listen-item:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+/* A change's reason that folds: one line closed, the full text open. */
+.wf-reason-folds{padding:0}
+.wf-reason-folds .wf-fold{padding:8px 10px;align-items:center}
+.wf-reason-folds.folded .wf-fold{flex-wrap:nowrap}
+.wf-reason-folds .wf-line-peek{flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wf-reason-text{padding:0 10px 8px}
+/* The discussion folded behind Discuss… */
+.wf-discuss-folded{padding-top:8px}
+.wf .wf-discuss-open{min-height:44px;padding:8px 18px}
+.wf-discuss-close{padding:6px 0}
+.wf .wf-reason-fold:focus-visible,.wf .wf-nav-line:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.wf-reason-folds .wf-fold-title{flex:none;white-space:nowrap}

@@ -248,17 +248,41 @@ The inline directive tags as text: `[Footnote: …]`, `[Explain: …]`, `[Sugges
 
 Inline directives: `[Footnote: …]`, `[Explain: …]` and `[Suggestion: …]` — shorthand instructions written in the prose, drafted in CHAT, landed by the CLI (designs: docs/footnote-directive-design.md, docs/explain-directive-design.md, docs/suggestion-directive-design.md).
 
+## `authorlm.doc_access`
+
+`authorlm/authorlm/doc_access.py`
+
+Who can open a Drive file authorlm made, and sharing it with one reader.
+
+## `authorlm.doc_tabs`
+
+`authorlm/authorlm/doc_tabs.py`
+
+A Google Doc export with one tab per file (`export docx --upload --as-doc`).
+
 ## `authorlm.docs`
 
 `authorlm/authorlm/docs.py`
 
 Chapter files as documents: a document's identity is its `dc-` id (the `documents` table), and its relpath is a display name with history. This module owns that identity, the rename that carries a document's records to a new name, and the mechanical edits (add, retire, revive; RFC §16.1 Level 3).
 
+## `authorlm.docx_style`
+
+`authorlm/authorlm/docx_style.py`
+
+Post-processing for a pandoc .docx: a review watermark and manuscript formatting (nagarkar/authorllm#469).
+
 ## `authorlm.drive_upload`
 
 `authorlm/authorlm/drive_upload.py`
 
 Export files on the author's Drive: the export Doc and per-output uploads.
+
+## `authorlm.engines`
+
+`authorlm/authorlm/engines/__init__.py`
+
+Engines: who makes a per-essay workflow's model turns.
 
 ## `authorlm.export`
 
@@ -380,6 +404,12 @@ Lenses — prompt-first sweeps (design: docs/sweep-framework.md; cross-chapter a
 
 Deterministic prose lint — the checks a harness CAN make without a model.
 
+## `authorlm.lint_page`
+
+`authorlm/authorlm/lint_page.py`
+
+The Lint view of the Filters page (`lint_page.dispatch`, reached as the `lint.*` methods of `/api/runs`): run lint on chosen tabs, apply the mechanical fixes in bulk, rule on the rest one by one, and undo.
+
 ## `authorlm.llm`
 
 `authorlm/authorlm/llm.py`
@@ -482,11 +512,25 @@ Registry of every LLM prompt AuthorLM sends, and where each lives.
 
 `pronunciations.md` — the manuscript's pronunciation dictionary (docs/autoregressive-writing-design.md §15.22).
 
+## `authorlm.proof`
+
+`authorlm/authorlm/proof.py`
+
+The proof checks: eight deterministic checks a proofreader makes by eye, run by `book lint` beside the nine checks of `lint.py`.
+
+Never imports: api, cli, db, changes.
+
 ## `authorlm.proposals`
 
 `authorlm/authorlm/proposals.py`
 
 Proposals against settled knowledge.
+
+## `authorlm.publishing_format`
+
+`authorlm/authorlm/publishing_format.py`
+
+Named publishing formats: a stylesheet chosen by name for an export.
 
 ## `authorlm.readings`
 
@@ -504,7 +548,13 @@ The register of settled choices: every choice the author has made about a book, 
 
 `authorlm/authorlm/revisions.py`
 
-Revision Collector and Revision Analyzer (RFC AuthorLM §17.3–§17.4).
+Revision Collector, version history and Revision Analyzer (RFC AuthorLM §17.3–§17.4).
+
+## `authorlm.runs_page`
+
+`authorlm/authorlm/runs_page.py`
+
+The Filters and lenses page (`runs_page.dispatch`, `/api/runs`): browse every filter and lens a manuscript sees, edit an artifact's text in place, and ask for runs of one or more of them on one or more tabs.
 
 ## `authorlm.sessions`
 
@@ -529,6 +579,18 @@ The finding→edit door, and its LOCAL settle transport (docs/filter-pass-design
 `authorlm/authorlm/structure.py`
 
 Manuscript structure: the TOC as authoritative reading order.
+
+## `authorlm.style_page`
+
+`authorlm/authorlm/style_page.py`
+
+The Style laws page: a manuscript's style laws by level, to browse, edit, add, retire, un-retire, move and copy.
+
+## `authorlm.style_snapshots`
+
+`authorlm/authorlm/style_snapshots.py`
+
+Named snapshots of a manuscript's style laws.
 
 ## `authorlm.styles`
 
@@ -620,6 +682,14 @@ The always-on usage ledger — where the money went.
 
 Verse structure — the one seam that knows what a poem is.
 
+## `authorlm.web_pages`
+
+`authorlm/authorlm/web_pages.py`
+
+The built web pages against their sources: whether each compiled page (`authorlm/<out>/index.html`) is older than the files under `web/<page>/` it is built from, and the rebuild `authorlm audio serve` runs when it is.
+
+Never imports: cli, api.
+
 ## `authorlm.workbench`
 
 `authorlm/authorlm/workbench.py`
@@ -631,6 +701,18 @@ The pronunciation workbench — a local page for settling how the book's hard wo
 `authorlm/authorlm/workbench_server.py`
 
 Dependency-free local HTTP shell for the compiled pronunciation workbench.
+
+## `authorlm.workflow`
+
+`authorlm/authorlm/workflow/__init__.py`
+
+The per-essay editing workflow (design: docs/plans/filter-lens-consolidation.md §11.9 and §12 row 1).
+
+## `authorlm.workflow_page`
+
+`authorlm/authorlm/workflow_page.py`
+
+The Workflows page: the per-essay editing workflow in the app.
 
 ## `authorlm.writing`
 
@@ -649,6 +731,12 @@ How old the Doc-road recordings are, and what to do about it.
 `authorlm/tests/_extraction_fixture.py`
 
 The twenty edges of docs/extraction-redesign.md §2.4, as a fixture.
+
+## `tests._fake_google`
+
+`authorlm/tests/_fake_google.py`
+
+A Google Drive and Docs that keep real text at real indexes, in memory.
 
 ## `tests._offline_prices`
 
@@ -746,6 +834,12 @@ Beat-by-beat repetition: the drafter is shown what earlier essays already say ab
 
 Agent edits that land directly, with a change list (changes.py, and the `agent_edits` setting and `changes_text` step key in book.py). These tests enforce what the two module docstrings say: the setting is per manuscript and absent means forms; only a running agent step whose definition says `changes_text = true` lands a change, inside its scope, all or none; every change is a row keyed by document id that the author can list and put back; a first draft is an artifact and an event, not a change; the author's packs count the changes; and each role file says the same.
 
+## `tests.test_book_lint_proof`
+
+`authorlm/tests/test_book_lint_proof.py`
+
+`book lint` with the proof checks (proof.py through changes.py and the command line): the chapter report carries them beside the nine checks, `--only` and `--skip` choose rules, `--all` reads the whole book, the manuscript's own words and laws are read from where they are stored, and `book lint-accept` is the only verb here that writes, and only its file.
+
 ## `tests.test_book_role_agents`
 
 `authorlm/tests/test_book_role_agents.py`
@@ -830,6 +924,12 @@ Critique-pass tests (docs/critique-pass-design.md).
 
 The developmental edit's run folder: coverage from the TOC, step staleness, letter decisions, and verdicts that apply only to unchanged text.
 
+## `tests.test_doc_access`
+
+`authorlm/tests/test_doc_access.py`
+
+`doc access` and `doc share` (authorlm.doc_access): a review copy's sharing read back, and one reader given comment access with everything else closed.
+
 ## `tests.test_doc_add_toc`
 
 `authorlm/tests/test_doc_add_toc.py`
@@ -902,6 +1002,12 @@ End-to-end test of every MVP use case, driven through the real CLI.
 
 `styles.effective_style` (and `guide_chain`) compose ratified law into drafting prompts with no model in the loop. Wrong override / retire / chain math injects or drops binding law.
 
+## `tests.test_engines`
+
+`authorlm/tests/test_engines.py`
+
+Engines and the read catalogue (authorlm/authorlm/engines/; design docs/plans/filter-lens-consolidation.md 11.9 Q6, Q8b, Q16, Q20, Q20a-c, U8).
+
 ## `tests.test_episode_for_intent`
 
 `authorlm/tests/test_episode_for_intent.py`
@@ -914,6 +1020,18 @@ End-to-end test of every MVP use case, driven through the real CLI.
 
 Summary hierarchy, step 4 (docs/summary-hierarchy-design.md §3.4, §4.5, §6.6, §11.4): the essay-summary pass. The essay is composed from its section summaries (never the text) and the prior essay summaries; the model writes FLOW, MOVES, MOTIFS, DOES NOT and code derives INTRODUCES, ASSUMES, PROMISES, DEBTS from the paragraph records and renders them under those labels; `sections_hash` tells "my sections changed"; `ensure(level="essay")` rebuilds the two lower levels first and prints one cost line per level; the structural coverage check replaces the paragraph citation parser. Fake LLMs throughout; the live recording is tests/test_live_llm.py's `essay-summary` section.
 
+## `tests.test_export_doc_tabs`
+
+`authorlm/tests/test_export_doc_tabs.py`
+
+`export docx --upload --as-doc`: a Google Doc with a tab per file (nagarkar/authorllm#599), and `--page`, which adds a page the book lacks.
+
+## `tests.test_export_docx_format`
+
+`authorlm/tests/test_export_docx_format.py`
+
+`export docx --watermark TEXT --format "font=…; size=…; line-spacing=…"` (nagarkar/authorllm#469): the watermark header and footer parts, the restyled styles.xml, and that a plain export is pandoc's output untouched.
+
 ## `tests.test_export_escapes`
 
 `authorlm/tests/test_export_escapes.py`
@@ -925,6 +1043,12 @@ PDF running heads and settings.toml round-trips depend on two tiny escapers in `
 `authorlm/tests/test_export_filename.py`
 
 `export.export_filename` sanitizes the combined-export basename.
+
+## `tests.test_export_publishing_format`
+
+`authorlm/tests/test_export_publishing_format.py`
+
+`export docx|pdf|epub --publishing-format NAME` (publishing_format): a named stylesheet laid over an export. Shunn in Word: margins, the running header off the title page, the contact block and word count, the centered # for a scene break, the rule above a file's notes left alone; Chicago's double-spaced notes; a print PDF and an epub build; the errors.
 
 ## `tests.test_export_upload`
 
@@ -1003,6 +1127,12 @@ The shared filter library: `authorlm/library/filters/` is read in place by every
 `authorlm/tests/test_footnote_prefixes_nested.py`
 
 footnote_prefixes must stay injective when nested paths share a stem.
+
+## `tests.test_form_marks`
+
+`authorlm/tests/test_form_marks.py`
+
+The unit form edited in place (`web/audiobook/src/formMarks.ts`), run under node.
 
 ## `tests.test_form_remnants`
 
@@ -1088,6 +1218,12 @@ Retake must not destroy a good paragraph take when the write fails mid-flight.
 
 `illus render` with no fragment renders every unrendered slot, one after another, exactly as single-slot renders would.
 
+## `tests.test_illus_shared_cast`
+
+`authorlm/tests/test_illus_shared_cast.py`
+
+The illustration renderer runs on llmlm's shared cast module (`llmlm.cast`, nagarkar/llmlm#20) and nothing a manuscript holds changed with the move.
+
 ## `tests.test_interlocutor`
 
 `authorlm/tests/test_interlocutor.py`
@@ -1118,6 +1254,12 @@ Interlocutor tests (docs/interlocutor-design.md).
 
 Footnote `| label:` override parsing (`directives._LABEL_OPT`).
 
+## `tests.test_lens_library`
+
+`authorlm/tests/test_lens_library.py`
+
+The lens library: a lens promoted from one book is seen, listed and run on another, joins a sweep only when named, and the book's own lens of the same name wins. Also pins the shipped `plain-reader` library lens.
+
 ## `tests.test_lens_protection`
 
 `authorlm/tests/test_lens_protection.py`
@@ -1130,11 +1272,35 @@ Footnote `| label:` override parsing (`directives._LABEL_OPT`).
 
 Individual `lint.check_*` helpers encode ratified style laws that `write propose` can refuse as errors.
 
+## `tests.test_lint_page`
+
+`authorlm/tests/test_lint_page.py`
+
+The Lint view of the Filters page (`lint_page`, the `lint.*` methods of `/api/runs`): lint on chosen tabs, bulk mechanical fixes, one-by-one rulings, direct application through the tab's pull and guarded push, and the log with Undo.
+
+## `tests.test_lint_proof`
+
+`authorlm/tests/test_lint_proof.py`
+
+The proof checks of `proof.py`, one rule at a time: spelling against the shipped word lists, doubled words, the spelling variant, quote marks, footnotes, tracking tags on links, and the style law's banned words.
+
 ## `tests.test_lint_shingles`
 
 `authorlm/tests/test_lint_shingles.py`
 
 Lint word-normalization, syllable count, and n-gram shingles.
+
+## `tests.test_listen_place`
+
+`authorlm/tests/test_listen_place.py`
+
+The Browse view's listening place and the stuck-clip guard.
+
+## `tests.test_listen_voice`
+
+`authorlm/tests/test_listen_voice.py`
+
+A Listen button's voice: /api/try-text takes an optional `voice`, one of the offered voices, for that listen only; audiobook.toml is untouched.
 
 ## `tests.test_live_llm`
 
@@ -1177,6 +1343,12 @@ Proposal learning loop — firewall, screen, distillation, retraction.
 `authorlm/tests/test_manuscript_metadata.py`
 
 Manuscript identity parsers for catalog / audiobook / export doors.
+
+## `tests.test_manuscript_show_json`
+
+`authorlm/tests/test_manuscript_show_json.py`
+
+`manuscript show --json`: the manuscript's id, identity, and export title in one JSON line, for other tools (publishinglm keys its books on the id). Hermetic: a scratch workspace. Run: python3 tests/test_manuscript_show_json.py
 
 ## `tests.test_margin`
 
@@ -1292,6 +1464,12 @@ Pure Omni helpers: model gate, duration clamp, billed USD from token usage, and 
 
 `threads.own_line_form` / `math_spans` / `in_math` / `pending_forms` decide which bare `{{…}}` count as staged insertions on Doc-road resolve.
 
+## `tests.test_owner_edits`
+
+`authorlm/tests/test_owner_edits.py`
+
+A file only the owner edits: `edits = "owner"` on its toc.toml entry.
+
 ## `tests.test_paragraph_records`
 
 `authorlm/tests/test_paragraph_records.py`
@@ -1406,11 +1584,23 @@ Doc export can wrap a struck old half in emphasis (`<<*term*>>` for a staged `te
 
 `lenses.resolve_pointers` decides which other chapters a lens INPUTS payload may pull in as pointed-to essays.
 
+## `tests.test_retired_roads`
+
+`authorlm/tests/test_retired_roads.py`
+
+The old roads retired as entry points (workflow/roads.py), and lint versus copyedit (§11.9 Q2, U8, U9; §12 row 6).
+
 ## `tests.test_run_all`
 
 `authorlm/tests/test_run_all.py`
 
 tests/run_all.py, the suite's one runner, against fixture trees: throwaway test files whose outcome is known, so nothing here needs Node, a model or the real suite. Every test that ought to run runs; a silent skip or an early stop is how one does not. (owner)
+
+## `tests.test_runs_page`
+
+`authorlm/tests/test_runs_page.py`
+
+The Filters and lenses page (`runs_page.dispatch`, `/api/runs`): browse the filters and lenses a manuscript sees, save an edited artifact back to its file, and ask for runs on chosen tabs.
 
 ## `tests.test_same_para`
 
@@ -1490,6 +1680,18 @@ Figure / illustration / illustration-placement must never cross prompts.
 
 Workspace style defaults: `library/style-defaults.toml` is the lowest layer of every file's effective guide, and a manuscript law displaces a default by naming `default:<key>` in `overrides` (a comma list displaces several), so a book's own law always wins over a default.
 
+## `tests.test_style_page`
+
+`authorlm/tests/test_style_page.py`
+
+The Style laws page (`style_page.dispatch`, `/api/style`) and the verbs it shares with the CLI: edit in place, retire with a reason, un-retire, copy, move, history, and the near-duplicate warning on add.
+
+## `tests.test_style_snapshots`
+
+`authorlm/tests/test_style_snapshots.py`
+
+Named snapshots of the style laws (`style_snapshots`, `style snapshot`).
+
 ## `tests.test_summaries`
 
 `authorlm/tests/test_summaries.py`
@@ -1550,11 +1752,23 @@ Margin-thread reply law and Doc-export strike peel.
 
 toc.toml `outside`: Doc tabs that are not part of the book.
 
+## `tests.test_toc_summary`
+
+`authorlm/tests/test_toc_summary.py`
+
+toc.toml `summary`: one hidden sentence per essay stating what it argues.
+
 ## `tests.test_triage_app`
 
 `authorlm/tests/test_triage_app.py`
 
 _No docstring._
+
+## `tests.test_typing_focus`
+
+`authorlm/tests/test_typing_focus.py`
+
+Phone typing (`web/audiobook/src/typingFocus.ts`), run under node with a fake browser.
 
 ## `tests.test_unchanged_since_push`
 
@@ -1586,6 +1800,84 @@ _No docstring._
 
 `verse.poem_level` and `verse.heading_levels` decide where poems sit in a verse file and what the collect report warns about.
 
+## `tests.test_version_store`
+
+`authorlm/tests/test_version_store.py`
+
+The version store (revisions.py): each distinct file text kept once, a version as the list of its files' names and text hashes, and the conversion of a workspace that still keeps each version's whole text as JSON in `manuscript_versions.files`.
+
+## `tests.test_web_pages`
+
+`authorlm/tests/test_web_pages.py`
+
+The built web pages against their sources (`authorlm/web_pages.py`): staleness by modification time, the rebuild `audio serve` runs at start, `authorlm doctor`'s page checks, and the help texts of the roads the workflow retired (`filter run`/`prelude`, `lens run`, `write start`), which since #527 always need --skip-reason.
+
+## `tests.test_word_diff`
+
+`authorlm/tests/test_word_diff.py`
+
+The page's word diff (`web/audiobook/src/wordDiff.ts`), run under node.
+
+## `tests.test_workflow`
+
+`authorlm/tests/test_workflow.py`
+
+The per-essay editing workflow's record (authorlm/workflow/): the step gates, carry-over between instances, engine and unit switches with their reasons, the turns recorded from an engine, blurbs, usage totals, the standing context's stable order, the protected register, no file special-cased, and the CLI.
+
+## `tests.test_workflow_ahead`
+
+`authorlm/tests/test_workflow_ahead.py`
+
+The filters draft the next section ahead (issue #563).
+
+## `tests.test_workflow_changes`
+
+`authorlm/tests/test_workflow_changes.py`
+
+Change kinds in place (`authorlm.workflow.edits`): replace, insert, cut and move as the forms of construction, and beats inserted, not replacing.
+
+## `tests.test_workflow_drive`
+
+`authorlm/tests/test_workflow_drive.py`
+
+Driving a workflow's walks from the command line (workflow/drive.py): `authorlm workflow walk | propose | job | unit | reopen | beat-done | conclude | wrapup | principle`.
+
+## `tests.test_workflow_filters_fast`
+
+`authorlm/tests/test_workflow_filters_fast.py`
+
+A filter-step turn made fast: changes only, lighter thinking, a fresh session.
+
+## `tests.test_workflow_landing`
+
+`authorlm/tests/test_workflow_landing.py`
+
+Landing (`authorlm.workflow.landing`): an instance's ruled units written into the essay file and pushed to its Doc tab through the Doc road.
+
+## `tests.test_workflow_library`
+
+`authorlm/tests/test_workflow_library.py`
+
+The per-essay workflow's briefs as library files: `authorlm/library/workflow/`.
+
+## `tests.test_workflow_page`
+
+`authorlm/tests/test_workflow_page.py`
+
+The Workflows page (`workflow_page.dispatch`, `/api/workflow`): an essay's workflow driven from the app on a fake engine, step by step.
+
+## `tests.test_workflow_promote`
+
+`authorlm/tests/test_workflow_promote.py`
+
+Promoting a workflow decision to a style law (authorlm/workflow/promote.py, nagarkar/authorllm#553): one chosen principle or ruling becomes a law with its wording editable, through the style-law add path; the decision carries the law's id and is not promoted again; the CLI's list and --dry-run write nothing; the Workflows page promotes one decision at a time; doctor finds a promoted decision whose law is gone. Test data only.
+
+## `tests.test_workflow_revision`
+
+`authorlm/tests/test_workflow_revision.py`
+
+Revising the letter, starting over, and the `earlier_instances` request.
+
 ## `tests.test_write_accept_idempotent`
 
 `authorlm/tests/test_write_accept_idempotent.py`
@@ -1609,6 +1901,12 @@ One watcher for the author's two review pages: Dev edit and Merge forms.
 `authorlm/tools/bootstrap_beliefs.py`
 
 Distil beliefs from the author's decisions already on record.
+
+## `tools.build_spelling_wordlists`
+
+`authorlm/tools/build_spelling_wordlists.py`
+
+Build the spell check's word lists (authorlm/authorlm/spelling/) from two Hunspell dictionaries, one American and one British.
 
 ## `tools.convert_llm_cache`
 
