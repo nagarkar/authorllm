@@ -300,6 +300,55 @@ def test_an_edit_replaces_the_whole_section_when_it_lands() -> None:
               and "In B." in text, text)
 
 
+def test_a_cut_or_move_at_the_filters_keeps_its_kind() -> None:
+    """Cut and Move on a filter unit must not be forced into a whole-unit
+    replace of the display text: that left a move where it stood (the
+    display text is the unit unchanged) and turned a cut into an empty
+    replace that left blank lines (seen after #569)."""
+    tl.reset_road()
+    with world() as (ws, root):
+        iid = call(ws, "start", essay="two", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="No letter this time.", to="filters")
+        call(ws, "filters", id=iid, names=["copyedit"])
+        FAKE.queue.append({"proposed": None, "reason": "", "changes": []})
+        v = call(ws, "propose", id=iid)
+        tops = [u for u in v["walk"]["units"]
+                if u.get("before") and not u.get("parent")]
+        first, second = tops[0], tops[1]
+        anchor = next(p for p in second["before"].split("\n\n") if p.strip())
+        call(ws, "act", id=iid, label=first["label"], action="move",
+             where="after", quote=anchor[:40])
+        v = call(ws, "instance", id=iid)
+        moved = next(u for u in v["walk"]["units"] if u["label"] == first["label"])
+        text = v["walk"]["text"]
+        check("a move at the filters stays a move in the working text",
+              moved["state"] == "edited"
+              and (moved.get("applied") or [{}])[0].get("kind") == "move"
+              and text.index(anchor) < text.index(
+                  next(p for p in first["before"].split("\n\n") if p.strip())),
+              {"applied": moved.get("applied"), "text": text[:400]})
+    tl.reset_road()
+    with world() as (ws, root):
+        iid = call(ws, "start", essay="two", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="No letter.", to="filters")
+        call(ws, "filters", id=iid, names=["copyedit"])
+        FAKE.queue.append({"proposed": None, "reason": "", "changes": []})
+        v = call(ws, "propose", id=iid)
+        first = next(u for u in v["walk"]["units"]
+                     if u.get("before") and not u.get("parent")
+                     and u["state"] in ("pending", "open", "passed"))
+        gone = next(p for p in first["before"].split("\n\n") if p.strip())
+        call(ws, "act", id=iid, label=first["label"], action="cut")
+        v = call(ws, "instance", id=iid)
+        cut = next(u for u in v["walk"]["units"] if u["label"] == first["label"])
+        check("a cut at the filters stays a cut and leaves no empty slot",
+              cut["state"] == "edited"
+              and (cut.get("applied") or [{}])[0].get("kind") == "cut"
+              and gone not in v["walk"]["text"]
+              and "\n\n\n\n" not in v["walk"]["text"],
+              {"applied": cut.get("applied"), "text": v["walk"]["text"][:400]})
+
+
 def test_landing_guard_against_doubled_headings_and_notes() -> None:
     from authorlm.workflow.landing import _doubled
     check("a landing that would double a heading or a note is caught",

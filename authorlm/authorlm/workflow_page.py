@@ -587,11 +587,19 @@ def _walk_over(text: str, unit: str, mode: str, hist: dict,
             continue
         if merge and u["state"] == "edited":
             # At the filters the author edits the whole unit (the form is
-            # the unit with every change in place), so the edit replaces
-            # the whole unit, never only the span one change touched: that
-            # put the whole section in place of one paragraph, heading and
-            # notes twice over.
-            u["applied"] = [{**WHOLE_UNIT[0], "text": (u.get("text") or "").strip("\n")}]
+            # the unit with every change in place), so a prose edit
+            # replaces the whole unit, never only the span one change
+            # touched: that put the whole section in place of one
+            # paragraph, heading and notes twice over. A cut or move the
+            # author made himself keeps its change kind: forcing a
+            # whole-unit replace with the display text would leave a move
+            # where it stood (display text is the unit unchanged) and
+            # turn a cut into an empty replace that leaves blank lines.
+            applied = u.get("applied") or []
+            if not any(c.get("kind") in ("cut", "move", "insert")
+                       for c in applied):
+                u["applied"] = [{**WHOLE_UNIT[0],
+                                 "text": (u.get("text") or "").strip("\n")}]
         out = _apply_unit(out, u, cursor)
         units.append(u)
     pending = [u["label"] for u in units if u["state"] == "pending"]
