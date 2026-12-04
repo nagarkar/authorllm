@@ -2495,7 +2495,15 @@ checks that the Workflows page's claude-headless engine finds `claude`
 else `~/.local/bin/claude`; the install script puts claude's folder on the
 agent's PATH). Verify
 `curl -s http://127.0.0.1:8792/health`
-and show `http://127.0.0.1:8792/#<stem>` in the in-app Browser pane. The
+and show `http://127.0.0.1:8792/#<stem>` in the in-app Browser pane.
+**To try a change, or a state the real data lacks, use the sandbox, never a
+second server on the real workspace:** `scripts/sandbox_server.sh [port]
+[manuscript]` (default `8899 SMSTTD`) serves this checkout's code, so a
+worktree tests its own branch, over a fresh copy of the database, the
+manuscripts under the home folder and the shared library. It has no API
+keys, no Google token and no `claude`, so nothing done there reaches a Doc,
+spends or sends (and a model turn fails). Run it in the background; stopping
+it deletes the copy. The
 page is one chapter at a time with a dropdown, under a manuscript
 dropdown listing every manuscript with an audio export (`-m` is only
 the one it opens on; links are `#<manuscript>/<stem>`): a card per paragraph
