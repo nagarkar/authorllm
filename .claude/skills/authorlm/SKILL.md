@@ -2967,6 +2967,13 @@ run the CLI via Bash:
   filter run, a writeup in flight or pending forms: finish that first.
   The Doc tab keeps its old title until the next `doc push` of the file,
   which retitles the same tab.
+- rename in the Doc: with `document_ids` on, the author may retitle a
+  chapter's tab in Google Docs and the next `authorlm doc pull` renames
+  the file, checked out or not, and carries the same records. `.md` may be
+  left off the title; the pull puts it back. When the pull says a file was
+  not renamed (the name is taken, the file has a live filter run or
+  pending forms), relay its reason: nothing was changed or pulled for that
+  file. Only `doc pull` renames; a pull from the app's pages does not.
 - bind: `authorlm doc bind <doc-id-or-url> -m <manuscript>` adopts an
   EXISTING master Doc for a manuscript that has none (a fresh workspace,
   a cloud session): it records the id and the container tab, writes

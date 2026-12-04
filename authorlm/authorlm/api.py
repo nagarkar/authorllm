@@ -3051,6 +3051,20 @@ def rename_document(db: Database, manuscript: dict, config: dict,
     return report
 
 
+def carry_tab_renames(db: Database, manuscript: dict, config: dict,
+                      docs_service) -> dict:
+    """`doc pull`'s first step: rename each chapter whose Doc tab the
+    author retitled (`gdocs.carry_tab_renames`), and collect when one was,
+    so the rename is recorded apart from the text the pull brings down.
+    The caller has collected already."""
+    from . import gdocs
+
+    report = gdocs.carry_tab_renames(db, manuscript, docs_service)
+    if report["renamed"]:
+        report["collect"] = collect(db, manuscript, config)
+    return report
+
+
 def diff_versions(db: Database, manuscript: dict, older: int | None = None,
                   newer: int | None = None, file_filter: str | None = None) -> dict:
     versions = revisions.list_versions(db, manuscript["id"])

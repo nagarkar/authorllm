@@ -9160,6 +9160,30 @@ def cmd_doc(args):
                 # destructive, and this is the recovery point.
                 with contextlib.redirect_stdout(io.StringIO()):
                     api.collect(db, manuscript, config, source="pre-doc-pull")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    carried = api.carry_tab_renames(db, manuscript, config,
+                                                    docs_service)
+                for done in carried["renamed"]:
+                    print(ui.green(f"Renamed {done['from']} → {done['to']}")
+                          + " to match its Doc tab; its records followed.")
+                    for item in done["left"]:
+                        print(ui.yellow("  left under the old name: "
+                                        f"{item}"))
+                for left in carried["declined"]:
+                    print(ui.yellow(
+                        f"warning: the tab for {left['file']} is now titled "
+                        f"'{left['title']}', and the file was not renamed: "
+                        f"{left['reason']}. Nothing was pulled for it."))
+                # `doc pull <old name>` still means the chapter just renamed.
+                was_named = [done["to"] for done in carried["renamed"]
+                             if args.name
+                             and args.name.lower() in done["from"].lower()]
+                if len(was_named) == 1:
+                    try:
+                        gdocs._resolve(gdocs.manuscript_bridge(manuscript),
+                                       args.name)
+                    except LookupError:
+                        args.name = was_named[0]
                 result = gdocs.pull_doc(db, manuscript, args.name or None,
                                         service=service, force=args.force,
                                         with_comments=not args.no_comments,
@@ -9174,10 +9198,15 @@ def cmd_doc(args):
                 for relpath in result.get("readopted", []):
                     print(f"Relinked Doc tab for {relpath} (tab was "
                           f"recreated or the mapping was lost).")
+                told = {left["file"] for left in carried["declined"]}
                 for old, new in result.get("renamed", []):
-                    print(ui.yellow(f"warning: the tab for {old} is now "
-                                    f"titled '{new}' — tab titles must stay "
-                                    "exact filenames; rename it back."))
+                    if old in told:
+                        continue
+                    print(ui.yellow(
+                        f"warning: the tab for {old} is now titled '{new}'. "
+                        "Rename it back, or turn document ids on and pull "
+                        "again to rename the file: authorlm manuscript set "
+                        f"--document-ids on -m {manuscript['name']}"))
                 for title in result.get("ambiguous_tabs", []):
                     print(ui.yellow(f"warning: duplicate/ambiguous tab "
                                     f"'{title}' left untouched — resolve it "

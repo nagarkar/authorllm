@@ -677,6 +677,212 @@ class RenameOnDiskTests(Workspace):
         self.assertEqual(other_summary["summary"], "OtherS")
 
 
+class _NestedDocFake(_SurgicalDocFake):
+    """The Doc as a manuscript's really is: every tab but the first
+    nested under the container tab."""
+
+    def documents(self):
+        inner = super().documents()
+
+        class _Nested:
+            def get(self, **kw):
+                request = inner.get(**kw)
+                if "tabs" in request._result:      # not a temp import Doc
+                    first, *rest = request._result["tabs"]
+                    request._result["tabs"] = [{**first, "childTabs": rest}]
+                return request
+
+            def batchUpdate(self, **kw):
+                return inner.batchUpdate(**kw)
+        return _Nested()
+
+
+class RenameInTheDocTests(Workspace):
+    """The author retitles a chapter's tab in Google Docs; `doc pull`
+    renames the file and its records follow."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fake = _NestedDocFake(
+            [("book", ""), ("old.md", OLD_TEXT),
+             ("child.md", (self.root / "child.md").read_text()),
+             ("other.md", OTHER_TEXT)])
+        for number, name in enumerate(("old.md", "child.md", "other.md"), 2):
+            self.link(name, tab_id=f"tab-{number}", checked_out=True,
+                      pushed_hash=gdocs.text_hash(
+                          (self.root / name).read_text()))
+
+    def retitle(self, tab_id: str, title: str) -> None:
+        self.fake._tab(tab_id)["title"] = title
+
+    def title(self, tab_id: str) -> str:
+        return self.fake._tab(tab_id)["title"]
+
+    def carry(self) -> dict:
+        return quiet(api.carry_tab_renames, self.db,
+                     api.get_manuscript(self.db), {}, self.fake)
+
+    def pull(self, *args: str) -> str:
+        """`authorlm doc pull`, its whole road, over the fake Doc."""
+        saved = gdocs.get_service, gdocs.get_docs_service
+        gdocs.get_service = gdocs.get_docs_service = (
+            lambda *a, **k: self.fake)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                try:
+                    cli_main(["--workspace", str(self.workspace), "doc",
+                              "pull", *args])
+                except SystemExit as stop:
+                    out.write(str(stop.code or ""))
+        finally:
+            gdocs.get_service, gdocs.get_docs_service = saved
+        return out.getvalue()
+
+    def test_a_pull_renames_the_checked_out_file_and_its_records_follow(self):
+        identity = docs.document_id(self.db, self.manuscript, "old.md")
+        self.insert("essay_summaries", "es", file="old.md", summary="S",
+                    source_hash="h", upstream_hash="u")
+        self.retitle("tab-2", "denial.md")
+
+        shown = self.pull()
+
+        self.assertIn("Renamed old.md → denial.md", shown)
+        self.assertNotIn("warning", shown)
+        self.assertFalse((self.root / "old.md").exists())
+        self.assertTrue((self.root / "denial.md").exists())
+        self.assertEqual(docs.document_id(
+            self.db, self.manuscript, "denial.md"), identity)
+        self.assertEqual(self.count("essay_summaries", "file", "denial.md"),
+                         1)
+        links = self.links()
+        self.assertNotIn("old.md", links)
+        self.assertEqual(links["denial.md"]["tab_id"], "tab-2")
+        self.assertNotIn("tab_title", links["denial.md"])
+        toc = (self.root / "toc.toml").read_text(encoding="utf-8")
+        self.assertIn('file = "denial.md"', toc)
+        self.assertIn('parent = "denial.md"', toc)
+        self.assertNotIn("old.md", toc)
+        self.assertEqual(len(self.fake.tabs), 4)
+
+    def test_text_edited_in_the_renamed_tab_comes_down_in_the_same_pull(self):
+        tab = self.fake._tab("tab-2")
+        tab["body"] = tab["body"].replace("alpha paragraph 3",
+                                          "alpha REVISED 3")
+        self.retitle("tab-2", "denial.md")
+        self.pull()
+        self.assertIn("alpha REVISED 3",
+                      (self.root / "denial.md").read_text(encoding="utf-8"))
+
+    def test_a_pull_by_the_old_name_finds_the_renamed_chapter(self):
+        self.retitle("tab-2", "denial.md")
+        shown = self.pull("old")
+        self.assertNotIn("error", shown)
+        self.assertIn("Renamed old.md → denial.md", shown)
+
+    def test_a_title_without_the_extension_gets_it_back(self):
+        self.retitle("tab-2", "The Denial of Death")
+        self.pull()
+        self.assertTrue((self.root / "The Denial of Death.md").exists())
+        self.assertEqual(self.title("tab-2"), "The Denial of Death.md")
+
+    def test_a_chain_of_names_is_followed(self):
+        self.retitle("tab-2", "new.md")
+        self.retitle("tab-4", "old.md")
+        report = self.carry()
+        self.assertEqual([(r["from"], r["to"]) for r in report["renamed"]],
+                         [("old.md", "new.md"), ("other.md", "old.md")])
+        self.assertEqual((self.root / "new.md").read_text(), OLD_TEXT)
+        self.assertEqual((self.root / "old.md").read_text(), OTHER_TEXT)
+        self.assertEqual(self.links()["old.md"]["tab_id"], "tab-4")
+
+    def test_what_cannot_be_renamed_is_left_and_reported(self):
+        cases = {
+            "other.md": "another tab has the same title",
+            "manifest": "AuthorLM uses that title itself",
+            "book": "another tab has the same title",
+            "old.md (done)": "not a file name",
+            "Faith / Reason": "not a file name",
+            "What is God?": "character a file name cannot carry",
+        }
+        for title, reason in cases.items():
+            with self.subTest(title=title):
+                self.retitle("tab-2", title)
+                report = self.carry()
+                self.assertEqual(report["renamed"], [])
+                [left] = report["declined"]
+                self.assertEqual((left["file"], left["title"]),
+                                 ("old.md", title))
+                self.assertIn(reason, left["reason"])
+                self.assertEqual((self.root / "old.md").read_text(), OLD_TEXT)
+                self.assertEqual(self.title("tab-2"), title)
+
+    def test_two_tabs_that_swapped_names_are_left(self):
+        self.retitle("tab-2", "other.md")
+        self.retitle("tab-4", "old.md")
+        report = self.carry()
+        self.assertEqual(report["renamed"], [])
+        self.assertEqual(len(report["declined"]), 2)
+        self.assertEqual((self.root / "old.md").read_text(), OLD_TEXT)
+
+    def test_a_declined_rename_is_told_once_and_the_pull_fails(self):
+        (self.root / "old.md").write_text(
+            OLD_TEXT + "\n<<a>>{{b}}\n", encoding="utf-8")
+        self.retitle("tab-2", "denial.md")
+        shown = self.pull()
+        self.assertEqual(shown.count("is now titled 'denial.md'"), 1)
+        self.assertIn("pending", shown)
+        self.assertIn("error: nothing pulled for old.md", shown)
+        self.assertTrue((self.root / "old.md").exists())
+
+    def test_with_the_setting_off_the_pull_only_says_how_to_turn_it_on(self):
+        docs.set_document_ids(self.db, self.manuscript, False)
+        self.retitle("tab-2", "denial.md")
+        shown = self.pull()
+        self.assertIn("manuscript set --document-ids on", shown)
+        self.assertTrue((self.root / "old.md").exists())
+        self.assertFalse((self.root / "denial.md").exists())
+
+    def test_a_file_renamed_here_keeps_that_name(self):
+        meta = gdocs._mapping(self.db, self.manuscript)
+        for entry in meta["gdocs"].values():
+            if isinstance(entry, dict):
+                entry["checked_out"] = False
+        gdocs._save_mapping(self.db, self.manuscript, meta)
+        quiet(api.rename_document, self.db, self.manuscript, {},
+              "old.md", "new.md")
+        report = self.carry()
+        self.assertEqual(report, {"renamed": [], "declined": []})
+        self.pull()
+        self.assertTrue((self.root / "new.md").exists())
+        self.assertEqual(self.title("tab-2"), "new.md")
+
+    def test_a_guarded_push_after_doc_rename_retitles_the_tab(self):
+        """`doc push` reads the tab before it writes it; the read finds
+        the tab by its title, so the title is settled first."""
+        quiet(gdocs.pull_doc, self.db, api.get_manuscript(self.db), "old.md",
+              service=self.fake, docs_service=self.fake, with_comments=False)
+        quiet(api.rename_document, self.db, api.get_manuscript(self.db), {},
+              "old.md", "new.md")
+        quiet(gdocs.push_doc, self.db, api.get_manuscript(self.db), "new.md",
+              service=self.fake, docs_service=self.fake, guard=True)
+        self.assertEqual(self.title("tab-2"), "new.md")
+        self.assertNotIn("tab_title", self.links()["new.md"])
+        self.assertEqual(len([t for t in self.fake.tabs
+                              if t["title"].endswith(".md")]), 3)
+
+    def test_a_push_before_the_pull_adds_no_second_tab(self):
+        self.retitle("tab-2", "denial.md")
+        manuscript = api.get_manuscript(self.db)
+        meta = gdocs._mapping(self.db, manuscript)
+        gdocs.ensure_master(self.db, manuscript, meta, self.fake, self.fake)
+        self.assertEqual(self.links()["old.md"]["tab_id"], "tab-2")
+        self.assertEqual(
+            sorted(t["title"] for t in self.fake.tabs
+                   if t["title"].endswith(".md")),
+            ["child.md", "denial.md", "other.md"])
+
+
 class DocumentIdsSwitchTests(Workspace):
     """Document ids are a per-manuscript setting
     (`manuscripts.metadata.document_ids.enabled`): on for a manuscript
