@@ -1222,6 +1222,10 @@ def check_reads_as_spelled() -> None:
     page = audiobook_page.app_html()
     check("the page labels the respelling mode 'read my respelling', never 'read as written'",
           "read my respelling" in page and "read as written" not in page)
+    source = (Path(workbench.__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+              / "Workbench.tsx").read_text(encoding="utf-8")
+    check("the find box searches every word, whatever list filter is ticked",
+          "if (!q && (onlyUntested || onlyEmpty))" in source)
     check("the page offers a note's '· try' hint as a one-click button, never a prefill",
           "use try:" in page and "empty = as spelled" in page)
 

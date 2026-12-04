@@ -382,7 +382,9 @@ export function Workbench({transport, manuscript, initialTerm}: {transport: Tran
     rows.sort((a, b) => a.term.localeCompare(b.term, undefined, {sensitivity: "base"}));
     const q = newTerm.trim().toLowerCase();
     let out = q ? rows.filter((r) => r.term.toLowerCase().includes(q)) : rows;
-    if (onlyUntested || onlyEmpty) {
+    // The boxes narrow the list, never the find: a word typed there is
+    // found whatever is ticked (2026-12-04: a tested word looked missing).
+    if (!q && (onlyUntested || onlyEmpty)) {
       out = out.filter((r) => (onlyUntested && !!r.say && !r.tested) || (onlyEmpty && !r.say));
     }
     // The word on screen stays pickable even when a filter would hide it.
@@ -409,7 +411,7 @@ export function Workbench({transport, manuscript, initialTerm}: {transport: Tran
           <label className="wb-check"><input type="checkbox" checked={onlyEmpty} onChange={(e) => setOnlyEmpty(e.target.checked)} /> ★ no reading</label>
         </span>
         <select className="wordpick" value={term} onChange={(e) => void selectTerm(e.target.value)} title="Every row of pronunciations.md, A to Z; ★ = no reading yet">
-          <option value="">— pick a word ({words.length}) —</option>
+          <option value="">— pick a word ({state && words.length < state.terms.length ? `${words.length} of ${state.terms.length} shown` : words.length}) —</option>
           {words.map((w) => (
             <option key={w.term} value={w.term}>{!w.say ? "★ " : ""}{w.term}{w.isNew ? " (new)" : (w.say && !w.tested) ? " (untested)" : ""}</option>
           ))}
