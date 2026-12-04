@@ -210,7 +210,23 @@ def stored_doc(db: Database, manuscript: dict, name: str) -> str | None:
 def upload_doc(db: Database, manuscript: dict, path: Path, service,
                docs_service=None, pages: list[DocPage] | None = None,
                doc_build: str | None = None, watermark: str | None = None,
-               drive_id: str | None = None, force: bool = False) -> dict:
+               drive_id: str | None = None, force: bool = False,
+               name: str | None = None) -> dict:
+    """`_put_doc`, then the Doc's own name when one is given (`--doc-name`).
+    Without it the Doc keeps the name it has."""
+    up = _put_doc(db, manuscript, path, service, docs_service, pages,
+                  doc_build, watermark, drive_id, force)
+    name = " ".join((name or "").split())
+    if name:
+        _execute(service.files().update(fileId=up["file_id"],
+                                        body={"name": name}, fields="id"))
+    return up
+
+
+def _put_doc(db: Database, manuscript: dict, path: Path, service,
+             docs_service, pages: list[DocPage] | None,
+             doc_build: str | None, watermark: str | None,
+             drive_id: str | None, force: bool) -> dict:
     """An exported .docx as a Google Doc, replaced in place like any other
     upload. `pages` with their `doc_build` (`export.export_published`)
     give it a tab each. With one page or none Google's own import is the
@@ -276,8 +292,12 @@ def _upload_tabs(db: Database, manuscript: dict, path: Path, service,
             if gone:
                 entry.update(file_id=None, tabs={})
         if not entry.get("file_id"):
-            entry["file_id"] = _new_doc(manuscript, meta, service, path.stem,
-                                        watermark)
+            # Readers see this name, so it has no file names in it.
+            book = (load_settings(manuscript)["title"].strip()
+                    or manuscript["name"])
+            entry["file_id"] = _new_doc(
+                manuscript, meta, service,
+                f"{book} - {watermark}" if watermark else book, watermark)
             entry["tabs"], created = {}, True
         entry["as_doc"] = True
         # Remembered before it is filled: a run that stops half way is
