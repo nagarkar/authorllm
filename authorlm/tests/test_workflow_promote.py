@@ -141,8 +141,9 @@ def test_migration_adds_law_id() -> None:
             "PRAGMA foreign_key_list(workflow_decisions)")]
         check("law_id references style_laws(id)", ("style_laws", "law_id") in fks, fks)
         # An older database: drop the column, reopen, and it comes back.
-        # (Rebuilt rather than DROP COLUMN, which SQLite declines for a
-        # column with a REFERENCES clause.)
+        # (Rebuilt rather than DROP COLUMN: dropping the last column leaves
+        # the SQL comment on the line before it as the end of the table's
+        # stored text, and SQLite fails with "incomplete input".)
         db.conn.executescript(
             "CREATE TABLE wd_old AS SELECT id, version, created_at, created_by, "
             "schema_version, metadata, instance_id, kind, reason, words, detail "
