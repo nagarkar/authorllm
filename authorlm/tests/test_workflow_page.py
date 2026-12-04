@@ -1038,6 +1038,21 @@ def test_brief_edit() -> None:
                      (iid,))["brief"] == "Second thoughts.")
 
 
+def test_a_running_job_shows_beside_its_button() -> None:
+    """Bringing summaries up to date takes an hour on a book: the start step
+    shows a bar where the button was, and Recommend does not say "Asking"
+    for a turn that is not its own (owner, 2026-12-04)."""
+    wf = (Path(__file__).resolve().parents[1] / "web/audiobook/src/Workflows.tsx").read_text(encoding="utf-8")
+    start = wf[wf.index("function StartStep("):]
+    check("the start step shows the summaries job's progress",
+          'doing === "summaries" && v.job && <JobProgress job={v.job} />' in start)
+    check("Recommend says Asking only for its own turn",
+          'busy && (!doing || doing === "recommend") ? "Asking…"' in start)
+    card = wf[wf.index("function JobProgress("):wf.index("function JobCard(")]
+    check("the progress has a bar, the essay it is on and the time left",
+          "wf-progress-bar" in card and "now ${short(p.last)}" in card and "min left" in card)
+
+
 def test_brief_card_controls() -> None:
     """The brief card on the page (Workflows.tsx): on every step, an Edit
     button, a roomy textarea with Save and Cancel, the unsaved draft kept
