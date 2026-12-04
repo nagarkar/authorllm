@@ -156,6 +156,16 @@ def main() -> int:
         check("no style has a first-line indent",
               'w:firstLine="720"' not in flat and 'w:firstLine="0"' in flat)
 
+        item = ('<w:p><w:pPr><w:pStyle w:val="Compact"/><w:numPr><w:ilvl '
+                'w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr></w:p>')
+        body = '<w:p><w:pPr><w:pStyle w:val="BodyText"/></w:pPr></w:p>'
+        spaced = docx_style.space_after_lists(
+            body + item + item + body + item + body, 6)
+        gap = '</w:numPr><w:spacing w:after="120"/>'
+        check("only a list's last item has the space after it",
+              spaced == (body + item + item.replace("</w:numPr>", gap) + body
+                         + item.replace("</w:numPr>", gap) + body), spaced)
+
         print("errors")
         code, text = run(base + ["--format", "colour=red"])
         check("unknown --format key fails naming it",
