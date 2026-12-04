@@ -916,9 +916,9 @@ def test_background_turns() -> None:
               "The essays of the book, with their summaries:" in msg
               and "- preface.md" in msg and "- one.md" not in msg
               and "Read every summary" not in msg, msg[-600:])
-        check("the start step shows how many summaries are stale or missing",
-              v["summaries"]["total"] == 2 and set(v["summaries"]["missing"])
-              == {"preface.md", "two.md"}, v["summaries"])
+        check("with nothing on the Aware list no summary is called out of date",
+              v["summaries"] == {"total": 0, "stale": [], "missing": []},
+              v["summaries"])
 
         FAKE.fail = "claude-headless: the turn ran past 900 s and was stopped"
         try:
@@ -966,6 +966,13 @@ def test_background_turns() -> None:
         v = bg(ws, "list", id=iid, list="aware", essay="two", change="add")
         check("a method with no model call still answers at once, in the request",
               v["instance"]["aware"] == ["two.md"])
+        check("the start step names the Aware essays whose summary is missing, no others",
+              v["summaries"] == {"total": 1, "stale": [], "missing": ["two.md"]},
+              v["summaries"])
+        bg(ws, "list", id=iid, list="aware", essay="preface", change="add")
+        v = bg(ws, "list", id=iid, list="voice", essay="preface", change="add")
+        check("an Aware essay also on Voice is sent whole and needs no summary",
+              v["summaries"]["missing"] == ["two.md"], v["summaries"])
         from types import SimpleNamespace
         from authorlm import summaries as sums
         saved = sums.rebuild_one, sums.clients
@@ -979,10 +986,10 @@ def test_background_turns() -> None:
         finally:
             sums.rebuild_one, sums.clients = saved
         last = jobs.jobs(api.open_db(ws), iid)[-1]
-        check("Bring summaries up to date: each stale or missing essay, as a job",
+        check("Bring summaries up to date: only those this workflow reads, as a job",
               last["method"] == "summaries" and last["state"] == "done"
-              and sorted(built) == ["preface.md", "two.md"]
-              and last["progress"] == {"done": 2, "total": 2, "last": ""}, last)
+              and built == ["two.md"]
+              and last["progress"] == {"done": 1, "total": 1, "last": ""}, last)
         check("act: a redo is a model turn; accept is not",
               workflow_page.is_background("act", {"action": "redo"})
               and not workflow_page.is_background("act", {"action": "accept"}))

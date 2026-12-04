@@ -92,8 +92,9 @@ workflow/jobs.py): the request returns at once, the page polls the
 instance and shows the job's elapsed time and read requests, and a failed
 or timed-out turn stays on the instance with its error and Retry.
 Recommend carries the book's essay summaries in its message
-(`book_summaries`), as stored; the start step says how many are stale and
-offers to bring them up to date first (`refresh_summaries`, a job too).
+(`book_summaries`), as stored, a stale one marked; the start step says
+which of the summaries this workflow itself reads (its Aware list) are
+stale and offers to bring those up to date (`refresh_summaries`, a job too).
 """
 
 from __future__ import annotations
@@ -1435,20 +1436,24 @@ def promotions(db: Database, manuscript: dict, inst: dict) -> dict:
 # ------------------------------------------------------------- summaries
 
 def summary_freshness(db: Database, manuscript: dict, inst: dict) -> dict:
-    """The book's essay summaries a Recommend reads: {total, stale: [file],
-    missing: [file]} over the reading order, the instance's own essay left
-    out. A turn serves them as stored (engines/catalogue.py says why); the
-    page offers to bring them up to date first (`refresh_summaries`)."""
+    """The essay summaries every turn of this workflow is sent: {total,
+    stale: [file], missing: [file]} over its Aware list, an essay also on
+    Reference or Voice left out (it is sent whole, context.py). The page
+    offers to bring these up to date (`refresh_summaries`), and only these:
+    the rest of the book is read by Recommend alone, as stored and marked
+    (2026-12-04: the button rebuilt 28 essays for a workflow that reads two)."""
     from . import summaries as sums
 
-    rows = [r for r in sums.status(db, manuscript) if r["file"] != inst["file"]]
+    whole = set(inst["reference"]) | set(inst["voice"])
+    read = set(inst["aware"]) - whole - {inst["file"]}
+    rows = [r for r in sums.status(db, manuscript) if r["file"] in read]
     return {"total": len(rows),
             "stale": [r["file"] for r in rows if r["state"] == "stale"],
             "missing": [r["file"] for r in rows if r["state"] == "missing"]}
 
 
 def refresh_summaries(db: Database, manuscript: dict, inst: dict) -> dict:
-    """Bring every stale or missing essay summary of the book up to date
+    """Bring the stale and missing summaries this workflow reads up to date
     (`summaries.rebuild_one` per essay, its lower levels first; billed like
     `authorlm summarize rebuild` on the [critique] / [summaries] models),
     reporting each essay as it starts. Returns {rebuilt, failed}."""

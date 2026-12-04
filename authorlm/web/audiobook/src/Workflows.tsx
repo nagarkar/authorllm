@@ -1170,13 +1170,12 @@ function StartStep({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
       </div>))}
     <div className="card">
       <div className="card-head"><span>Recommendations</span></div>
-      {!recs.asked && <p className="muted">The engine reads the summaries and recommends essays for each list, with a reason each; nothing changes without your word.</p>}
+      {!recs.asked && <p className="muted">The engine reads the book's summaries as they are stored, and recommends essays for each list, with a reason each; nothing changes without your word.</p>}
       {doing === "summaries" && v.job && <JobProgress job={v.job} />}
       {inst.step === "start" && doing !== "summaries" && v.summaries && (v.summaries.stale.length + v.summaries.missing.length) > 0 && <div className="devedit-actions">
-        <span className="muted" title={[...v.summaries.stale, ...v.summaries.missing].join(", ")}>
-          {v.summaries.stale.length} of {v.summaries.total} essay summaries are stale{v.summaries.missing.length ? `, ${v.summaries.missing.length} missing` : ""}: Recommend reads them as they stand, marked stale.</span>
-        <button className="pill" disabled={busy} title="Rebuilds each stale or missing summary, billed like authorlm summarize rebuild (about two cents an essay)"
-          onClick={() => void run("summaries", {})}>Bring summaries up to date</button>
+        <span className="muted">Out of date among the {v.summaries.total} {v.summaries.total === 1 ? "summary" : "summaries"} this workflow reads (your Aware list): {[...v.summaries.stale, ...v.summaries.missing].map(short).join(", ")}.</span>
+        <button className="pill" disabled={busy} title="Rebuilds only the summaries named here, billed like authorlm summarize rebuild (about two cents an essay)"
+          onClick={() => void run("summaries", {})}>{v.summaries.stale.length + v.summaries.missing.length === 1 ? "Bring it up to date" : "Bring them up to date"}</button>
       </div>}
       {recs.text && <p className="muted">{recs.text}</p>}
       {recs.items.map(r => (
