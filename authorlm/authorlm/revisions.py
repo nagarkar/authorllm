@@ -593,42 +593,97 @@ def pair_renames(old_files: dict[str, str],
     snapshots: a name only in `old_files` paired with a name only in
     `new_files` whose text is identical or at least
     RENAME_SIMILARITY_FLOOR similar. One to one, and the same on every
-    run: the closest pair is taken first, ties by name."""
+    run: the closest pair is taken first, ties by name.
+
+    Also pairs a name-reuse chain (A→C, B→A), by identical text only and
+    only when it is whole: every name still on disk received another
+    chapter of the chain. So a backup copy of a chapter that was then
+    edited is not a rename, and neither is a chapter written over by
+    another. A swap of surviving names is a cycle, which carrying cannot
+    walk without a temporary name; it is not paired."""
     from .lint import closest_by_ratio
 
     removed = sorted(n for n in old_files
                      if n not in new_files and _pairable(n, old_files[n]))
     added = sorted(n for n in new_files
                    if n not in old_files and _pairable(n, new_files[n]))
-    if not removed or not added:
-        return {}
-    scored: list[tuple[float, str, str]] = []
-    for old in removed:
-        old_words = old_files[old].split()
-        for new in added:
-            if old_files[old] == new_files[new]:
-                scored.append((1.0, old, new))
-                continue
-            new_words = new_files[new].split()
-            # The ratio cannot exceed 2·shorter/(both): skip the diff
-            # when the lengths alone rule the pair out.
-            if (2 * min(len(old_words), len(new_words))
-                    < RENAME_SIMILARITY_FLOOR
-                    * (len(old_words) + len(new_words))):
-                continue
-            hit, ratio = closest_by_ratio(
-                old_files[old], [new_files[new]], str.split,
-                floor=RENAME_SIMILARITY_FLOOR)
-            if hit is not None:
-                scored.append((ratio, old, new))
     pairs: dict[str, str] = {}
     taken: set[str] = set()
-    for _ratio, old, new in sorted(scored, key=lambda s: (-s[0], s[1], s[2])):
-        if old in pairs or new in taken:
-            continue
-        pairs[old] = new
-        taken.add(new)
+    if removed and added:
+        scored: list[tuple[float, str, str]] = []
+        for old in removed:
+            old_words = old_files[old].split()
+            for new in added:
+                if old_files[old] == new_files[new]:
+                    scored.append((1.0, old, new))
+                    continue
+                new_words = new_files[new].split()
+                # The ratio cannot exceed 2·shorter/(both): skip the diff
+                # when the lengths alone rule the pair out.
+                if (2 * min(len(old_words), len(new_words))
+                        < RENAME_SIMILARITY_FLOOR
+                        * (len(old_words) + len(new_words))):
+                    continue
+                hit, ratio = closest_by_ratio(
+                    old_files[old], [new_files[new]], str.split,
+                    floor=RENAME_SIMILARITY_FLOOR)
+                if hit is not None:
+                    scored.append((ratio, old, new))
+        for _ratio, old, new in sorted(scored,
+                                       key=lambda s: (-s[0], s[1], s[2])):
+            if old in pairs or new in taken:
+                continue
+            pairs[old] = new
+            taken.add(new)
+    # Exact unique-content moves that reuse a surviving name (A→C, B→A).
+    by_old: dict[str, list[str]] = {}
+    by_new: dict[str, list[str]] = {}
+    for name, text in old_files.items():
+        if name not in pairs and _pairable(name, text):
+            by_old.setdefault(text, []).append(name)
+    for name, text in new_files.items():
+        if name not in taken and _pairable(name, text):
+            by_new.setdefault(text, []).append(name)
+    moves = {olds[0]: by_new[text][0] for text, olds in by_old.items()
+             if len(olds) == 1 and len(by_new.get(text, [])) == 1
+             and by_new[text][0] != olds[0]}
+    # A chain is whole or it is not a rename: a name still on disk must
+    # have received another chapter, and a name already taken must have
+    # been vacated. Dropping one move can break the next, so repeat.
+    while True:
+        arrived = set(moves.values())
+        broken = [old for old, new in moves.items()
+                  if (old in new_files and old not in arrived)
+                  or (new in old_files and new not in moves)]
+        if not broken:
+            break
+        for old in broken:
+            del moves[old]
+    # What is left is whole chains and cycles; keep the chains, each
+    # walked from the name that left.
+    for start in sorted(old for old in moves if old not in new_files):
+        old = start
+        while old in moves:
+            pairs[old] = moves[old]
+            old = moves[old]
     return pairs
+
+
+def ordered_renames(pairs: dict[str, str]) -> list[tuple[str, str]]:
+    """`(old, new)` in an order safe for `docs.carry_rename`: a rename
+    whose target is still a source waits until that source has moved.
+    `pair_renames` does not emit cycles; if one appears, one edge is
+    broken arbitrarily so the caller still makes progress."""
+    remaining = dict(pairs)
+    ordered: list[tuple[str, str]] = []
+    while remaining:
+        ready = sorted(old for old, new in remaining.items()
+                       if new not in remaining)
+        if not ready:
+            ready = [sorted(remaining)[0]]
+        for old in ready:
+            ordered.append((old, remaining.pop(old)))
+    return ordered
 
 
 def massive_deletions(db: Database, manuscript: dict,
@@ -704,25 +759,28 @@ def detect_transitions(
         transitions.append(row)
 
     renamed = pair_renames(old_files, new_files) if renames else {}
+    # Emit every rename up front. A name-reuse chain (A→C, B→A) makes one
+    # name both a source and a target; recording only while walking
+    # targets would skip the hop whose target is also a source.
+    for was, name in ordered_renames(renamed):
+        record(
+            "file_renamed", name,
+            f"File renamed: {was} → {name}",
+            {"from": was, "to": name},
+        )
     renamed_from = {new: old for old, new in renamed.items()}
     for name in sorted(set(old_files) | set(new_files)):
         if name in renamed:
-            continue  # recorded under its new name, below
+            continue  # rename source; content lands under its new name
         was = renamed_from.get(name, name)
-        if name in renamed_from:
-            record(
-                "file_renamed", name,
-                f"File renamed: {was} → {name}",
-                {"from": was, "to": name},
-            )
-        elif name not in old_files:
+        if name not in old_files and name not in renamed_from:
             record(
                 "file_added", name,
                 f"New file: {name}",
                 {"paragraphs": len(_paragraphs(new_files[name]))},
             )
             continue
-        elif name not in new_files:
+        if name not in new_files:
             record("file_removed", name, f"File removed: {name}", {})
             continue
         if old_files[was] == new_files[name]:
