@@ -11787,9 +11787,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="docx only: manuscript formatting, e.g. "
                         "'font=Times New Roman; size=12; line-spacing=2' "
                         "(keys: font, size in pt, line-spacing as in Google "
-                        "Docs, h1, h2 and h3 heading sizes in pt); chapters "
-                        "then start on a new page and body paragraphs take "
-                        "a first-line indent")
+                        "Docs, h1, h2 and h3 heading sizes in pt, "
+                        "first-line-indent in inches, paragraph-space in pt "
+                        "after a body paragraph); chapters then start on a "
+                        "new page and body paragraphs take a half-inch "
+                        "first-line indent unless first-line-indent=0")
     p.add_argument("--publishing-format", "--publishing_format",
                    dest="publishing_format", metavar="NAME",
                    help="docx, epub or print PDF (--print-ready): lay the "
