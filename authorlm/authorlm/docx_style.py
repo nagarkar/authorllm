@@ -31,7 +31,8 @@ def parse_format(spec: str) -> dict:
     {"font": str, "size": float, "line-spacing": float, "h1": float, …}
     (sizes in points), "first-line-indent" (inches, 0.5 when not named) and
     "paragraph-space" (points after a body paragraph, 0 when not named;
-    lists keep their own indent and spacing). Unknown keys and
+    lists keep their own indent, their items sit tight, and the last one
+    has the same space after it). Unknown keys and
     bad numbers raise ValueError naming the problem."""
     result: dict = {}
     for part in (spec or "").split(";"):
@@ -356,6 +357,25 @@ def title_page_xml(page: dict, text_width: int, page_break: bool = True) -> str:
     return "".join(out)
 
 
+def space_after_lists(doc: str, gap: float) -> str:
+    """Give the last item of every list the space a body paragraph has
+    after it ("paragraph-space"): the items themselves sit tight, and
+    without this the text after a list would too."""
+    paras = list(re.finditer(r"<w:p(?: [^>]*)?>.*?</w:p>", doc, flags=re.S))
+    listed = ["<w:numPr>" in p.group(0) for p in paras]
+    out, at = [], 0
+    for i, p in enumerate(paras):
+        if not listed[i] or (i + 1 < len(paras) and listed[i + 1]):
+            continue
+        block = re.sub(r"<w:spacing [^>]*/>", "", p.group(0), count=1)
+        # CT_PPr's order: spacing comes after numPr.
+        block = block.replace("</w:numPr>", "</w:numPr><w:spacing "
+                              f'w:after="{round(20 * gap)}"/>', 1)
+        out += [doc[at:p.start()], block]
+        at = p.end()
+    return "".join(out) + doc[at:]
+
+
 def apply(path: Path, watermark: str | None = None,
           fmt: dict | None = None, layout: dict | None = None) -> None:
     """Rewrite the docx at `path` in place. No-op when all are empty.
@@ -377,6 +397,8 @@ def apply(path: Path, watermark: str | None = None,
         if fmt.get("size"):
             doc = re.sub(r'<w:sz w:val="\d+"/>|<w:szCs w:val="\d+"/>', "",
                          doc)
+        if fmt.get("paragraph-space"):
+            doc = space_after_lists(doc, fmt["paragraph-space"])
         files["word/styles.xml"] = format_styles(
             files["word/styles.xml"].decode("utf-8"), fmt).encode("utf-8")
 
