@@ -511,6 +511,51 @@ def select_chapters(files: dict[str, str],
     return [name for name in order if name in wanted]
 
 
+def place_page(order: list[str], parents: dict[str, str | None], page: str,
+               where: str, anchor: str | None) -> None:
+    """Put a page the book does not have into a selection, in place.
+
+    `order` is the selection in reading order and `parents` each file's
+    parent within it. `where` is "first" (before everything), "before" or
+    "after" `anchor` (its sibling; after means after everything filed
+    under the anchor), or "for" (it stands in for the anchor, whose
+    children become its own)."""
+    if where == "first":
+        order.insert(0, page)
+        parents[page] = None
+        return
+    at = order.index(anchor)
+    parents[page] = parents[anchor]
+    if where == "for":
+        order[at] = page
+        del parents[anchor]
+        for child, parent in parents.items():
+            if parent == anchor:
+                parents[child] = page
+        return
+    if where == "after":
+        under = {anchor}
+        at += 1
+        while at < len(order) and parents[order[at]] in under:
+            under.add(order[at])
+            at += 1
+    order.insert(at, page)
+
+
+def selection_parents(files: dict[str, str],
+                      order: list[str]) -> dict[str, str | None]:
+    """Each selected file's nearest ancestor in the TOC that is selected
+    too, None when there is none."""
+    above = dict(tree_to_parents(parse_toc_tree(files.get(TOC_FILENAME) or "")))
+    out: dict[str, str | None] = {}
+    for name in order:
+        parent = above.get(name)
+        while parent is not None and parent not in order:
+            parent = above.get(parent)
+        out[name] = parent
+    return out
+
+
 def ordered_items(files: dict[str, str]) -> list[tuple[str, str]]:
     """(name, text) pairs of content files in reading order."""
     order, _ = reading_order(files)

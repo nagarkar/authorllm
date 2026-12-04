@@ -254,6 +254,12 @@ Inline directives: `[Footnote: …]`, `[Explain: …]` and `[Suggestion: …]` �
 
 Who can open a Drive file authorlm made, and sharing it with one reader.
 
+## `authorlm.doc_tabs`
+
+`authorlm/authorlm/doc_tabs.py`
+
+A Google Doc export with one tab per file (`export docx --upload --as-doc`).
+
 ## `authorlm.docs`
 
 `authorlm/authorlm/docs.py`
@@ -726,6 +732,12 @@ How old the Doc-road recordings are, and what to do about it.
 
 The twenty edges of docs/extraction-redesign.md §2.4, as a fixture.
 
+## `tests._fake_google`
+
+`authorlm/tests/_fake_google.py`
+
+A Google Drive and Docs that keep real text at real indexes, in memory.
+
 ## `tests._offline_prices`
 
 `authorlm/tests/_offline_prices.py`
@@ -1007,6 +1019,12 @@ Engines and the read catalogue (authorlm/authorlm/engines/; design docs/plans/fi
 `authorlm/tests/test_essay_summaries.py`
 
 Summary hierarchy, step 4 (docs/summary-hierarchy-design.md §3.4, §4.5, §6.6, §11.4): the essay-summary pass. The essay is composed from its section summaries (never the text) and the prior essay summaries; the model writes FLOW, MOVES, MOTIFS, DOES NOT and code derives INTRODUCES, ASSUMES, PROMISES, DEBTS from the paragraph records and renders them under those labels; `sections_hash` tells "my sections changed"; `ensure(level="essay")` rebuilds the two lower levels first and prints one cost line per level; the structural coverage check replaces the paragraph citation parser. Fake LLMs throughout; the live recording is tests/test_live_llm.py's `essay-summary` section.
+
+## `tests.test_export_doc_tabs`
+
+`authorlm/tests/test_export_doc_tabs.py`
+
+`export docx --upload --as-doc`: a Google Doc with a tab per file (nagarkar/authorllm#599), and `--page`, which adds a page the book lacks.
 
 ## `tests.test_export_docx_format`
 
