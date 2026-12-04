@@ -2749,7 +2749,11 @@ For a monologue PDF meant for reading on camera, pass `--print-ready`.
 **Google Doc copies have tabs (#599).** `export docx --upload --as-doc` makes a
 Doc with a tab per file, nested as in `toc.toml` (Google nests three deep; a
 deeper file sits beside its parent) and named by the file's own first heading,
-because Google's phone view prints tab names inside the text. `--chapters`
+because Google's phone view prints tab names inside the text. When that heading
+names only the file's opening, `tab_title = "…"` on its `[[chapter]]` entry in
+`toc.toml` names the tab. Each further level-1 heading in a tab starts a new
+page. `--doc-name TEXT` names the Doc (default: book title and watermark; kept
+on re-export). `--chapters`
 gives that selection's tabs only. Text, styles, real footnotes, pictures, lists
 and tables are kept; what is not (an equation becomes its TeX, a nested list
 Google's own markers) is printed as a warning. Never build tabs by hand.

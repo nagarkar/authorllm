@@ -268,6 +268,19 @@ def toc_summary(toc_text: str, file: str) -> str | None:
     return toc_summaries(toc_text).get(file)
 
 
+TAB_TITLE_KEY = "tab_title"
+
+
+def tab_titles(toc_text: str) -> dict[str, str]:
+    """file → the name its tab has in a Google Doc export, for the files
+    whose first heading does not name the whole file (`tab_title` on the
+    [[chapter]] entry). The text itself is untouched."""
+    return {file: " ".join(attrs[TAB_TITLE_KEY].split())
+            for file, attrs in toc_attrs(toc_text).items()
+            if isinstance(attrs.get(TAB_TITLE_KEY), str)
+            and attrs[TAB_TITLE_KEY].strip()}
+
+
 def matter_map(files: dict[str, str]) -> dict[str, str]:
     """filename → front|main|back for the manuscript's files, from the
     TOC's `matter` attribute (default main; unknown values read as main)."""
