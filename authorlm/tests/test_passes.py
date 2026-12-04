@@ -533,9 +533,8 @@ class _SurgicalDocFake:
             return {}
         if "title" in req.get("updateDocumentTabProperties", {}).get(
                 "fields", "").split(","):
-            # A retitle (gdocs._retitle_tabs, after `doc rename`). Modelled
-            # from the Docs API reference, not from a recording: no
-            # scenario in tests/doc_cache/ retitles a tab.
+            # A retitle (gdocs._retitle_tabs, after `doc rename`), as
+            # recorded in tests/doc_cache/6.json.gz.
             props = req["updateDocumentTabProperties"]["tabProperties"]
             tab = self._tab(props.get("tabId"))
             if tab is not None:
