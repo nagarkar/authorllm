@@ -649,6 +649,33 @@ def _carry_rows(db: Database, mid: str, old: str, new: str,
             report["left"].append(
                 f"{stayed} {table} row(s): '{new}' already has them")
 
+    # workflows UNIQUE (manuscript_id, file, kind): OR IGNORE leaves a
+    # colliding workflow under `old`. Instances have no file UNIQUE, so
+    # the loop above moves them alone and splits the pair: lookups by the
+    # new name see the leftover lineage, and the renamed essay's open
+    # instance points at a workflow still named `old`. Keep each
+    # instance with its workflow (seen 2026-11-26; Finder delete + rename
+    # onto that name, then collect or `doc rename --force`).
+    kept = list(db.all(
+        "SELECT i.id FROM workflow_instances i "
+        "JOIN workflows w ON w.id = i.workflow_id "
+        "WHERE i.manuscript_id = ? AND i.file = ? AND w.file = ?",
+        (mid, new, old)))
+    if kept:
+        for row in kept:
+            db.conn.execute(
+                "UPDATE workflow_instances SET file = ?, version = version + 1 "
+                "WHERE id = ?", (old, row["id"]))
+        key = "workflow_instances.file"
+        n = report["records"].get(key, 0) - len(kept)
+        if n > 0:
+            report["records"][key] = n
+        else:
+            report["records"].pop(key, None)
+        report["left"].append(
+            f"{len(kept)} workflow_instances row(s): kept with their "
+            f"workflow under '{old}'")
+
     # doc_comments.location: `file` or `file#heading`.
     for row in db.all(
             "SELECT id, location FROM doc_comments WHERE manuscript_id = ? "
@@ -712,18 +739,33 @@ def _carry_rows(db: Database, mid: str, old: str, new: str,
                 (json.dumps(renamed), row["id"])))
 
 
-    # workflow_instances: JSON lists of essay files.
+    # workflow_instances: JSON lists of essay files. Never put an essay on
+    # its own lists (a leftover instance at `new` whose voice named `old`
+    # would become voice=[itself] when `old` is renamed onto `new`).
     lists = ("reference", "voice", "aware", "toc_order")
     for row in db.all(
-            "SELECT id, reference, voice, aware, toc_order FROM "
+            "SELECT id, file, reference, voice, aware, toc_order FROM "
             "workflow_instances WHERE manuscript_id = ?", (mid,)):
+        own = row["file"]
         for column in lists:
             value = loads(row[column], [])
-            if old in value and new not in value:
+            if old not in value:
+                continue
+            rewritten = []
+            changed = False
+            for v in value:
+                if v != old:
+                    rewritten.append(v)
+                    continue
+                if new == own or new in value or new in rewritten:
+                    changed = True  # drop: self, or already listed
+                    continue
+                rewritten.append(new)
+                changed = True
+            if changed:
                 moved("workflow_instances", column, db.conn.execute(
                     f"UPDATE workflow_instances SET {column} = ? WHERE id = ?",
-                    (json.dumps([new if v == old else v for v in value],
-                                ensure_ascii=False), row["id"])))
+                    (json.dumps(rewritten, ensure_ascii=False), row["id"])))
 
 
 def _carry_audio(root: Path, old: str, new: str, changes: DiskChanges,
