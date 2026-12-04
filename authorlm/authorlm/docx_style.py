@@ -6,8 +6,9 @@ shape (faint, diagonal, behind every page, as Word stores its own
 watermarks) and a footer part with the same text beside a PAGE field.
 `export docx|pdf|epub --publishing-format NAME` (publishing_format) adds
 margins, a running header and a title page through `apply(layout=…)`.
-`export docx --format "font=…; size=…; line-spacing=…"` rewrites
-styles.xml: body font and size, line spacing (footnotes stay single),
+`export docx --format "font=…; size=…; line-spacing=…; h1=…; h2=…; h3=…"`
+rewrites styles.xml: body font and size, line spacing (footnotes stay
+single), heading sizes (a level not named keeps pandoc's),
 chapters (Heading 1 / Title) on a new page, a first-line indent on body
 paragraphs. Neither flag given: the docx is never opened, so output is
 exactly pandoc's.
@@ -19,12 +20,14 @@ import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
-FORMAT_KEYS = ("font", "size", "line-spacing")
+HEADING_KEYS = ("h1", "h2", "h3")
+FORMAT_KEYS = ("font", "size", "line-spacing") + HEADING_KEYS
 
 
 def parse_format(spec: str) -> dict:
     """Parse "font=Times New Roman; size=12; line-spacing=2" into
-    {"font": str, "size": float, "line-spacing": float}. Unknown keys and
+    {"font": str, "size": float, "line-spacing": float, "h1": float, …}
+    (sizes in points). Unknown keys and
     bad numbers raise ValueError naming the problem."""
     result: dict = {}
     for part in (spec or "").split(";"):
@@ -124,6 +127,16 @@ def format_styles(styles: str, fmt: dict) -> str:
         heading = low.startswith("heading") or low == "title"
         if plain_headings and (heading or low in ("subtitle", "author")):
             block = re.sub(r"<w:color [^>]*/>", "", block)
+        points = fmt.get("h" + low[-1]) if re.fullmatch(
+            r"heading[1-3]", low) else None
+        if points:
+            sz = str(round(points * 2))
+            block = re.sub(r"<w:sz(?:Cs)? [^>]*/>", "", block)
+            sizes = f'<w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/>'
+            block = (block.replace("</w:rPr>", sizes + "</w:rPr>", 1)
+                     if "</w:rPr>" in block else
+                     block.replace("</w:style>",
+                                   f"<w:rPr>{sizes}</w:rPr></w:style>"))
         if half and not heading:
             block = re.sub(r'<w:sz w:val="\d+"/>', f'<w:sz w:val="{half}"/>',
                            block)

@@ -129,6 +129,18 @@ def main() -> int:
               "headerAuthorLM.xml" in rels and "footerAuthorLM.xml" in rels
               and "/word/headerAuthorLM.xml" in types)
 
+        print("heading sizes")
+        code, text = run(base + ["--format", "size=12; h1=18; h2=14"])
+        check("export with heading sizes succeeds", code == 0, text)
+        with zipfile.ZipFile(ms / "_exports" / "Book.docx") as z:
+            sized = z.read("word/styles.xml").decode()
+        for sid, want in (("Heading1", "36"), ("Heading2", "28")):
+            block = sized[sized.index(f'w:styleId="{sid}"'):]
+            block = block[:block.index("</w:style>")]
+            check(f"{sid} is w:sz {want}, once",
+                  block.count("<w:sz ") == 1
+                  and f'<w:sz w:val="{want}"/>' in block, block)
+
         print("errors")
         code, text = run(base + ["--format", "colour=red"])
         check("unknown --format key fails naming it",
@@ -142,7 +154,7 @@ def main() -> int:
                           "--print-ready", "--watermark", "X"])
         check("--watermark not on a print-ready PDF",
               code == 1 and "--watermark" in text, text)
-        check("parse_format reads all three keys",
+        check("parse_format reads its keys",
               docx_style.parse_format("font=Garamond;size=11;line-spacing=1.5")
               == {"font": "Garamond", "size": 11.0, "line-spacing": 1.5})
     finally:
