@@ -1620,6 +1620,12 @@ The Filters and lenses page (`runs_page.dispatch`, `/api/runs`): browse the filt
 
 `gdocs._norm_para` / `_same_para` / `first_divergence` / `divergence_note` align Doc paragraphs with the markdown export for diff-push.
 
+## `tests.test_sandbox_server`
+
+`authorlm/tests/test_sandbox_server.py`
+
+`scripts/sandbox_server.sh`: the throwaway page works on a copy, carries no credential, and leaves the real workspace as it was.
+
 ## `tests.test_section_summaries`
 
 `authorlm/tests/test_section_summaries.py`
