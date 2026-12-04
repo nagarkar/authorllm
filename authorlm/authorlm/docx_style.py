@@ -21,13 +21,17 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 HEADING_KEYS = ("h1", "h2", "h3")
-FORMAT_KEYS = ("font", "size", "line-spacing") + HEADING_KEYS
+FORMAT_KEYS = (("font", "size", "line-spacing") + HEADING_KEYS
+               + ("first-line-indent", "paragraph-space"))
+ZERO_OK = ("first-line-indent", "paragraph-space")
 
 
 def parse_format(spec: str) -> dict:
     """Parse "font=Times New Roman; size=12; line-spacing=2" into
     {"font": str, "size": float, "line-spacing": float, "h1": float, …}
-    (sizes in points). Unknown keys and
+    (sizes in points), "first-line-indent" (inches, 0.5 when not named) and
+    "paragraph-space" (points after a body paragraph, 0 when not named;
+    lists keep their own indent and spacing). Unknown keys and
     bad numbers raise ValueError naming the problem."""
     result: dict = {}
     for part in (spec or "").split(";"):
@@ -51,8 +55,9 @@ def parse_format(spec: str) -> dict:
         except ValueError:
             raise ValueError(f"--format: {key} must be a number, "
                              f"got '{value}'") from None
-        if number <= 0:
-            raise ValueError(f"--format: {key} must be positive")
+        if number < 0 or (number == 0 and key not in ZERO_OK):
+            raise ValueError(f"--format: {key} must be positive"
+                             + (" or 0" if key in ZERO_OK else ""))
         result[key] = number
     if not result:
         raise ValueError("--format: no options given — keys are "
@@ -81,7 +86,9 @@ def format_styles(styles: str, fmt: dict) -> str:
     # Set by a publishing format (publishing_format.docx_layout), never by
     # --format: the indent and the chapter drop in twips, the notes'
     # line spacing, and ragged right.
-    indent = str(fmt.get("indent", 720))
+    indent = str(round(1440 * fmt["first-line-indent"])
+                 if "first-line-indent" in fmt else fmt.get("indent", 720))
+    gap = fmt.get("paragraph-space")
     drop = str(fmt.get("drop", 2880))
     note_line = str(round(240 * fmt.get("footnote-spacing", 1)))
     ragged = fmt.get("align") == "left"
@@ -148,6 +155,10 @@ def format_styles(styles: str, fmt: dict) -> str:
                 (f'<w:spacing w:before="240" w:after="0" {line_xml}/>'
                  if heading else f'<w:spacing w:after="0" {line_xml}/>'),
                 block)
+        if gap is not None and sid in ("BodyText", "FirstParagraph"):
+            block = re.sub(r"<w:spacing [^>]*/>", "", block)
+            block = _ppr_insert(block, '<w:spacing w:before="0" '
+                                f'w:after="{round(20 * gap)}" {line_xml}/>')
         if sid in ("Heading1", "Title"):
             single = 'w:line="240" w:lineRule="auto"'
             block = re.sub(r"<w:pageBreakBefore[^>]*/>|<w:jc [^>]*/>"

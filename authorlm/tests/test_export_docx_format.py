@@ -141,6 +141,21 @@ def main() -> int:
                   block.count("<w:sz ") == 1
                   and f'<w:sz w:val="{want}"/>' in block, block)
 
+        print("no first-line indent, space between paragraphs")
+        code, text = run(base + ["--format", "line-spacing=1.5; "
+                                 "first-line-indent=0; paragraph-space=6"])
+        check("export without indents succeeds", code == 0, text)
+        with zipfile.ZipFile(ms / "_exports" / "Book.docx") as z:
+            flat = z.read("word/styles.xml").decode()
+        for sid in ("BodyText", "FirstParagraph"):
+            block = flat[flat.index(f'w:styleId="{sid}"'):]
+            block = block[:block.index("</w:style>")]
+            check(f"{sid} has 6pt after and keeps 1.5 spacing",
+                  block.count("<w:spacing ") == 1 and 'w:after="120"' in block
+                  and 'w:line="360"' in block, block)
+        check("no style has a first-line indent",
+              'w:firstLine="720"' not in flat and 'w:firstLine="0"' in flat)
+
         print("errors")
         code, text = run(base + ["--format", "colour=red"])
         check("unknown --format key fails naming it",

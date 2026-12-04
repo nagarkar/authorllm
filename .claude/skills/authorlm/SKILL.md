@@ -2729,7 +2729,9 @@ Word header watermark) and repeats it in a small footer beside the page
 number; `export pdf --watermark "…"` puts the same text on a review PDF's
 diagonal (and in its footer when no `--notice`). `export docx --format
 "font=Times New Roman; size=12; line-spacing=2"` (keys `font`, `size` in pt,
-`line-spacing` as in Google Docs, `h1`/`h2`/`h3` heading sizes in pt;
+`line-spacing` as in Google Docs, `h1`/`h2`/`h3` heading sizes in pt,
+`first-line-indent` in inches (0.5 unless named; 0 for none), `paragraph-space`
+in pt after a body paragraph; lists keep their own indent;
 footnotes stay single) also starts each
 chapter on a new page and indents body paragraphs. Without either flag the
 docx is pandoc's output, untouched. `[Illustration: …]` slot notes still
