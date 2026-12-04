@@ -29,7 +29,7 @@ fi
 
 python="$(command -v python3)"
 real_home="$(cd "$HOME" && pwd -P)"
-export PYTHONPATH="$repo/authorlm"
+export PYTHONPATH="$repo/authorlm${PYTHONPATH:+:$PYTHONPATH}"
 real_db="$(cd "$repo/authorlm" && "$python" -c 'from authorlm import api; print(api.db_path())')"
 [ -f "$real_db" ] || { echo "no database at $real_db" >&2; exit 1; }
 real="$(cd "$(dirname "$real_db")" && pwd -P)"
@@ -84,7 +84,7 @@ echo "sandbox page: http://127.0.0.1:$port/ (Ctrl-C stops it and deletes the cop
 cd "$repo/authorlm"
 env -i HOME="$sandbox" PATH="$sandbox/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
   TMPDIR="${TMPDIR:-/tmp}" LANG="${LANG:-en_US.UTF-8}" PYTHONUNBUFFERED=1 \
-  PYTHONPATH="$repo/authorlm" PYTHONUSERBASE="$real_home/.local" \
+  PYTHONPATH="$PYTHONPATH" PYTHONUSERBASE="$real_home/.local" \
   AUTHORLM_WORKSPACE="$sandbox" AUTHORLM_ENV="$sandbox/empty.env" \
   AUTHORLM_CONFIG="$sandbox/config.toml" AUTHORLM_SKIP_WEB_BUILD=1 \
   AUTHORLM_LENS_LIBRARY="$sandbox/library/lenses" AUTHORLM_FILTER_LIBRARY="$sandbox/library/filters" \

@@ -55,7 +55,9 @@ def _home() -> tuple[Path, Path]:
 
 
 def _env(home: Path) -> dict:
-    return {**os.environ, "HOME": str(home), "AUTHORLM_WORKSPACE": str(home),
+    # The script takes python3 from PATH: make it the one running the suite.
+    path = f"{Path(sys.executable).parent}:{os.environ['PATH']}"
+    return {**os.environ, "PATH": path, "HOME": str(home), "AUTHORLM_WORKSPACE": str(home),
             "AUTHORLM_ENV": str(home / "none.env"), "GEMINI_API_KEY": "real-key",
             "AUTHORLM_GDOCS_TOKEN": "real-token", "AUTHORLM_SKIP_WEB_BUILD": "1"}
 
