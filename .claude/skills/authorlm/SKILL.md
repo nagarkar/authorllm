@@ -2657,7 +2657,12 @@ table when the account lacks it — so the Pronunciations tab works from
 the first row and a first render never needs a push. The model
 there decides alias (multilingual v2 and most others) versus phoneme
 (`eleven_flash_v2`, `eleven_v3`) rules. After a push, `export_audio`
-writes the new version into `audiobook.json`.
+writes the new version into `audiobook.json`. A word in the table needs no
+push to be read right: Save on the Pronunciations page settles that word's
+rules on ElevenLabs at once (a word saved as spelled loses its old rule),
+and every paid `generate` or `retake` settles all the table's words before
+it spends, stopping if it cannot. Only a rule for a word the table does
+not list waits for a push.
 
 **Settling a pronunciation by ear.** `say_term` (`audio say`) renders the
 word's own sentence, in the voice of the section that says it, with each

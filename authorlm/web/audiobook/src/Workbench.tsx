@@ -331,13 +331,16 @@ export function Workbench({transport, manuscript, initialTerm}: {transport: Tran
 
   async function saveRows(rows: Row[]) {
     try {
-      const r = await transport.request<{count: number; skipped: string[]}>("save", params({rows}));
+      const r = await transport.request<{count: number; skipped: string[]; synced: {set: string[]; removed: string[]} | null; sync_error: string}>("save", params({rows}));
       setDirty((d) => { const copy = {...d}; for (const row of rows) delete copy[row.term]; return copy; });
       await loadState();
-      const text = `saved ${r.count} row(s) to pronunciations.md — Push when the readings are settled` +
+      const there = !r.count ? "" : r.sync_error ? `not on ElevenLabs yet (${r.sync_error}); the next recording sends it first`
+        : r.synced?.set.length ? `on ElevenLabs: ${r.synced.set.join(", ")}`
+        : r.synced?.removed.length ? "its old rule is off ElevenLabs; read as spelled" : "ElevenLabs already agrees";
+      const text = `saved ${r.count} row(s) to pronunciations.md` + (there && ` — ${there}`) +
         (r.skipped.length ? `\n(${r.skipped.join(", ")}: no reading typed, existing row kept)` : "");
       setGlobalStatus({text, kind: "ok"});
-      setTermStatus({text: rows.some((row) => row.term === term) ? "saved to the table — Push when settled" : termStatus.text, kind: "ok"});
+      setTermStatus({text: rows.some((row) => row.term === term) ? `saved${there && ` — ${there}`}` : termStatus.text, kind: "ok"});
     } catch (e) {
       setGlobalStatus({text: String((e as Error).message), kind: "bad"});
     }

@@ -30,6 +30,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+from urllib.parse import quote
 
 from . import audio
 from .audio import (AUDIO_DIR, AudioError, BOOK_FILENAME, CHAPTERS_DIR,
@@ -199,6 +200,15 @@ def take_of(root: Path, state: dict, section_id: str, quality: str) -> str | Non
     if rel and (root / rel).exists():
         return rel
     return None
+
+
+def take_url(root: Path, manuscript: str, stem: str, section_id: str,
+             rel: str) -> str:
+    """The take's address on the page, with the file's time in it: a retake
+    writes the same file name, and a player given the same address plays
+    the recording it already holds."""
+    return (f"/take/{stem}/{section_id}.mp3?m={quote(manuscript)}"
+            f"&at={(root / rel).stat().st_mtime_ns}")
 
 
 def has_any_take(root: Path, state: dict, section_id: str) -> bool:
@@ -452,6 +462,13 @@ def generate(manuscript: dict, stem: str, spec: str | None = None,
     if dry_run or not p["ids"]:
         return result
     client = client or audio.ElevenLabs(audio.api_key())
+    # The readings as they are in the table now, before anything is spent:
+    # the export's dictionary version can predate the last saved reading.
+    if (book.get("pronunciationDictionary") or {}).get("id"):
+        synced = audio.sync_table_rules(manuscript, client)
+        book["pronunciationDictionary"] = {
+            **book["pronunciationDictionary"],
+            "id": synced["id"], "versionId": synced["version_id"]}
     for n, sid in enumerate(p["ids"], start=1):
         if should_stop and should_stop():
             result["stopped"] = True

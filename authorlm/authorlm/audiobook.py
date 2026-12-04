@@ -250,7 +250,9 @@ class Session:
                     # Every paragraph can be heard: a missing preview
                     # renders when it is asked for (gen.ensure_preview).
                     "previewUrl": f"/preview/{stem}/{sec['id']}.mp3{m}&v={quote(voice)}",
-                    "takeUrl": f"/take/{stem}/{sec['id']}.mp3{m}" if sec["take"] else None,
+                    "takeUrl": (gen.take_url(root, self.manuscript["name"], stem,
+                                             sec["id"], sec["take"])
+                                if sec["take"] else None),
                 })
             full["stitchedUrl"] = narration.joined_url(self, stem)
             full["inRetailSample"] = [sid for sid in book.get("retailSample", [])

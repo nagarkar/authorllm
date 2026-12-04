@@ -50,6 +50,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import urllib.error
 import tomllib
 import zlib
 from pathlib import Path
@@ -1193,6 +1194,9 @@ def check_reads_as_spelled() -> None:
     ws, _out = _workspace(book)
     workbench.CLIENT_FACTORY = lambda: audio.ElevenLabs("k", opener=_opener([], {
         "/text-to-speech/": (b"MP3BYTES", {"request-id": "r"}),
+        "/pronunciation-dictionaries?": ({"pronunciation_dictionaries": [
+            {"id": "D1", "name": "Scratch pronunciations", "latest_version_id": "V1"}]}, {}),
+        "/download": (b"<lexicon></lexicon>", {}),
     }))
     workbench._SESSIONS.clear()
     try:
@@ -1219,6 +1223,117 @@ def check_reads_as_spelled() -> None:
           "read my respelling" in page and "read as written" not in page)
     check("the page offers a note's '· try' hint as a one-click button, never a prefill",
           "use try:" in page and "empty = as spelled" in page)
+
+
+class _FakeDictionary:
+    """An ElevenLabs that keeps its pronunciation rules, so a check can read
+    what a save or a paid render left there."""
+
+    def __init__(self, rules: dict[str, str]) -> None:
+        self.rules, self.version, self.down, self.speech = dict(rules), 1, False, []
+
+    def __call__(self, req, timeout=0):
+        url = req.full_url
+        body = json.loads(req.data.decode()) if req.data else {}
+        if "/text-to-speech/" in url:
+            self.speech.append(body)
+            return _Resp(b"MP3-%d" % len(self.speech), {"request-id": "r"})
+        if "/user/subscription" in url:
+            return _Resp(b'{"character_count": 1, "character_limit": 9}', {})
+        if self.down:
+            raise urllib.error.URLError("no route")
+        if "/download" in url:
+            return _Resp(("<lexicon>" + "".join(
+                f"<lexeme><grapheme>{t}</grapheme><alias>{a}</alias></lexeme>"
+                for t, a in self.rules.items()) + "</lexicon>").encode(), {})
+        if url.endswith("/remove-rules"):
+            for t in body["rule_strings"]:
+                self.rules.pop(t, None)
+        elif url.endswith("/add-rules"):
+            self.rules.update({r["string_to_replace"]: r["alias"] for r in body["rules"]})
+        else:
+            return _Resp(json.dumps({"pronunciation_dictionaries": [
+                {"id": "D1", "name": "Scratch pronunciations",
+                 "latest_version_id": f"V{self.version}"}]}).encode(), {})
+        self.version += 1
+        return _Resp(json.dumps({"version_id": f"V{self.version}"}).encode(), {})
+
+
+def check_saved_reading_reaches_the_recording() -> None:
+    """A word saved as spelled was still read by its old rule, because only
+    Push took the rule off ElevenLabs (found 2026-12-04). Saving settles the
+    word's rules at once, and a paid render settles them before it spends."""
+    from authorlm import generation as gen
+    from authorlm import workbench
+    book = _book_copy()
+    ws, _out = _workspace(book)
+    root = book / "_audio"
+    fake = _FakeDictionary({"Basilides": "old-one", "basilides": "old-one", "Zeus": "ZOOS"})
+    client = audio.ElevenLabs("k", opener=fake)
+    workbench.CLIENT_FACTORY = lambda: client
+    workbench._SESSIONS.clear()
+    try:
+        call = lambda m, **p: workbench.dispatch(m, {"manuscript": "Scratch", **p},
+                                                 workspace=str(ws))
+        out = call("save", rows=[{"term": "Basilides", "say": "Basilides", "note": ""}])
+        check("saving a word as spelled removes its old rule in both cases, and no other word's",
+              fake.rules == {"Zeus": "ZOOS"} and not out["sync_error"]
+              and sorted(out["synced"]["removed"]) == ["Basilides", "basilides"],
+              str((fake.rules, out)))
+        ctx = call("contexts", term="Basilides")["contexts"][0]
+        call("render", term="Basilides", say="Basilides", context=ctx, mode="respelling")
+        row = next(t for t in call("state")["terms"] if t["term"] == "Basilides")
+        check("an as-spelled word heard as its own respelling is tested",
+              row["as_spelled"] and row["tested"], str(row))
+        call("save", rows=[{"term": "Basilides", "say": "ba-SIL", "note": ""}])
+        check("saving a reading puts its rule there at once, and only its own",
+              fake.rules == {"Zeus": "ZOOS", "Basilides": "ba-SIL", "basilides": "ba-SIL"},
+              str(fake.rules))
+        fake.down = True
+        out = call("save", rows=[{"term": "Basilides", "say": "Basilides", "note": ""}])
+        check("with ElevenLabs out of reach the row is saved all the same, and the answer says why",
+              out["count"] == 1 and out["synced"] is None and out["sync_error"]
+              and "| Basilides | Basilides |" in
+              (book / audio.pron.FILENAME).read_text(encoding="utf-8"), str(out))
+
+        # The paid render, with the rule still there from the failed save.
+        manuscript, _db = _manuscript(ws)
+        bj = root / "audiobook.json"
+        data = json.loads(bj.read_text(encoding="utf-8"))
+        data["pronunciationDictionary"] = {"name": "Scratch pronunciations",
+                                           "id": "D1", "versionId": "V1"}
+        bj.write_text(json.dumps(data), encoding="utf-8")
+        spoken = len(fake.speech)
+        try:
+            gen.generate(manuscript, "kindness", spec="2", client=client)
+            check("a render whose readings cannot be settled stops", False)
+        except audio.AudioError:
+            check("a render whose readings cannot be settled spends nothing",
+                  len(fake.speech) == spoken)
+        fake.down = False
+        gen.generate(manuscript, "kindness", spec="2", client=client)
+        check("a paid render settles the table's words first and sends that version",
+              "Basilides" not in fake.rules and "basilides" not in fake.rules
+              and fake.rules["Zeus"] == "ZOOS"
+              and fake.speech[-1]["pronunciation_dictionary_locators"]
+              == [{"pronunciation_dictionary_id": "D1", "version_id": f"V{fake.version}"}],
+              str((fake.rules, fake.speech[-1])))
+
+        # A retake writes the same file name; its address must be new.
+        sid = gen.speech_of(gen.load_chapter(root, gen.load_book(root), "kindness"))[1]["id"]
+        address = lambda: gen.take_url(root, "Scratch", "kindness", sid, gen.take_of(
+            root, gen.load_state(root, "kindness"), sid, "mp3_44100_128"))
+        first = address()
+        check("a take keeps its address while it is the same recording", address() == first)
+        gen.generate(manuscript, "kindness", spec="2", retake=True, client=client)
+        check("a retake has a new address, so a player never replays the old recording",
+              address() != first and address().startswith(f"/take/kindness/{sid}.mp3?m=Scratch&at="),
+              address())
+    finally:
+        workbench.CLIENT_FACTORY = None
+        workbench._SESSIONS.clear()
+        shutil.rmtree(book, ignore_errors=True)
+        shutil.rmtree(ws, ignore_errors=True)
 
 
 def check_workbench() -> None:
@@ -2554,6 +2669,10 @@ def check_audiobook_page() -> None:
                   and resp.headers["Content-Range"] == f"bytes 8-11/{8 + 32}")
             with urllib.request.urlopen(f"{base}/take/kindness/{ch['sections'][1]['id']}.mp3") as resp:
                 check("a take streams from the book's quality", resp.read() == b"MP3BYTES")
+            with urllib.request.urlopen(
+                    f"{base}/take/kindness/{ch['sections'][1]['id']}.mp3?m=Scratch&at=123") as resp:
+                check("the recording's time in the address changes nothing the server sends",
+                      resp.read() == b"MP3BYTES")
             with urllib.request.urlopen(f"{base}/preview/kindness/{sid}.mp3?m=Scratch") as resp:
                 check("?m= names the manuscript an audio url plays from",
                       resp.read() == b"PREVIEW-" + sid.encode())
@@ -2869,6 +2988,7 @@ def main_test() -> None:
     check_say()
     check_workbench()
     check_reads_as_spelled()
+    check_saved_reading_reaches_the_recording()
     check_audiostation_launch()
     check_casting_filter_block()
     check_generation_plan()

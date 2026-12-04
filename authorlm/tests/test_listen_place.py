@@ -57,6 +57,9 @@ out.timeOtherSource = P.loadTime("SMSTTD", "essay-one", { source: "take", id });
 out.timeOtherChapter = P.loadTime("SMSTTD", "essay-two", { source: "preview", id });
 P.saveTime("SMSTTD", "essay-one", { source: "preview", id }, 0);
 out.timeAfterEnd = P.loadTime("SMSTTD", "essay-one", { source: "preview", id });
+P.saveTime("SMSTTD", "essay-one", { source: "take", id }, 12, "/take/a.mp3?at=1");
+out.timeSameRecording = P.loadTime("SMSTTD", "essay-one", { source: "take", id }, "/take/a.mp3?at=1");
+out.timeAfterRetake = P.loadTime("SMSTTD", "essay-one", { source: "take", id }, "/take/a.mp3?at=2");
 P.saveDraft("SMSTTD", "essay-one", { id, text: "Hello world", caret: 5 });
 out.draft = P.loadDraft("SMSTTD", "essay-one");
 P.saveDraft("SMSTTD", "essay-one", { id, text: "Hi", caret: 99 });
@@ -116,6 +119,9 @@ def test_place_and_watchdog() -> None:
     check("the time belongs to one clip: another source or chapter starts at 0",
           r["timeOtherSource"] == 0 and r["timeOtherChapter"] == 0)
     check("a clip heard to the end starts from the top next time", r["timeAfterEnd"] == 0)
+    check("a retake starts from the top, the same recording where it was",
+          r["timeSameRecording"] == 12 and r["timeAfterRetake"] == 0,
+          (r["timeSameRecording"], r["timeAfterRetake"]))
     check("an open edit's text and cursor come back",
           r["draft"] == {"id": cid, "text": "Hello world", "caret": 5}, r["draft"])
     check("a cursor past the text is kept inside it", r["draftClamped"] == 2, r["draftClamped"])

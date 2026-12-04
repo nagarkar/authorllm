@@ -23,7 +23,7 @@ interface Section {
   generatedAt: string | null; moved: Moved | null;
 }
 interface Chapter extends ChapterSummary { quality: string; durationSecs: number | null; sections: Section[]; stitchedUrl: string | null; inRetailSample: string[]; }
-interface Job { id: number; kind: string; state: string; message: string; stem?: string | null; characters: number; done: number; of: number; ordinals?: number[]; at: string; finishedAt?: string; held?: boolean; link?: string; batch?: number; stop?: boolean; }
+interface Job { id: number; kind: string; state: string; message: string; stem?: string | null; characters: number; done: number; of: number; ids?: string[]; ordinals?: number[]; at: string; finishedAt?: string; held?: boolean; link?: string; batch?: number; stop?: boolean; }
 // A file whose tab the page did not push (the Doc side moved, or forms wait).
 interface Held { file: string; state: string; message: string; }
 interface Status {
@@ -156,6 +156,9 @@ export function App() {
   const lastSave = useRef(0);
   // Each load of the player; a play() answer from an older load is ignored.
   const loads = useRef(0);
+  // The address of the recording in the player: a retake gives its
+  // paragraph a new one, and the old recording is then never resumed.
+  const loadedUrl = useRef("");
   const [continuous, setContinuous] = useState(true);
   const audioRef = useRef<HTMLAudioElement>(null);
   const busy = !!(status?.jobs.running || status?.jobs.queued.length);
@@ -256,6 +259,7 @@ export function App() {
     setStuck(null);
     setNow({source, id: sec.id});
     const load = ++loads.current;
+    loadedUrl.current = url;
     el.src = opts.attempt ? retryUrl(url, opts.attempt) : url;
     seekWhenReady(el, opts.at ?? 0);
     if (opts.autoplay === false) return;
@@ -279,7 +283,7 @@ export function App() {
     const el = audioRef.current;
     const sec = chapterRef.current?.sections.find(s => s.id === clip.id);
     if (!el || !sec || nowRef.current?.id !== clip.id) return;
-    const at = el.currentTime || loadTime(latestMs.current, latestStem.current, clip);
+    const at = el.currentTime || loadTime(latestMs.current, latestStem.current, clip, loadedUrl.current);
     if (tries.current < 1) {
       tries.current += 1;
       start(clip.source, sec, {at, attempt: ++retries.current});
@@ -302,7 +306,7 @@ export function App() {
     const clip = nowRef.current;
     if (!el || !clip || (!force && Date.now() - lastSave.current < 2000)) return;
     lastSave.current = Date.now();
-    saveTime(latestMs.current, latestStem.current, clip, el.currentTime);
+    saveTime(latestMs.current, latestStem.current, clip, el.currentTime, loadedUrl.current);
   }, []);
 
   // A tap on a clip's button: the clip already in the player pauses or
@@ -311,14 +315,16 @@ export function App() {
   const play = useCallback((source: Source, sec: Section) => {
     const el = audioRef.current;
     const cur = nowRef.current;
-    if (el && cur && cur.id === sec.id && cur.source === source && el.src && !stuck) {
-      if (!el.paused) { el.pause(); return; }
+    const url = (source === "preview" ? sec.previewUrl : sec.takeUrl) || "";
+    const same = el && cur && cur.id === sec.id && cur.source === source && el.src && !stuck;
+    if (same && !el.paused) { el.pause(); return; }
+    if (same && loadedUrl.current === url) {
       tries.current = 0;
       void el.play().catch(() => {});
       return;
     }
     tries.current = 0;
-    start(source, sec, {at: loadTime(latestMs.current, latestStem.current, {source, id: sec.id})});
+    start(source, sec, {at: loadTime(latestMs.current, latestStem.current, {source, id: sec.id}, url)});
     document.getElementById(`card-${sec.id}`)?.scrollIntoView({block: "center", behavior: "smooth"});
   }, [start, stuck]);
 
@@ -343,7 +349,7 @@ export function App() {
     restoreClip.current = null;
     const sec = chapter.sections.find(x => x.id === want.id);
     if (!sec) return;
-    start(want.source, sec, {at: loadTime(ms, stem, want), autoplay: false});
+    start(want.source, sec, {at: loadTime(ms, stem, want, (want.source === "preview" ? sec.previewUrl : sec.takeUrl) || ""), autoplay: false});
     window.setTimeout(() => document.getElementById(`card-${sec.id}`)?.scrollIntoView({block: "center"}), 150);
   }, [chapter, stem, ms, mode, start]);
 
@@ -354,7 +360,7 @@ export function App() {
   const onEnded = useCallback(() => {
     // A clip heard to the end starts from the top next time.
     const clip = nowRef.current;
-    if (clip) saveTime(latestMs.current, latestStem.current, clip, 0);
+    if (clip) saveTime(latestMs.current, latestStem.current, clip, 0, loadedUrl.current);
     if (continuous) step(1); else setNow(null);
   }, [continuous, step]);
 
@@ -518,6 +524,7 @@ export function App() {
           retail={chapter.inRetailSample.includes(sec.id)}
           playing={now?.id === sec.id && !paused ? now.source : null}
           current={now?.id === sec.id}
+          recording={recordingState(jobs, sec)}
           draft={draftFor(sec.id)} onDraft={onDraft}
           onPlay={play} onWord={openWord} onEdited={onEdited} onForms={openForms}
           onGenerate={() => act("generate", {stem, ids: [sec.id]})}
@@ -607,12 +614,13 @@ function ChapterBar({chapter, onGenerateAll, onStitch}: {chapter: Chapter; onGen
 
 interface SourceBlock { file: string; line: number; markdown: string; warning?: string; link?: string; }
 
-function Card({sec, stem, retail, playing, current, draft, onDraft, onPlay, onWord, onEdited, onForms, onGenerate, onRetake}: {
+function Card({sec, stem, retail, playing, current, draft, onDraft, onPlay, onWord, onEdited, onForms, onGenerate, onRetake, recording}: {
   sec: Section; stem: string; retail: boolean; playing: Source | null; current: boolean;
   draft: Draft | null; onDraft: (d: Draft | null) => void;
   onPlay: (s: Source, sec: Section) => void; onWord: (term: string) => void; onEdited: (id: string) => Promise<void>;
   onForms: () => void;
   onGenerate: () => void; onRetake: () => void;
+  recording: "now" | "waiting" | null;
 }) {
   const badge = sec.kind === "heading" ? `H${sec.level ?? ""}` : "¶";
   // Editing on the spot (2026-10-26): the box holds the paragraph's markdown
@@ -730,13 +738,26 @@ function Card({sec, stem, retail, playing, current, draft, onDraft, onPlay, onWo
       <div className="actions seg">
         {!edit && <button className="btn plain" onClick={() => void openEdit()} disabled={saving === "opening"}>{saving === "opening" ? "…" : "✎ Edit"}</button>}
         {sec.previewUrl && <button className={`btn preview${playing === "preview" ? " on" : ""}`} onClick={() => onPlay("preview", sec)}>{playing === "preview" ? "◼" : "▶"} Preview</button>}
-        {sec.takeUrl && <button className={`btn take${playing === "take" ? " on" : ""}`} onClick={() => onPlay("take", sec)}>{playing === "take" ? "◼" : "▶"} Take</button>}
-        {sec.take
+        {sec.takeUrl && <button className={`btn take${playing === "take" ? " on" : ""}`} disabled={!!recording && playing !== "take"}
+          title={recording ? "A new take is on its way; this plays it as soon as it is here" : undefined} onClick={() => onPlay("take", sec)}>{playing === "take" ? "◼" : "▶"} Take</button>}
+        {recording
+          ? <button className="btn retake" disabled>{recording === "now" ? "● Recording…" : "● Waiting to record"}</button>
+          : sec.take
           ? <button className="btn retake" onClick={onRetake}>↺ Retake · {fmt(sec.characters)}</button>
           : <button className="btn gen" onClick={onGenerate}>✦ Generate · {fmt(sec.characters)}</button>}
       </div>
     </article>
   );
+}
+
+// Whether a paid job is recording this paragraph now or will: until it is
+// done, its Take button would play the recording being replaced.
+function recordingState(jobs: Status["jobs"], sec: Section): "now" | "waiting" | null {
+  const waits = (j: Job, from: number) => (j.kind === "retake" || (j.kind === "generate" && !sec.take))
+    && (j.ids || []).indexOf(sec.id) >= from;
+  const r = jobs.running;
+  if (r && waits(r, r.kind === "retake" ? r.done : 0)) return r.of === 1 || r.ids?.[r.done] === sec.id ? "now" : "waiting";
+  return jobs.queued.some(j => waits(j, 0)) ? "waiting" : null;
 }
 
 // The Tab menu's count: forms to rule are only those the tab still holds;
