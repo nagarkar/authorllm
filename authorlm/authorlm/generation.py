@@ -4,7 +4,7 @@
 This module is the Python twin of audiostation's `book.rs`, `commands.rs`
 and `stitch.rs`. Both programs read `chapters/<stem>.json` and write
 `state/<stem>.json` in the same schema (`src-tauri/src/types.rs`), the
-same `audio/<id>.<quality>.mp3` take files and the same
+same `audio/<id>.<time>.<quality>.mp3` take files and the same
 `audio/<stem>.<quality>.mp3` stitched file, so a take made by either is
 done for both. Takes and stitched chapter files are written via a sibling
 `.tmp` then renamed into place so a failed or killed write cannot destroy
@@ -192,6 +192,19 @@ def write_take_bytes(root: Path, rel: str, audio_bytes: bytes) -> Path:
     return dest
 
 
+def take_rel(root: Path, section_id: str, quality: str, stamp: str) -> str:
+    """The file a new take is written to, `audio/<id>.<time>.<quality>.mp3`,
+    the time UTC to the second (`stamp`, as in the state). The id says what
+    the take should sound like, the time which recording of it this is: a
+    retake keeps the earlier recordings, and `audioFiles` in the state names
+    the one in use. Takes made before 2026-12-04 have no time in the name."""
+    when = re.sub(r"[-:]", "", stamp)
+    rel, n = f"{TAKES_DIR}/{section_id}.{when}.{quality}.mp3", 2
+    while (root / rel).exists():
+        rel, n = f"{TAKES_DIR}/{section_id}.{when}-{n}.{quality}.mp3", n + 1
+    return rel
+
+
 def take_of(root: Path, state: dict, section_id: str, quality: str) -> str | None:
     """The take's path relative to the folder when the id is done at
     `quality`, else None."""
@@ -204,8 +217,8 @@ def take_of(root: Path, state: dict, section_id: str, quality: str) -> str | Non
 
 def take_url(root: Path, manuscript: str, stem: str, section_id: str,
              rel: str) -> str:
-    """The take's address on the page, with the file's time in it: a retake
-    writes the same file name, and a player given the same address plays
+    """The take's address on the page, with the file's time in it: the
+    path names only the paragraph, and a player given the same address plays
     the recording it already holds."""
     return (f"/take/{stem}/{section_id}.mp3?m={quote(manuscript)}"
             f"&at={(root / rel).stat().st_mtime_ns}")
@@ -411,13 +424,14 @@ def render_one(root: Path, book: dict, chapter: dict, section_id: str,
         next_request_ids=req["next_request_ids"] or None)
     takes = root / TAKES_DIR
     takes.mkdir(parents=True, exist_ok=True)
-    rel = f"{TAKES_DIR}/{section_id}.{quality}.mp3"
+    stamp = now_stamp()
+    rel = take_rel(root, section_id, quality, stamp)
     write_take_bytes(root, rel, audio_bytes)
     state = load_state(root, stem)
     entry = state["sections"].setdefault(section_id, {})
     entry.setdefault("audioFiles", {})[quality] = rel
     entry["requestId"] = request_id or None
-    entry["generatedAt"] = now_stamp()
+    entry["generatedAt"] = stamp
     entry["madeFrom"] = made_from(speech)
     # The stitched file no longer reflects this chapter.
     state["stitched"].pop(quality, None)

@@ -718,13 +718,14 @@ mod tests {
         let root = temp_copy();
         std::fs::create_dir_all(root.join(AUDIO_DIR)).unwrap();
         std::fs::write(root.join(AUDIO_DIR).join("abababababababababababababababab.mp3_44100_128.mp3"), b"x").unwrap();
+        std::fs::write(root.join(AUDIO_DIR).join("abababababababababababababababab.20261204T181400Z.mp3_44100_128.mp3"), b"x").unwrap();
         std::fs::write(root.join(AUDIO_DIR).join("sermons.mp3_44100_128.mp3"), b"stitched-stays").unwrap();
         std::fs::write(root.join(STATE_DIR).join("gone.json"), "{}").unwrap();
         let mut m = load(&root).unwrap();
         // A state entry for an id no chapter has.
         m.find_mut("sermons").unwrap().state.sections.insert("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd".into(), Default::default());
         let moved = sweep_orphans(&mut m).unwrap();
-        assert_eq!(moved, 2, "one audio file and one stale state file");
+        assert_eq!(moved, 3, "two recordings, one with its time in the name, and one stale state file");
         assert!(root.join(AUDIO_DIR).join("sermons.mp3_44100_128.mp3").exists(), "stitched files are not ids");
         assert!(!m.find("sermons").unwrap().state.sections.contains_key("cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"));
         let orphaned: Vec<_> = std::fs::read_dir(root.join(ORPHANED_DIR)).unwrap().collect();

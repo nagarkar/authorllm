@@ -46,6 +46,7 @@ import builtins
 import contextlib
 import io
 import json
+import re
 import shutil
 import struct
 import sys
@@ -2109,7 +2110,10 @@ def check_generation() -> None:
         state = gen.load_state(root, "kindness")
         entry = state["sections"][ids[1]]
         check("the take is recorded in the Rust schema, with what it was made from",
-              entry["audioFiles"] == {"mp3_44100_128": f"audio/{ids[1]}.mp3_44100_128.mp3"}
+              re.fullmatch(rf"audio/{ids[1]}\.\d{{8}}T\d{{6}}Z\.mp3_44100_128\.mp3",
+                           entry["audioFiles"]["mp3_44100_128"])
+              and entry["audioFiles"]["mp3_44100_128"].split(".")[1]
+              == re.sub("[-:]", "", entry["generatedAt"])
               and entry["requestId"] == "req-new"
               and entry["generatedAt"].endswith("Z")
               and entry["madeFrom"]["text"].startswith("The Dharmic")
@@ -2141,11 +2145,14 @@ def check_generation() -> None:
 
         # Retake re-renders a done id, and only on that word.
         stamp_before = gen.load_state(root, "kindness")["sections"][ids[1]]["generatedAt"]
-        (root / f"audio/{ids[1]}.mp3_44100_128.mp3").write_bytes(b"OLD")
+        old = root / entry["audioFiles"]["mp3_44100_128"]
+        old.write_bytes(b"OLD")
         took = gen.generate(manuscript, "kindness", spec="2", retake=True, client=client)
-        check("retake re-renders and replaces the take",
+        now_in_use = gen.take_of(root, gen.load_state(root, "kindness"), ids[1], "mp3_44100_128")
+        check("a retake is the take in use, and the earlier recording stays on disk",
               [r["ordinal"] for r in took["rendered"]] == [2]
-              and (root / f"audio/{ids[1]}.mp3_44100_128.mp3").read_bytes() == b"MP3BYTES"
+              and (root / now_in_use).read_bytes() == b"MP3BYTES"
+              and old.read_bytes() == b"OLD" and root / now_in_use != old
               and gen.load_state(root, "kindness")["sections"][ids[1]]["generatedAt"]
               >= stamp_before)
 
@@ -2154,7 +2161,8 @@ def check_generation() -> None:
             print("  SKIP: stitch checks, ffmpeg not found")
         if gen.find_tool("ffmpeg"):
             for sid in ids:
-                _mp3(root / f"audio/{sid}.mp3_44100_128.mp3")
+                _mp3(root / gen.take_of(root, gen.load_state(root, "kindness"),
+                                        sid, "mp3_44100_128"))
             said: list[str] = []
             st = gen.stitch(manuscript, "kindness", progress=said.append)
             state = gen.load_state(root, "kindness")

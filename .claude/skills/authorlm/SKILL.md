@@ -2432,8 +2432,10 @@ by its number in the chapter (`-p 12`, `-p 12,14-16`) or an id prefix.
   never re-renders a done id.
 - `authorlm audio retake <stem> -p 14 [--dry-run | --live] -m <ms>` — the
   cost of re-rendering a paragraph that has a take; `--live` renders it
-  and replaces the take. The only way a done id is rendered again, and
-  only on the author's word ("I don't like it").
+  and puts the new take in use. The earlier recording stays in `_audio/audio/`
+  (each file is `<id>.<UTC time>.<quality>.mp3`; `audioFiles` in
+  `_audio/state/<stem>.json` names the one in use). The only way a done id
+  is rendered again, and only on the author's word ("I don't like it").
 - `authorlm audio stitch <stem> -m <ms>` — one file, ffmpeg, two-pass
   loudness (−20 LUFS / −3 dBTP), free. Refuses while any paragraph lacks
   a take. A later take or retake marks the stitch stale on the board.
