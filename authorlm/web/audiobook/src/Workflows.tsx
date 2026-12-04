@@ -1146,6 +1146,8 @@ function StartStep({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
   const inst = v.instance;
   const [add, setAdd] = useState<Record<string, string>>({});
   const recs = v.recommendations;
+  // Which turn is running: a button is named for its own work only.
+  const doing = v.job?.state === "running" ? v.job.method : "";
   return <>
     {inst.carried_from && <div className="card muted">Choices carried from the last instance.
       {(v.since_last.added.length || v.since_last.removed.length) ? ` Since then: added ${v.since_last.added.join(", ") || "none"}; removed ${v.since_last.removed.join(", ") || "none"}.` : " The reading order has not changed since."}</div>}
@@ -1169,7 +1171,8 @@ function StartStep({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
     <div className="card">
       <div className="card-head"><span>Recommendations</span></div>
       {!recs.asked && <p className="muted">The engine reads the summaries and recommends essays for each list, with a reason each; nothing changes without your word.</p>}
-      {inst.step === "start" && v.summaries && (v.summaries.stale.length + v.summaries.missing.length) > 0 && <div className="devedit-actions">
+      {doing === "summaries" && v.job && <JobProgress job={v.job} />}
+      {inst.step === "start" && doing !== "summaries" && v.summaries && (v.summaries.stale.length + v.summaries.missing.length) > 0 && <div className="devedit-actions">
         <span className="muted" title={[...v.summaries.stale, ...v.summaries.missing].join(", ")}>
           {v.summaries.stale.length} of {v.summaries.total} essay summaries are stale{v.summaries.missing.length ? `, ${v.summaries.missing.length} missing` : ""}: Recommend reads them as they stand, marked stale.</span>
         <button className="pill" disabled={busy} title="Rebuilds each stale or missing summary, billed like authorlm summarize rebuild (about two cents an essay)"
@@ -1185,7 +1188,7 @@ function StartStep({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
           </div>}
         </div>))}
       {inst.step === "start" && <button className="pill on" disabled={busy} onClick={() => void run("recommend", {})}>
-        {busy ? "Asking…" : recs.asked ? "Ask again" : "Recommend"}</button>}
+        {busy && (!doing || doing === "recommend") ? "Asking…" : recs.asked ? "Ask again" : "Recommend"}</button>}
     </div>
   </>;
 }
@@ -1692,25 +1695,30 @@ const JOB_WORDS: Record<string, string> = {
 };
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
-// The running turn with its elapsed time (ticking here between polls) and
-// what it has read so far; or the failed attempt with its error and Retry.
-function JobCard({ job, run, dismiss }: { job: Job; run: (m: string, p: Record<string, unknown>) => Promise<boolean>; dismiss: () => void }) {
-  const [now, setNow] = useState(() => Date.now());
-  const [seen] = useState(() => Date.now());
-  useEffect(() => {
-    if (job.state !== "running") return;
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [job.state]);
-  const elapsed = job.state === "running" ? job.elapsed + Math.max(0, (now - seen) / 1000) : job.elapsed;
+// A running turn: its elapsed time (ticking here between polls) and, when
+// it goes essay by essay, a bar with how many are finished, the one it is on
+// and about how long is left; else what it has read so far. Shown by JobCard
+// and again beside the button that started it, which can be a screen away.
+function JobProgress({ job }: { job: Job }) {
+  const elapsed = useElapsed(job);
   const p = job.progress || {};
-  const what = JOB_WORDS[job.method] || job.method;
-  if (job.state === "running") return <div className="card wf-job">
-    <span>{what}… {clock(elapsed)}</span>
-    {p.total !== undefined ? <span className="muted"> · {p.done || 0} of {p.total} essays{p.last ? ` (now ${short(p.last)})` : ""}</span>
-      : p.requests ? <span className="muted"> · {p.requests} read request{p.requests === 1 ? "" : "s"} so far{p.last ? ` (last: ${p.last})` : ""}</span> : null}
+  const done = p.done || 0, total = p.total || 0;
+  // One finished essay says too little: they differ a lot in length.
+  const left = done >= 2 && done < total ? Math.max(1, Math.round(elapsed / done * (total - done) / 60)) : 0;
+  return <div role="status">
+    <div><span>{JOB_WORDS[job.method] || job.method}… {clock(elapsed)}</span>
+      {total ? <span className="muted"> · {done} of {total} essays done{p.last ? ` · now ${short(p.last)}` : ""}{left ? ` · about ${left} min left` : ""}</span>
+        : p.requests ? <span className="muted"> · {p.requests} read request{p.requests === 1 ? "" : "s"} so far{p.last ? ` (last: ${p.last})` : ""}</span> : null}</div>
+    {total > 0 && <div className="wf-progress-bar" aria-hidden="true"><span style={{ width: `${Math.round(100 * done / total)}%` }} /></div>}
     <div className="muted">It runs on the server: you may leave this page and come back.</div>
   </div>;
+}
+
+// The running turn, or the failed attempt with its error and Retry.
+function JobCard({ job, run, dismiss }: { job: Job; run: (m: string, p: Record<string, unknown>) => Promise<boolean>; dismiss: () => void }) {
+  const elapsed = job.elapsed;
+  const what = JOB_WORDS[job.method] || job.method;
+  if (job.state === "running") return <div className="card wf-job"><JobProgress job={job} /></div>;
   return <div className="card wf-job">
     <div className="bad">{what} failed after {clock(elapsed)}: {job.error}</div>
     <div className="muted">Nothing was recorded from this attempt.</div>
