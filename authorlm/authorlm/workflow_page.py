@@ -467,6 +467,8 @@ def unit_state(history: list[dict], before: str = "",
                    or _with_text(base, last["author_text"]))
         text = (last["author_text"] if not _turn_changes(last) and last["author_text"]
                 else _display_text(applied, before))
+        if (last.get("edits") or {}).get("elsewhere"):
+            text = last["author_text"]  # the other paragraph, changed
         out.update(state="accepted", text=text, applied=applied)
     elif last["action"] == "reject":
         out.update(state="rejected" if before else "dropped", text=before)
@@ -476,6 +478,7 @@ def unit_state(history: list[dict], before: str = "",
             (out.get("form") or {}).get("proposed") or before)
         out.update(state="edited", applied=applied,
                    text=(last["author_text"] if not _turn_changes(last)
+                         or (last.get("edits") or {}).get("elsewhere")
                          else _display_text(applied, before)))
     elif last["action"] == RESTORE and not changes and (
             (last.get("edits") or {}).get("form") or {}).get("state") == "open":
@@ -532,9 +535,10 @@ def _apply_unit(text: str, u: dict, cursor: int = 0) -> str:
 def _elsewhere(form: dict, part: str, text: str) -> None:
     """Flag a waiting form whose change quotes words this unit does not
     hold (the engine filed a fix for another paragraph under this one):
-    it cannot be accepted here (`unapplied`), and `elsewhere` shows the
-    paragraph that holds the words, before and after, so the page never
-    draws the change as a rewrite of this unit."""
+    `elsewhere` is the paragraph that holds the words, before and after.
+    The page shows, edits and accepts the change on that paragraph
+    (`act`), never as a rewrite of this unit; words found nowhere are
+    `unapplied`."""
     for c in form.get("changes") or []:
         if c["kind"] not in ("replace", "cut", "move") or not c.get("original") \
                 or edits.find(part, c["original"]) is not None:
@@ -548,9 +552,6 @@ def _elsewhere(form: dict, part: str, text: str) -> None:
         para = text[s:e].strip("\n")
         form["elsewhere"] = {"before": para,
                              "after": _display_text([c], para)}
-        form["unapplied"] = ("it changes another paragraph, the one that "
-                             f"opens “{para[:50]}…”, not this one; reject it "
-                             "here, and reopen that paragraph to make it")
         return
 
 
@@ -2247,6 +2248,13 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
         if form.get("unapplied"):
             raise ValueError(f"{label}'s proposal cannot be applied "
                              f"({form['unapplied']}); redo or edit it")
+        if form.get("elsewhere"):
+            # A change to another paragraph: made there (its original is
+            # found in the working text), shown with that paragraph.
+            return core.record_turn(db, inst, "accept",
+                                    author_text=form["elsewhere"]["after"],
+                                    unit_label=label, unit_before=before,
+                                    edits={"changes": changes, "elsewhere": True})
         return core.record_turn(db, inst, "accept",
                                 author_text=form.get("proposed") or "",
                                 unit_label=label, unit_before=before,
@@ -2305,6 +2313,17 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
     if action == "edit":
         if not text.strip():
             raise ValueError("an edit carries the author's text")
+        if state == "pending" and form.get("elsewhere"):
+            # The author edited the paragraph the change belongs to: his
+            # text replaces that paragraph, kept as written.
+            where = form["elsewhere"]["before"]
+            return core.record_turn(
+                db, inst, "edit", author_text=text, unit_label=label,
+                unit_before=before,
+                edits={"changes": [{"kind": "replace", "original": where,
+                                    "where": "", "quote": "",
+                                    "text": text.strip("\n")}],
+                       "elsewhere": True})
         # `as_is`: the author's text is kept as written, brackets and all,
         # with no model turn (a bracket the engine itself wrote, such as a
         # [Suggestion: Query: …], must not force the edit back to it).
