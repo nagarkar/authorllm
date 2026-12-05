@@ -60,7 +60,37 @@ MODES = ("beats", "apply-findings")
 # ruled by the author and landed in its own file (owner, 2026-12-05: "As
 # long as an essay that may be changed is explicitly specified, it's a
 # matter of writing the code").
-LISTS = ("reference", "voice", "aware", "edit")
+# `sources`: files outside the book the engine reads whole, such as an
+# outline or passages set aside, kept in the manuscript's `_drafts` folder.
+# No read request serves drafts (engines/catalogue.py), so a draft the
+# author wants a workflow to use is named here (owner, 2026-12-05: "if you
+# just mention them in the brief as document names or file names, they may
+# or may not be accessible to the workflow ... make sure that that works as
+# expected").
+LISTS = ("reference", "voice", "aware", "edit", "sources")
+SOURCES_DIR = "_drafts"
+SOURCE_SUFFIXES = (".md", ".txt")
+
+
+def draft_files(manuscript: dict) -> list[str]:
+    """The files a `sources` list may name: text files under the
+    manuscript's `_drafts` folder, as paths relative to the manuscript."""
+    root = Path(manuscript["path"])
+    base = root / SOURCES_DIR
+    if not base.is_dir():
+        return []
+    return sorted(str(p.relative_to(root)) for p in base.rglob("*")
+                  if p.is_file() and p.suffix.lower() in SOURCE_SUFFIXES
+                  and not any(part.startswith(".") or part == "__pycache__"
+                              for part in p.relative_to(root).parts))
+
+
+def source_text(manuscript: dict, name: str) -> str | None:
+    """A `sources` file's text, or None when it is gone."""
+    if name not in draft_files(manuscript):
+        return None
+    return (Path(manuscript["path"]) / name).read_text(
+        encoding="utf-8", errors="replace")
 DECISION_KINDS = ("skip", "engine-switch", "unit-switch", "list-change",
                   "brief-change", "principle", "ruling", "letter-revision",
                   "abandon", "reopen-declined", "filters-base")
@@ -290,7 +320,9 @@ def start(db: Database, manuscript: dict, essay: str, kind: str, *,
         carried = {}
         if source is not None:
             for k in LISTS:
-                lists[k] = [e for e in source[k] if e in order and e != file]
+                keep = (set(draft_files(manuscript)) if k == "sources"
+                        else set(order))
+                lists[k] = [e for e in source[k] if e in keep and e != file]
                 gone = [e for e in source[k] if e not in lists[k]]
                 if gone:
                     dropped[k] = gone
@@ -317,6 +349,7 @@ def start(db: Database, manuscript: dict, essay: str, kind: str, *,
             "voice": json.dumps(lists["voice"], ensure_ascii=False),
             "aware": json.dumps(lists["aware"], ensure_ascii=False),
             "edit": json.dumps(lists["edit"], ensure_ascii=False),
+            "sources": json.dumps(lists["sources"], ensure_ascii=False),
             "engine": chosen_engine,
             "model": chosen_model,
             "engine_state": "{}",
@@ -966,7 +999,23 @@ def change_list(db: Database, manuscript: dict, instance: dict, which: str,
         raise ValueError("the instance is done")
     order = reading_order(manuscript)
     current = list(instance[which])
-    if add:
+    if which == "sources":
+        drafts = draft_files(manuscript)
+        name = essay.strip()
+        if add:
+            if name not in drafts:
+                raise ValueError(
+                    f"{essay} is not a file under {SOURCES_DIR}/ "
+                    f"({', '.join(SOURCE_SUFFIXES)})")
+            if name in current:
+                raise ValueError(f"{name} is already on the sources list")
+            current.append(name)
+            current.sort()
+        else:
+            if name not in current:
+                raise ValueError(f"{essay} is not on the sources list")
+            current.remove(name)
+    elif add:
         name = _book_essay(essay, order)
         if name == instance["file"]:
             raise ValueError("an essay is not on its own lists")

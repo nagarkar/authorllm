@@ -70,7 +70,7 @@ interface Overview {
 }
 interface Instance {
   id: string; file: string; kind: string; number: number; step: string; brief: string;
-  reference: string[]; voice: string[]; aware: string[]; edit: string[]; engine: string; model: string;
+  reference: string[]; voice: string[]; aware: string[]; edit: string[]; sources: string[]; engine: string; model: string;
   unit: string; construction_mode: string; filter_unit: string; filters: string[]; filters_confirmed: boolean;
   carried_from: string | null;
 }
@@ -120,7 +120,7 @@ interface Promotions { decisions: (Decision & { law: PromoLaw | null })[]; aspec
 interface Blurb { text: string; last_used: string | null; hidden: number; }
 interface View {
   instance: Instance; gate: string | null; next_step: string | null; decisions: Decision[];
-  since_last: { added: string[]; removed: string[] }; order: string[]; protected: boolean;
+  since_last: { added: string[]; removed: string[] }; order: string[]; drafts?: string[]; protected: boolean;
   usage: { instance: Usage; essay: Usage; month: Usage; month_name: string; total: Usage };
   blurbs: Blurb[]; supported_tags: string[];
   letter: Letter; recommendations: { asked: boolean; items: Rec[]; text: string };
@@ -159,12 +159,13 @@ export const parseRoute = (item: string): WorkflowRoute => {
 };
 export const routeItem = (r: WorkflowRoute) => [r.essay, r.instance, r.step].join("/").replace(/\/+$/, "");
 
-const LISTS = ["reference", "voice", "aware", "edit"] as const;
+const LISTS = ["reference", "voice", "aware", "edit", "sources"] as const;
 const LIST_WORDS: Record<string, string> = {
   reference: "Reference — content binds; never imitated for style",
   voice: "Voice — style to match",
   aware: "Aware — summaries to keep in mind",
   edit: "Also edit — other essays this workflow may change",
+  sources: "Sources — drafts outside the book (_drafts/) the engine reads whole",
 };
 const STEP_WORDS: Record<string, string> = {
   start: "Start", letter: "Letter", construction: "Construction", wrapup: "Wrap-up",
@@ -1175,7 +1176,8 @@ function StartStep({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
         {inst.step !== "done" && <div className="devedit-actions">
           <select value={add[which] || ""} onChange={e => setAdd(a => ({ ...a, [which]: e.target.value }))} aria-label={`Add to ${which}`}>
             <option value="">Add an essay…</option>
-            {v.order.filter(e => e !== inst.file && !(inst[which] || []).includes(e)).map(e => <option key={e} value={e}>{short(e)}</option>)}
+            {/* Sources are drafts under _drafts/; the other lists take essays of the book. */}
+            {(which === "sources" ? v.drafts || [] : v.order).filter(e => e !== inst.file && !(inst[which] || []).includes(e)).map(e => <option key={e} value={e}>{which === "sources" ? e.replace(/^_drafts\//, "") : short(e)}</option>)}
           </select>
           <button className="pill" disabled={!add[which] || busy} onClick={async () => {
             if (await run("list", { list: which, essay: add[which], change: "add" })) setAdd(a => ({ ...a, [which]: "" }));

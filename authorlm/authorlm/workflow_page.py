@@ -1424,6 +1424,7 @@ def instance_view(db: Database, manuscript: dict, ref: str) -> dict:
         "decisions": core.decisions(db, inst),
         "since_last": core.since_last(db, inst),
         "order": core.reading_order(manuscript, files),
+        "drafts": core.draft_files(manuscript),
         "protected": context.is_protected(files, inst["file"]),
         "usage": _usage_for(db, manuscript, inst),
         "blurbs": core.blurb_list(db, manuscript["id"]),

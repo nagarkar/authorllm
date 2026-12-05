@@ -751,6 +751,7 @@ CREATE TABLE IF NOT EXISTS workflow_instances (
                                   -- content binding, never imitated
     voice TEXT NOT NULL DEFAULT '[]',      -- JSON: essay files, whole text, style
     aware TEXT NOT NULL DEFAULT '[]',      -- JSON: essay files, summaries only
+    sources TEXT NOT NULL DEFAULT '[]',    -- JSON: draft files the engine reads whole (core.SOURCES_DIR)
     edit TEXT NOT NULL DEFAULT '[]',       -- JSON: essay files, whole text, that
                                   -- this workflow may change (the wrap-up's
                                   -- `elsewhere` items)
@@ -1108,6 +1109,10 @@ class Database:
         if "edit" not in self._columns("workflow_instances"):
             self.conn.execute(
                 "ALTER TABLE workflow_instances ADD COLUMN edit TEXT "
+                "NOT NULL DEFAULT '[]'")
+        if "sources" not in self._columns("workflow_instances"):
+            self.conn.execute(
+                "ALTER TABLE workflow_instances ADD COLUMN sources TEXT "
                 "NOT NULL DEFAULT '[]'")
         if "base_text" not in self._columns("workflow_instances"):
             self.conn.execute(

@@ -298,6 +298,43 @@ def _to_letter(ws: str) -> str:
     return iid
 
 
+def test_sources_reach_the_engine_whole() -> None:
+    """A draft named on the Sources list is sent whole to every turn,
+    labelled as outside the book; a file outside `_drafts/` is not taken.
+    No read request serves drafts, so this list is the only way in."""
+    with world() as (ws, root):
+        drafts = root / "_drafts"
+        drafts.mkdir()
+        (drafts / "outline.md").write_text("# Outline\n\nThe four questions.\n")
+        iid = call(ws, "start", essay="one", kind="refine")["id"]
+        v = call(ws, "instance", id=iid)
+        check("the page offers the drafts for the Sources list",
+              v["drafts"] == ["_drafts/outline.md"], v["drafts"])
+        for bad in ("two.md", "_drafts/nothing.md", "../outline.md"):
+            err = raises(lambda: call(ws, "list", id=iid, list="sources",
+                                      essay=bad, change="add"))
+            check(f"{bad} is not taken as a source", "_drafts/" in err, err)
+        call(ws, "list", id=iid, list="sources", essay="_drafts/outline.md",
+             change="add")
+        call(ws, "recommend", id=iid)
+        block = next(b for b in FAKE.contexts[-1]["standing"]
+                     if b["name"] == "sources")
+        check("the draft goes to the engine whole, marked outside the book",
+              "The four questions." in block["text"]
+              and "[source, not part of the book]" in block["text"]
+              and block["files"] == ["_drafts/outline.md"], block)
+        essays = next(b for b in FAKE.contexts[-1]["standing"]
+                      if b["name"] == "essays")
+        check("and is not sent as an essay of the book",
+              "outline" not in essays["text"])
+        call(ws, "list", id=iid, list="sources", essay="_drafts/outline.md",
+             change="remove")
+        call(ws, "recommend", id=iid)
+        block = next(b for b in FAKE.contexts[-1]["standing"]
+                     if b["name"] == "sources")
+        check("removed from the list, it is no longer sent", block["text"] == "")
+
+
 def test_letter() -> None:
     with world() as (ws, _root):
         iid = _to_letter(ws)
@@ -1349,7 +1386,9 @@ def test_phone_navigation_controls() -> None:
           "Reject stays one click away while editing" in wf
           and "Cancel (close this box)" in wf)
     check("the page shows the Also edit list",
-          'edit: "Also edit' in wf and '"aware", "edit"] as const' in wf)
+          'edit: "Also edit' in wf and '"aware", "edit", "sources"] as const' in wf)
+    check("the page shows the Sources list, offering the drafts",
+          'sources: "Sources' in wf and 'which === "sources" ? v.drafts' in wf)
     check("the essays are one drop-down, grouped in progress, done, not started",
           'aria-label="Essay"' in wf and 'className="wf-essays"' not in wf
           and wf.index('label="In progress"') < wf.index('label="Done"')
