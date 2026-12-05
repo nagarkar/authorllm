@@ -11,7 +11,7 @@ import { Listen } from "./DevEdit";
 // A file changed on both sides is settled under Conflicts: each region both
 // sides changed is a card (Keep mine, Keep the Doc's, Keep both, Edit), held
 // on the server like a ruling; Merge lands them all and pushes.
-interface Ruling { verdict: "accept" | "edit" | "decline"; text: string | null; seen: string; at: string; }
+interface Ruling { verdict: "accept" | "edit" | "decline" | "delete"; text: string | null; seen: string; at: string; keep?: string; }
 interface Form {
   id: string; origin: string; producer: "external" | "filter" | "lens"; note: string; kind: "replace" | "insert";
   old: string; proposed: string; current: string | null;
@@ -395,14 +395,14 @@ function FormCard({ f, onDecide }: { f: Form; onDecide: (f: Form, verdict: strin
   };
   const ruled = f.ruling?.verdict;
   // What lands if merged now: the ruling's text over what the tab holds.
-  const shown = ruled === "edit" ? f.ruling!.text! : f.current ?? f.proposed;
+  const shown = ruled === "edit" ? f.ruling!.text! : ruled === "delete" ? (f.ruling!.keep || "") : f.current ?? f.proposed;
   const newPart = ruled === "decline" ? null : <b className="add">{shown}</b>;
   return (
     <div className={`forms-form${ruled ? " ruled" : ""}`}>
       <div className="card-head">
         <span>{f.producer === "external" ? f.origin : `${f.producer} ${f.origin}`}</span>
         {f.note && <span className="forms-note">{f.note}</span>}
-        {ruled && <span className={`state ${ruled === "decline" ? "" : "done"}`}>{ruled === "accept" ? "accepted" : ruled === "edit" ? "edited" : "declined"}</span>}
+        {ruled && <span className={`state ${ruled === "decline" ? "" : "done"}`}>{ruled === "accept" ? "accepted" : ruled === "edit" ? "edited" : ruled === "delete" ? (f.ruling!.keep ? "words deleted" : "passage deleted") : "declined"}</span>}
       </div>
       {f.kind === "replace"
         ? <p className={`devedit-diff${ruled !== "decline" && f.segments?.length ? " forms-diff" : ""}`}>{f.widened ? null : f.prefix}{ruled !== "decline" && f.segments?.length
@@ -417,17 +417,19 @@ function FormCard({ f, onDecide }: { f: Form; onDecide: (f: Form, verdict: strin
           <p className="devedit-diff">{ruled === "decline" ? <s className="del">{shown}</s> : <>New paragraph: {newPart}</>}</p>
         </>}
       {f.edited_in_doc && <div className="muted">Edited in the Doc. Staged as: “{f.proposed}”</div>}
-      {f.ruling_stale && <div className="moved">The Doc changed this form after you ruled ({f.ruling_stale.verdict === "accept" ? "accepted" : f.ruling_stale.verdict === "edit" ? "edited" : "declined"}). Rule again on the text as it reads now.</div>}
+      {f.ruling_stale && <div className="moved">The Doc changed this form after you ruled ({f.ruling_stale.verdict === "accept" ? "accepted" : f.ruling_stale.verdict === "edit" ? "edited" : f.ruling_stale.verdict === "delete" ? "deleted" : "declined"}). Rule again on the text as it reads now.</div>}
       {!f.found && <div className="moved">This form is no longer in the tab (taken out by hand?). Merge reads what the tab holds for it; it takes no ruling here.</div>}
       {msg && <div className="status bad">{msg}</div>}
       {f.found && editing && <>
         <textarea className="devedit-edit" autoFocus value={text} onChange={e => setText(e.target.value)}
           rows={Math.min(10, Math.max(2, Math.ceil(text.length / 70)))} aria-label="New text for this form" />
         <div className="devedit-actions">
-          <button className="pill on" disabled={busy} onClick={() => void go("edit", text)}>{busy ? "…" : "Save edit"}</button>
+          {/* An emptied box deletes the passage (forms_page._deletion). */}
+          <button className="pill on" disabled={busy} onClick={() => void go("edit", text)}>{busy ? "…" : text.trim() ? "Save edit" : "Delete this passage"}</button>
           <button className="pill" onClick={() => setEditing(false)}>Cancel</button>
         </div>
-        <Listen markdown={text} label="▶ Listen to my edit" wait="Preparing audio…" />
+        {text.trim() ? <Listen markdown={text} label="▶ Listen to my edit" wait="Preparing audio…" />
+          : <div className="muted">The box is empty: saving deletes the whole passage shown above when the file is merged.</div>}
       </>}
       {f.found && !editing && <div className="devedit-actions">
         <button className={`pill${ruled === "accept" ? " on" : ""}`} disabled={busy} onClick={() => void go("accept")}>Accept</button>
