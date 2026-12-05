@@ -796,7 +796,8 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
   const endEdit = () => { remember(editKey, ""); setMode(""); };
   // The form is edited in place in the Doc's notation, unless its text
   // already holds `<<`, `>>`, `{{` or `}}` (a TeX set): then the plain box.
-  const inline = !hasReserved(unit.before) && !hasReserved(form?.proposed || "");
+  const inline = !hasReserved(unit.before) && !hasReserved(form?.proposed || "")
+    && !hasReserved(form?.elsewhere?.before || "") && !hasReserved(form?.elsewhere?.after || "");
   const editText = inline ? savedText(text) : text;
   const pending = unit.state === "pending";
   const resolved = ["accepted", "rejected", "dropped", "edited", "passed"].includes(unit.state);
@@ -868,9 +869,8 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
               {reasonOpen && <div className="wf-reason-text">{form.reason}</div>}</div>
           : <div className="wf-reason"><b>Reason:</b> {form.reason || <i className="muted">(none given)</i>}</div>}
         {form.text && form.text !== parentSaid && <Said className="muted wf-said" text={form.text} />}
-        {form.unapplied && <div className="bad">{form.elsewhere
-          ? "This change is to another paragraph, not this one, so it cannot be accepted here. Reject it here; to make it, reopen that paragraph."
-          : `Cannot be applied as proposed: ${form.unapplied}. Redo or edit it.`}</div>}
+        {form.elsewhere && <div className="bad">This change is to another paragraph, not this one. Accept and Edit change that paragraph, shown below; Reject leaves both as they are.</div>}
+        {form.unapplied && <div className="bad">Cannot be applied as proposed: {form.unapplied}. Redo or edit it.</div>}
         {mode === "edit" && inline ? <FormEditor value={text} onChange={setText} onSave={() => void saveEdit()}
             label={`Your text for this unit: removed words in << >>, added words in {{ }}`} />
           : form.elsewhere ? <><p className="muted">The change, in the paragraph it belongs to:</p>
@@ -961,8 +961,11 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
             title={noOriginal || newEssay ? "Drop the proposed text" : "Keep the original"}>{kept ? "Keep it" : firstKind === "insert" ? "Reject (insert nothing)" : noOriginal ? "Reject (drop)" : "Reject (keep original)"}</button>
           <button className="pill" disabled={busy} onClick={() => setMode("redo")}>{kept ? "Merge or redo…" : "Redo…"}</button>
           <button className="pill" disabled={busy} onClick={() => {
-            const plain = form?.proposed || unit.before;
-            setText(inline ? toMarked(diffWords(unit.before, plain)) : plain); setMode("edit");
+            // A change filed under this unit but made to another paragraph
+            // is edited on that paragraph (workflow_page._elsewhere).
+            const was = form?.elsewhere ? form.elsewhere.before : unit.before;
+            const plain = form?.elsewhere ? form.elsewhere.after : (form?.proposed || unit.before);
+            setText(inline ? toMarked(diffWords(was, plain)) : plain); setMode("edit");
           }}>Edit…</button>
         </>}
         {/* The form came from a discussion: the one it replaced is one

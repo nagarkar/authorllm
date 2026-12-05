@@ -259,16 +259,44 @@ def test_a_change_filed_under_the_wrong_paragraph() -> None:
         check("and shows the paragraph it belongs to, before and after",
               other["form"].get("elsewhere") == {"before": P1, "after": "The 1st."},
               other["form"])
-        raises(lambda: call(ws, "act", id=iid, label="p2:c2", action="accept"),
-               "another paragraph")
-        call(ws, "act", id=iid, label="p2:c2", action="reject")
         call(ws, "act", id=iid, label="p2:c1", action="accept")
-        check("rejected, the other paragraph is untouched",
-              walk(ws, iid)["text"].startswith(f"# One\n\n{P1}\n\nThe 2nd paragraph."))
+        v = call(ws, "act", id=iid, label="p2:c2", action="edit",
+                 text="The first, my way.")
+        us = units(v["walk"])
+        check("Edit works on the paragraph the change belongs to",
+              us["p2:c2"]["state"] == "edited"
+              and us["p2:c2"]["text"] == "The first, my way.", us["p2:c2"])
+        check("the author's text replaces that paragraph, this one keeps its own change",
+              v["walk"]["text"] == "# One\n\nThe first, my way.\n\nThe 2nd paragraph.\n\n"
+              f"{P3}\n", v["walk"]["text"])
         check("the engine is told to keep its changes in its unit",
               "a fix another paragraph needs goes in your reason" in FAKE.sent[-1]
               or any("a fix another paragraph needs goes in your reason" in m
                      for m in FAKE.sent), FAKE.sent[-1][-400:])
+
+
+def test_accept_a_change_filed_under_the_wrong_paragraph() -> None:
+    """Accept makes a misfiled change on the paragraph it quotes."""
+    tl.reset_road()
+    with world() as (ws, root):
+        iid = _apply_findings(ws)
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1", action="reject")
+        FAKE.queue.append({"changes": [
+            change("replace", original="first", text="1st")],
+            "reason": "a fix for the first paragraph"})
+        call(ws, "propose", id=iid)
+        u2 = units(walk(ws, iid))["p2"]
+        check("a lone misfiled change is shown on its own paragraph",
+              u2["state"] == "pending"
+              and u2["form"].get("elsewhere") == {"before": P1,
+                                                  "after": "The 1st paragraph."},
+              u2["form"])
+        v = call(ws, "act", id=iid, label="p2", action="accept")
+        u2 = units(v["walk"])["p2"]
+        check("accepted, the change is made in that paragraph, this one kept",
+              v["walk"]["text"] == f"# One\n\nThe 1st paragraph.\n\n{P2}\n\n{P3}\n"
+              and u2["text"] == "The 1st paragraph.", (v["walk"]["text"], u2))
 
 
 def test_author_move_and_edit_of_a_leftover() -> None:
