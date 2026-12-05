@@ -40,7 +40,15 @@ LIBRARY_ENV = "AUTHORLM_WORKFLOW_LIBRARY"
 # invalidates every engine's cached prefix.
 BLOCK_ORDER = ("charter", "role", "brief", "author-brief", "filters",
                "style-rules", "author-decisions", "protected-register", "essays",
-               "aware", "letter-in-force")
+               "aware", "sources", "letter-in-force")
+# `sources` (core.LISTS): drafts the author named for this workflow, sent
+# whole. They are not part of the book: material to draw on, never essays
+# to change or to cite as the book.
+SOURCES_LEGEND = (
+    "Source material the author gave this workflow: drafts outside the "
+    "book (an outline, passages set aside, notes), each sent whole. Draw "
+    "on them as the brief says. They are not part of the book: never cite "
+    "them as the book, and never propose changes to them.")
 # Owner, 2026-11-26: "if an essay is in more than one list, reference and
 # voice, we should be sending the essay and then saying whether this essay
 # should apply to reference or reference and voice, or just voice." So an
@@ -190,6 +198,14 @@ def standing_context(db: Database, manuscript: dict, instance: dict,
     blocks.append(_block("aware", "\n\n".join(parts), essays=aware,
                          sent_whole=[n for n in aware if n in roles],
                          no_summary=no_summary))
+    sources = list(instance.get("sources") or [])
+    parts = []
+    for name in sources:
+        text = core.source_text(manuscript, name)
+        parts.append(f"=== {name} [source, not part of the book] ===\n\n"
+                     + (text if text is not None else "(missing on disk)"))
+    blocks.append(_block("sources", (SOURCES_LEGEND + "\n\n" + "\n\n".join(parts))
+                         if parts else "", files=sources))
     blocks.append(_block("letter-in-force",
                          "" if instance["step"] in core.FILTER_PHASE
                          else letter_in_force(db, instance)))
