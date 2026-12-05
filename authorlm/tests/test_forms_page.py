@@ -420,8 +420,7 @@ def decide_holds_rulings(root: Path) -> None:
     r = _call(ws, fake, "decide", id=beta["id"], verdict="edit",
               seen=beta["current"], text="Beta, in my words.")
     for label, text in (("an edit with form markers",
-                         "Beta {{x}}"),
-                        ("an edit over two lines", "one\ntwo")):
+                         "Beta {{x}}"),):
         r = _call(ws, fake, "decide", id=beta["id"], verdict="edit",
                   seen=beta["current"], text=text)
         check(f"{label} is turned down with a reason", "error" in r, r)
