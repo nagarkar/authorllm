@@ -263,14 +263,28 @@ def revise_verbs(root: Path) -> None:
           fake.tab_text("solo.md").count("{{") == 2
           and (ms / "solo.md").read_text() == OUTSIDE)
     fake.edit("tab-2", "{{Gamma, as proposed.}}", "{{Gamma, my words.}}")
+    # Beta is left as staged, with no ruling: it is open, not accepted (#617).
     with _google(fake):
         code, out, err = _run(["--workspace", str(ws), "revise", "resolve",
                                "solo.md", "--origin", "harvest"])
-    check("revise resolve prints accepted / modified / declined",
-          code == 0 and "1 accepted" in out and "1 modified" in out
-          and "0 declined" in out, out + err)
+    check("revise resolve with an open form (untouched, no page ruling) "
+          "exits 1, names it, and lands nothing",
+          code == 1 and "no ruling yet" in err
+          and "Beta is to be replaced." in err
+          and (ms / "solo.md").read_text() == OUTSIDE, out + err)
+    from authorlm import forms_page
+    beta = db.one("SELECT id FROM doc_threads WHERE proposed_old = ?",
+                  ("Beta is to be replaced.",))["id"]
+    forms_page.decide(db, manuscript, beta, "decline", "Beta, replaced.")
+    with _google(fake):
+        code, out, err = _run(["--workspace", str(ws), "revise", "resolve",
+                               "solo.md", "--origin", "harvest"])
+    check("revise resolve applies the page's decline and the tab's edit",
+          code == 0 and "0 accepted" in out and "1 modified" in out
+          and "1 declined" in out, out + err)
     final = (ms / "solo.md").read_text()
-    check("the resolve landed both", "Beta, replaced." in final
+    check("the resolve landed the edit and kept the declined paragraph",
+          "Beta is to be replaced." in final and "Beta, replaced." not in final
           and "Gamma, my words." in final and "<<" not in final, final)
 
     code, out, err = _run(["--workspace", str(ws), "revise", "stage",

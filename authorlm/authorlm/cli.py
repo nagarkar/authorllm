@@ -4554,6 +4554,53 @@ def cmd_directive(args):
               f"'{kind} resolve {args.file}'.")
 
 
+def _revise_rulings(db, manuscript, file, origin, service, docs_service):
+    """The rulings `revise resolve` lands with, or exit naming the forms
+    with none. A form is ruled when the Merge forms page holds a ruling on
+    it, or when the author changed its green half in the tab (an edit, or
+    emptied: a decline). A form still in the tab exactly as staged, with no
+    page ruling, is open, and an open form is never landed as accepted
+    (owner: "A form without an accept or a decline that's open should not
+    be considered accepted."); nothing lands until each is ruled. A form
+    whose tab text moved after its page ruling stops too, as Merge does."""
+    from . import forms_page
+    from . import gdocs as _gd
+
+    rel = api._resolve_relpath(manuscript, file)
+    threads = api._external_threads(db, manuscript["id"], rel,
+                                    (origin or "").strip())
+    if not threads:
+        return None
+    view = _gd.doc_three_way(db, manuscript, rel, service, docs_service)
+    pairs = api.pair_external_forms(view.get("tab") or "", threads)
+    rulings, open_forms, moved = {}, [], []
+    for t in threads:
+        if t["id"] not in pairs:
+            continue
+        ruling = forms_page.ruling_of(t)
+        if ruling:
+            if pairs[t["id"]]["new"] != ruling["seen"]:
+                moved.append(t)
+            else:
+                rulings[t["id"]] = forms_page._landing_text(ruling)
+        elif pairs[t["id"]]["new"] == t["proposed_new"]:
+            open_forms.append(t)
+
+    def names(ts):
+        return "; ".join("«" + (t.get("proposed_old") or t["proposed_new"])[:60]
+                         + "»" for t in ts)
+
+    if open_forms:
+        sys.exit(f"error: {len(open_forms)} form(s) in {rel} have no ruling "
+                 f"yet: {names(open_forms)}. Nothing was landed. Rule on each "
+                 f"on the Merge forms page or in the tab, then resolve again.")
+    if moved:
+        sys.exit(f"error: {len(moved)} form(s) in {rel} read differently in "
+                 f"the Doc than when they were ruled on the Merge forms page: "
+                 f"{names(moved)}. Nothing was landed. Rule on them again.")
+    return rulings or None
+
+
 def cmd_revise(args):
     """`revise stage|resolve` — thin wrappers over api.stage_revisions
     and api.resolve_revisions (docs/outside-caller-design.md)."""
@@ -4593,9 +4640,12 @@ def cmd_revise(args):
                                          revisions, args.origin, service,
                                          docs_service, config=config)
         else:
+            rulings = _revise_rulings(db, manuscript, args.file,
+                                      args.origin, service, docs_service)
             result = api.resolve_revisions(db, manuscript, args.file,
                                            args.origin, service,
-                                           docs_service, config=config)
+                                           docs_service, config=config,
+                                           rulings=rulings)
     except (LookupError, ValueError) as err:
         sys.exit(f"error: {err}")
     if args.action == "stage":
