@@ -451,8 +451,8 @@ def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
     """Hold a ruling on one open form until its file is merged. `verdict`
     is accept, edit or decline, or clear to take a ruling back. `seen` is
     the green half as the page showed it; merging stops if the tab no
-    longer reads so. An edit's `text` is one paragraph on one line, free
-    of the form markers. When `prefix` and `suffix` are given, `text` is
+    longer reads so. An edit's `text` is free of the form markers; a line
+    break in it splits the paragraph in two. When `prefix` and `suffix` are given, `text` is
     the whole passage the card showed (prefix, new words, suffix), and the
     form's new words are what lies between them. Nothing is written to the
     Doc or the file."""
@@ -477,8 +477,10 @@ def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
     context = None
     if verdict == "edit":
         text = (text or "").strip()
-        if "\n" in text:
-            raise ValueError("the new text is one paragraph on one line")
+        # A line break the author types splits the paragraph: each break
+        # becomes one blank line, and the form lands as several paragraphs
+        # (the grammar's split, F21). (owner)
+        text = re.sub(r"[ \t]*\n\s*", "\n\n", text)
         if not text.strip() or (prefix is not None or suffix is not None) and \
                 not _span_of_passage(text, prefix or "", suffix or "")[0].strip():
             # Nothing left where the form stood: a deletion (`_deletion`).

@@ -420,8 +420,7 @@ def decide_holds_rulings(root: Path) -> None:
     r = _call(ws, fake, "decide", id=beta["id"], verdict="edit",
               seen=beta["current"], text="Beta, in my words.")
     for label, text in (("an edit with form markers",
-                         "Beta {{x}}"),
-                        ("an edit over two lines", "one\ntwo")):
+                         "Beta {{x}}"),):
         r = _call(ws, fake, "decide", id=beta["id"], verdict="edit",
                   seen=beta["current"], text=text)
         check(f"{label} is turned down with a reason", "error" in r, r)
@@ -625,6 +624,26 @@ def merge_lands_the_rulings(root: Path) -> None:
     check("no form is left open", _open(db, manuscript) == 0)
     again = _call(ws, fake, "list")
     check("the list is empty after the merge", again["files"] == [], again)
+
+
+def edit_splits_a_paragraph(root: Path) -> None:
+    print("split:")
+    ws, db, manuscript, ms, fake = _staged(root, "split-ws")
+    _rule_all(ws, fake, {"r-alpha": ("decline", None),
+                         "r-beta": ("edit", "Beta, first half.\nBeta, second half."),
+                         "r-gamma": ("accept", None),
+                         "r-add": ("accept", None)})
+    held = _by_note(_call(ws, fake, "list"))["r-beta"]["ruling"]
+    check("a typed line break is held as a paragraph break",
+          held["text"] == "Beta, first half.\n\nBeta, second half.", held)
+    r = _call(ws, fake, "merge", file="solo.md")
+    text = (ms / "solo.md").read_text()
+    check("the split lands as two paragraphs in the file and the tab",
+          r["stopped"] is None
+          and "Beta, first half.\n\nBeta, second half." in text
+          and "Beta, first half." in fake.tab_text("solo.md").split("\n")
+          and "Beta, second half." in fake.tab_text("solo.md").split("\n"),
+          (r, text, fake.tab_text("solo.md")))
 
 
 def merge_declines_everything(root: Path) -> None:
@@ -1160,7 +1179,7 @@ def main() -> None:
     for fn in (word_diff_segments, rulings_on_marked_text, list_shows_the_doc_as_it_stands,
                list_sorts_gone_forms_as_invalid, list_is_in_reading_order,
                decide_holds_rulings,
-               merge_lands_the_rulings, widened_edit_lands,
+               merge_lands_the_rulings, edit_splits_a_paragraph, widened_edit_lands,
                widened_edit_over_another_form, deletion_lands,
                deleted_footnote_is_flagged,
                widened_edit_after_accepting_a_neighbour,
