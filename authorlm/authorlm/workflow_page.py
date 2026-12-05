@@ -1827,7 +1827,9 @@ def _unit(db: Database, manuscript: dict, inst: dict, step: str,
 
 def propose(db: Database, manuscript: dict, inst: dict, label: str | None) -> dict:
     """Ask the engine for the form of a unit: the walk's next unit when no
-    label is given; a named unit only when it is not yet worked."""
+    label is given; a named unit only when it is not yet worked. A unit
+    that passes (no change) does not stop the walk: the next is proposed
+    in the same call, until one waits for the author or the essay ends."""
     step = inst["step"]
     _check_label_step(inst, step)
     inst = core.ensure_base(db, manuscript, inst)
@@ -1849,13 +1851,38 @@ def propose(db: Database, manuscript: dict, inst: dict, label: str | None) -> di
         raise ValueError(f"{label} is {unit['state']}; "
                          + ("rule its form" if unit["state"] == "pending"
                             else "reopen it to work it again"))
+    while True:
+        turn = _propose_one(db, manuscript, inst, step, label, unit)
+        # A unit with no change passes without stopping (Q8): the walk goes
+        # on to the next unit by itself until one waits for the author or
+        # the essay ends (owner: "it's unclear why the next paragraph
+        # hasn't been processed. Why isn't that happening automatically").
+        if step not in AHEAD_STEPS:
+            return turn
+        walk = _walk(db, manuscript, inst, step)
+        if walk["mode"] == "beats" or walk["next"] is None or any(
+                u["state"] == "pending" for u in walk["units"]):
+            return turn
+        done = next((u for u in walk["units"] if u["label"] == label), None)
+        if done is None or done["state"] != "passed":
+            return turn
+        label = walk["next"]
+        unit, walk = _unit(db, manuscript, inst, step, label)
+        if unit["state"] != "open":
+            return turn
+
+
+def _propose_one(db: Database, manuscript: dict, inst: dict, step: str,
+                 label: str, unit: dict) -> dict:
+    """One unit's form: a draft ahead of it when there is one, else the
+    engine's proposal."""
     if step in AHEAD_STEPS and _await_ahead(db, inst, label):
         # The unit was drafted ahead: its draft is the form, never a
         # second proposal; a draft no longer good is proposed afresh.
         turn = adopt_ahead(db, manuscript, inst, only=label)
         if turn is not None:
             return turn
-        unit, walk = _unit(db, manuscript, inst, step, label)
+        unit, _walk_ = _unit(db, manuscript, inst, step, label)
         if unit["state"] != "open":
             raise ValueError(f"{label} is {unit['state']}; rule its form")
     return _send(db, manuscript, inst, "start",
