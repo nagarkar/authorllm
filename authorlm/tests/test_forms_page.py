@@ -627,6 +627,25 @@ def merge_lands_the_rulings(root: Path) -> None:
     check("the list is empty after the merge", again["files"] == [], again)
 
 
+def edit_splits_a_paragraph(root: Path) -> None:
+    print("split:")
+    ws, db, manuscript, ms, fake = _staged(root, "split-ws")
+    _rule_all(ws, fake, {"r-alpha": ("decline", None),
+                         "r-beta": ("edit", "Beta, first half.\nBeta, second half."),
+                         "r-gamma": ("accept", None),
+                         "r-add": ("accept", None)})
+    held = _by_note(_call(ws, fake, "list"))["r-beta"]["ruling"]
+    check("a typed line break is held as a paragraph break",
+          held["text"] == "Beta, first half.\n\nBeta, second half.", held)
+    r = _call(ws, fake, "merge", file="solo.md")
+    text = (ms / "solo.md").read_text()
+    check("the split lands as two paragraphs in the file and the tab",
+          r["stopped"] is None
+          and "Beta, first half.\n\nBeta, second half." in text
+          and "Beta, first half.\n\nBeta, second half." in
+          fake.tab_text("solo.md"), (r, text))
+
+
 def merge_declines_everything(root: Path) -> None:
     print("decline:")
     ws, db, manuscript, ms, fake = _staged(root, "decline-ws")
@@ -1160,7 +1179,7 @@ def main() -> None:
     for fn in (word_diff_segments, rulings_on_marked_text, list_shows_the_doc_as_it_stands,
                list_sorts_gone_forms_as_invalid, list_is_in_reading_order,
                decide_holds_rulings,
-               merge_lands_the_rulings, widened_edit_lands,
+               merge_lands_the_rulings, edit_splits_a_paragraph, widened_edit_lands,
                widened_edit_over_another_form, deletion_lands,
                deleted_footnote_is_flagged,
                widened_edit_after_accepting_a_neighbour,
