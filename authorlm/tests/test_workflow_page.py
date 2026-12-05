@@ -1449,6 +1449,29 @@ def test_walk_choice_controls() -> None:
           "remember(" not in choice and "recall(" not in choice)
 
 
+def test_walk_goes_on_past_a_passed_unit() -> None:
+    """A unit with no change passes without stopping: one propose works
+    on to the next unit, so it waits for the author with no button."""
+    with world() as (ws, root):
+        iid = _to_construction(ws)
+        FAKE.queue.append({"text": "nothing to change", "reason": "",
+                           "proposed": ""})
+        n = len(FAKE.sent)
+        v = call(ws, "propose", id=iid)
+        units = v["walk"]["units"]
+        check("p1 passed and p2 was proposed in the same call",
+              units[0]["state"] == "passed" and units[1]["state"] == "pending"
+              and units[1]["form"]["proposed"] == "A tightened paragraph."
+              and len(FAKE.sent) == n + 2, [u["state"] for u in units])
+        check("the walk stops at the unit waiting for the author",
+              units[2]["state"] == "open", units[2])
+        call(ws, "act", id=iid, label="p2", action="accept")
+        v = call(ws, "propose", id=iid)
+        check("a pass at the essay's end stops the walk",
+              v["walk"]["units"][2]["state"] == "passed"
+              and v["walk"]["next"] is None)
+
+
 def test_discuss_a_unit() -> None:
     """The owner, 2026-11-27: "there is no way to interact with the engine
     as I did here in the chat. We need to build that in." A beat's plan, a
