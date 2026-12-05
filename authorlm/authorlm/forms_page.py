@@ -318,10 +318,20 @@ def _in_reading_order(root: Path, rels: set[str]) -> list[str]:
     alphabetically."""
     files = dict.fromkeys(rels, "")
     toc = root / structure.TOC_FILENAME
-    if toc.exists():
-        files[structure.TOC_FILENAME] = toc.read_text(encoding="utf-8")
-    order, unlisted = structure.reading_order(files)
-    at = {name: i for i, name in enumerate(order) if name not in unlisted}
+    text = toc.read_text(encoding="utf-8") if toc.exists() else ""
+    tree = [name for name, _ in structure.parse_toc_tree(text)]
+    if tree:
+        # The toc's own entries decide. `reading_order` over this subset
+        # would fall back to scanning the toc's lines for names when no
+        # listed file is an entry, and place an unlisted file by a mention.
+        outside = structure.toc_outside(text)
+        at = {name: i for i, name in enumerate(tree)
+              if not structure.is_outside(name, outside)}
+    else:
+        if text:
+            files[structure.TOC_FILENAME] = text
+        order, unlisted = structure.reading_order(files)
+        at = {name: i for i, name in enumerate(order) if name not in unlisted}
     return sorted(rels, key=lambda rel: (at.get(rel, len(at)), rel))
 
 

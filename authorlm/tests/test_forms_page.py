@@ -362,6 +362,15 @@ def list_is_in_reading_order(root: Path) -> None:
           and all(g["count"] == 1 and g["invalid"] == 0
                   for g in got["files"]), got)
 
+    # No listed file is an entry of the toc, and the toc mentions one of
+    # them in a comment: the mention places nothing, both go alphabetically.
+    (ms / "toc.toml").write_text(
+        '# mid.md is still a draft\n[[chapter]]\nfile = "zeta.md"\n')
+    check("a file the toc only mentions is not placed by the mention",
+          forms_page._in_reading_order(ms, {"mid.md", "beta.md"})
+          == ["beta.md", "mid.md"],
+          forms_page._in_reading_order(ms, {"mid.md", "beta.md"}))
+
 
 # ---------------------------------------------------------------- decide
 
