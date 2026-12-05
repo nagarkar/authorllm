@@ -78,6 +78,7 @@ interface Instance {
 interface Change { kind: "replace" | "insert" | "cut" | "move"; original: string; where: string; quote: string; text: string; }
 interface Placement { where: string; quote: string; supersedes: string[]; }
 interface Form { seq: number; reason: string; proposed: string; text: string; engine: string; model: string; changes?: Change[]; placement?: Placement | null; mechanical?: boolean; unapplied?: string;
+  elsewhere?: { before: string; after: string } | null;
   // A discussion's revised form keeps the one it replaced (`previous`); a
   // form put back by "Back to the previous proposal" names it (`restored`).
   previous?: { seq: number; reason: string; proposed: string } | null; restored?: number | null; }
@@ -867,9 +868,13 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
               {reasonOpen && <div className="wf-reason-text">{form.reason}</div>}</div>
           : <div className="wf-reason"><b>Reason:</b> {form.reason || <i className="muted">(none given)</i>}</div>}
         {form.text && form.text !== parentSaid && <Said className="muted wf-said" text={form.text} />}
-        {form.unapplied && <div className="bad">Cannot be applied as proposed: {form.unapplied}. Redo or edit it.</div>}
+        {form.unapplied && <div className="bad">{form.elsewhere
+          ? "This change is to another paragraph, not this one, so it cannot be accepted here. Reject it here; to make it, reopen that paragraph."
+          : `Cannot be applied as proposed: ${form.unapplied}. Redo or edit it.`}</div>}
         {mode === "edit" && inline ? <FormEditor value={text} onChange={setText} onSave={() => void saveEdit()}
             label={`Your text for this unit: removed words in << >>, added words in {{ }}`} />
+          : form.elsewhere ? <><p className="muted">The change, in the paragraph it belongs to:</p>
+              <Diff before={form.elsewhere.before} after={form.elsewhere.after} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}.elsewhere`} /></>
           : byChanges ? <Changes unit={unit} changes={form.changes || []} />
           : noOriginal ? <p className="devedit-diff"><ins className="add">{form.proposed}</ins></p>
           : <Diff before={unit.before} after={form.proposed} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`} />}

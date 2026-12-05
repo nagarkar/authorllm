@@ -236,6 +236,41 @@ def test_cut_move_and_several_changes() -> None:
               text == f"# One\n\nThe 2nd paragraph.\n\n{P1}\n", text)
 
 
+def test_a_change_filed_under_the_wrong_paragraph() -> None:
+    """A change quoting another paragraph's words is never drawn as a
+    rewrite of this one, and cannot be accepted here."""
+    tl.reset_road()
+    with world() as (ws, root):
+        iid = _apply_findings(ws)
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1", action="reject")
+        FAKE.queue.append({"changes": [
+            change("replace", original="second", text="2nd"),
+            change("replace", original="The first paragraph.", text="The 1st.")],
+            "reason": "a fix, and one for the first paragraph"})
+        call(ws, "propose", id=iid)
+        us = units(walk(ws, iid))
+        own, other = us["p2:c1"], us["p2:c2"]
+        check("the change to this paragraph is its own form, as before",
+              own["form"]["proposed"] == "The 2nd paragraph."
+              and not own["form"].get("unapplied"), own["form"])
+        check("the misfiled change leaves this paragraph as it is",
+              other["form"]["proposed"] == P2, other["form"])
+        check("and shows the paragraph it belongs to, before and after",
+              other["form"].get("elsewhere") == {"before": P1, "after": "The 1st."},
+              other["form"])
+        raises(lambda: call(ws, "act", id=iid, label="p2:c2", action="accept"),
+               "another paragraph")
+        call(ws, "act", id=iid, label="p2:c2", action="reject")
+        call(ws, "act", id=iid, label="p2:c1", action="accept")
+        check("rejected, the other paragraph is untouched",
+              walk(ws, iid)["text"].startswith(f"# One\n\n{P1}\n\nThe 2nd paragraph."))
+        check("the engine is told to keep its changes in its unit",
+              "a fix another paragraph needs goes in your reason" in FAKE.sent[-1]
+              or any("a fix another paragraph needs goes in your reason" in m
+                     for m in FAKE.sent), FAKE.sent[-1][-400:])
+
+
 def test_author_move_and_edit_of_a_leftover() -> None:
     with world() as (ws, _root):
         iid = _apply_findings(ws)

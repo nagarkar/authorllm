@@ -379,6 +379,9 @@ def _display_text(changes: list[dict], before: str) -> str:
             hit = edits.find(before, c["original"])
             if hit:
                 return before[:hit[0]] + c["text"] + before[hit[1]:]
+            # Words the unit does not hold: the unit is unchanged here, never
+            # replaced whole by them (`_elsewhere` says where they are).
+            return before
         return c["text"]
     if len(changes) == 1 and changes[0]["kind"] in ("cut", "move") and (
             not changes[0]["original"] or edits.norm(changes[0]["original"])
@@ -526,6 +529,31 @@ def _apply_unit(text: str, u: dict, cursor: int = 0) -> str:
     return out
 
 
+def _elsewhere(form: dict, part: str, text: str) -> None:
+    """Flag a waiting form whose change quotes words this unit does not
+    hold (the engine filed a fix for another paragraph under this one):
+    it cannot be accepted here (`unapplied`), and `elsewhere` shows the
+    paragraph that holds the words, before and after, so the page never
+    draws the change as a rewrite of this unit."""
+    for c in form.get("changes") or []:
+        if c["kind"] not in ("replace", "cut", "move") or not c.get("original") \
+                or edits.find(part, c["original"]) is not None:
+            continue
+        hit = edits.find(text, c["original"])
+        if hit is None:
+            form["unapplied"] = (f"“{c['original'][:60]}” is not in this "
+                                 "unit or anywhere in the essay")
+            return
+        s, e = edits._block_at(text, hit[0], hit[1])
+        para = text[s:e].strip("\n")
+        form["elsewhere"] = {"before": para,
+                             "after": _display_text([c], para)}
+        form["unapplied"] = ("it changes another paragraph, the one that "
+                             f"opens “{para[:50]}…”, not this one; reject it "
+                             "here, and reopen that paragraph to make it")
+        return
+
+
 def _walk_over(text: str, unit: str, mode: str, hist: dict,
                merge: bool = False) -> dict:
     """One walk over `text` by `unit` (or beat by beat), each unit with its
@@ -580,11 +608,15 @@ def _walk_over(text: str, unit: str, mode: str, hist: dict,
                 if not any(t["engine"] for t in ch):
                     cu["form"].update(engine=form["engine"], model=form["model"],
                                       mechanical=False, text=form["text"])
+                if cu["state"] == "pending":
+                    _elsewhere(cu["form"], part, out)
                 out = _apply_unit(out, cu, cursor)
                 kids.append(cu)
             u["children"] = [c["label"] for c in kids]
             units += [u] + kids
             continue
+        if not merge and u["state"] == "pending" and form:
+            _elsewhere(form, part, out)
         if merge and u["state"] == "edited":
             # At the filters the author edits the whole unit (the form is
             # the unit with every change in place), so the edit replaces
@@ -1619,7 +1651,10 @@ CHANGES_HOW = (" Give the whole unit rewritten in `proposed`, or, when the "
                "insert (`text`, placed `where` before or after the paragraph "
                "whose opening words are `quote`, or at the start or end), cut "
                "(`original`), or move (`original`, and its new place as for "
-               "an insert). An empty `original` means this whole unit.")
+               "an insert). An empty `original` means this whole unit. "
+               "Every change is to this unit: an `original` quotes this "
+               "unit's own words; a fix another paragraph needs goes in "
+               "your reason, never in `changes`.")
 
 
 # At the filters a turn returns only what it changes, never the unit
