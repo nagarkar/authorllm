@@ -91,9 +91,14 @@ def test_fresh_session_at_the_filters() -> None:
         check("reaching the filters drops the session ref, marked once",
               "session_ref" not in st
               and st.get(core.FRESH_SESSION_KEY) == core.FRESH_SESSION_AT, st)
+        # p1 passes and the walk goes on to p2 in the same call, which
+        # stops it with a change for the author.
         FAKE.queue.append({"changes": [], "reason": ""})
+        FAKE.queue.append({"proposed": None, "reason": "copyedit: a fix",
+                           "changes": [replace("Not in this unit", "x")]})
+        n = len(FAKE.contexts)
         call(ws, "propose", id=iid)
-        ctx = FAKE.contexts[-1]
+        ctx = FAKE.contexts[n]
         names = {b["name"]: b for b in ctx["standing"]}
         check("the first filter turn has no session to resume",
               not (ctx["instance"]["engine_state"] or {}).get("session_ref"))
@@ -116,10 +121,8 @@ def test_fresh_session_at_the_filters() -> None:
               names["author-decisions"])
         check("the letter-in-force block is left out at the filters",
               names["letter-in-force"]["text"] == "")
-        ref = FAKE.session_ref
-        FAKE.queue.append({"changes": [], "reason": ""})
-        call(ws, "propose", id=iid)
-        ctx = FAKE.contexts[-1]
+        ref = f"fake-ref-{n + 1}"
+        ctx = FAKE.contexts[n + 1]
         check("the next filter turn resumes the filters' own session",
               ctx["instance"]["engine_state"].get("session_ref") == ref
               and [t["step"] for t in ctx["turns"]] == ["filters"],
@@ -135,19 +138,21 @@ def test_instance_already_at_the_filters_gets_one_fresh_session() -> None:
         # session, and no mark.
         db.update("workflow_instances", iid,
                   {"engine_state": json.dumps({"session_ref": "old-long-session"})})
+        # p1 passes; the walk goes on to p2 in the same call.
         FAKE.queue.append({"changes": [], "reason": ""})
+        FAKE.queue.append({"proposed": None, "reason": "copyedit: a fix",
+                           "changes": [replace("Not in this unit", "x")]})
+        n = len(FAKE.contexts)
         call(ws, "propose", id=iid)
         check("its next filter turn starts a new session",
-              not FAKE.contexts[-1]["instance"]["engine_state"].get("session_ref"))
+              not FAKE.contexts[n]["instance"]["engine_state"].get("session_ref"))
         st = state(ws, iid)
         check("and the mark is set, with the new session's ref",
               st.get(core.FRESH_SESSION_KEY) == core.FRESH_SESSION_AT
               and st.get("session_ref") == FAKE.session_ref, st)
-        ref = FAKE.session_ref
-        FAKE.queue.append({"changes": [], "reason": ""})
-        call(ws, "propose", id=iid)
         check("once only: the turn after resumes it",
-              FAKE.contexts[-1]["instance"]["engine_state"].get("session_ref") == ref)
+              FAKE.contexts[n + 1]["instance"]["engine_state"].get("session_ref")
+              == f"fake-ref-{n + 1}")
 
 
 def test_changes_only_one_form_and_landing() -> None:
