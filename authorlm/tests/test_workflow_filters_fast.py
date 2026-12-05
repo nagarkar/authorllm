@@ -182,12 +182,12 @@ def test_changes_only_one_form_and_landing() -> None:
         check("accepted, the unit's text has both changes",
               p1["state"] == "accepted" and p1["text"] == "A tight paragraph!", p1)
         FAKE.queue.append({"proposed": None, "reason": "", "changes": []})
-        v = call(ws, "propose", id=iid)
-        p2 = next(x for x in v["walk"]["units"] if x["label"] == "p2")
-        check("a unit with no change passes", p2["state"] == "passed", p2)
         FAKE.queue.append({"proposed": None, "reason": "copyedit: a fix",
                            "changes": [replace("Not in this unit", "x")]})
         v = call(ws, "propose", id=iid)
+        p2 = next(x for x in v["walk"]["units"] if x["label"] == "p2")
+        check("a unit with no change passes, and the walk goes on to the "
+              "next in the same call", p2["state"] == "passed", p2)
         p3 = next(x for x in v["walk"]["units"] if x["label"] == "p3")
         check("a change whose original is not in the unit is flagged",
               p3["state"] == "pending" and p3["form"].get("unapplied"), p3["form"])
