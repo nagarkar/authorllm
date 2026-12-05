@@ -68,6 +68,8 @@ RULING_KEY = "page_ruling"
 PRODUCERS = (api.EXTERNAL_ORIGIN, api.FILTER_ORIGIN, api.LENS_ORIGIN)
 _IN = ", ".join("?" for _ in PRODUCERS)
 VERDICTS = ("accept", "edit", "decline")
+# A held ruling may also be "delete": an edit that cleared the form's words
+# (`_deletion`); it is never sent as a verdict.
 
 
 # ----------------------------------------------------------------- reading
@@ -286,11 +288,14 @@ def _apply_ruling(row: dict, ruling: dict | None) -> dict:
     ruling = row["ruling"] or {}
     shown = (ruling.get("text") if ruling.get("verdict") == "edit"
              else None) or row["current"] or row["proposed"]
+    if ruling.get("verdict") == "delete":
+        shown = ruling.get("keep") or ""
     row["segments"] = word_diff(row["old"], shown) if row["old"] else []
     # A widened edit (it changed words around the span too) is the whole
     # passage: its diff runs over the whole old passage, and the card shows
     # no separate prefix or suffix.
-    row["widened"] = bool(ruling.get("verdict") == "edit" and ruling.get("context"))
+    row["widened"] = bool(ruling.get("verdict") in ("edit", "delete")
+                          and ruling.get("context"))
     if row["widened"]:
         ctx = ruling["context"]
         row["segments"] = word_diff(ctx["head"] + row["old"] + ctx["tail"], shown)
@@ -472,16 +477,22 @@ def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
     context = None
     if verdict == "edit":
         text = (text or "").strip()
-        if not text:
-            raise ValueError("an edit needs text; to turn the form down, "
-                             "Decline it")
         if "\n" in text:
             raise ValueError("the new text is one paragraph on one line")
+        if not text.strip() or (prefix is not None or suffix is not None) and \
+                not _span_of_passage(text, prefix or "", suffix or "")[0].strip():
+            # Nothing left where the form stood: a deletion (`_deletion`).
+            ruling = _deletion(thread, seen, text, prefix or "", suffix or "")
+            if ruling.get("context"):
+                other = _overlapping_form(db, thread, ruling["context"])
+                if other:
+                    raise ValueError(
+                        "the deletion takes out words of another open form "
+                        f"in this paragraph (“{clamp(other)}”); rule on that "
+                        "form first")
+            return _hold(db, thread_id, meta, ruling)
         if prefix is not None or suffix is not None:
             text, context = _span_of_passage(text, prefix or "", suffix or "")
-            if not text.strip():
-                raise ValueError("an edit needs text; to turn the form down, "
-                                 "Decline it")
             if context:
                 other = _overlapping_form(db, thread, context)
                 if other:
@@ -501,15 +512,39 @@ def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
               "text": text if verdict == "edit" else None}
     if verdict == "edit" and context:
         ruling["context"] = context
+    return _hold(db, thread_id, meta, ruling)
+
+
+def _hold(db: Database, thread_id: str, meta: dict, ruling: dict) -> dict:
     meta[RULING_KEY] = ruling
     db.update("doc_threads", thread_id, {"metadata": json.dumps(meta)})
     return {"id": thread_id, "ruling": ruling}
 
 
+def _deletion(thread: dict, seen: str, text: str, prefix: str,
+              suffix: str) -> dict:
+    """The ruling for an edit that leaves no words where the form stood:
+    the form's old words go, and with them whatever of the passage around
+    them the author also cleared (all of it, when the box was emptied).
+    The tab cannot say this (an emptied green half declines), so merge
+    declines the form, which leaves its old words in the file, then takes
+    `context.head + old + context.tail` out, leaving `keep`
+    (`_take_out_deletions`). A form that adds a paragraph has no old words:
+    emptying it is declining it."""
+    old = thread.get("proposed_old") or ""
+    if not old.strip():
+        return {"verdict": "decline", "seen": seen, "at": now_iso(),
+                "text": None}
+    head, tail = prefix.lstrip(), suffix.rstrip()
+    return {"verdict": "delete", "seen": seen, "at": now_iso(), "text": "",
+            "old": old, "context": {"head": head, "tail": tail},
+            "keep": text.strip()}
+
+
 def _landing_text(ruling: dict) -> str:
     """What a ruling puts in the form's green half: the text as seen for an
     acceptance, the author's for an edit, nothing for a decline."""
-    if ruling["verdict"] == "decline":
+    if ruling["verdict"] in ("decline", "delete"):
         return ""
     if ruling["verdict"] == "edit":
         return ruling["text"]
@@ -688,6 +723,13 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
             result[k] += done.get(k) or 0
 
     unwidened = _take_out_widened_context(path, threads, pairs)
+    undeleted, dangling = _take_out_deletions(path, threads, pairs)
+    if dangling:
+        result["warnings"].append(
+            "a deleted passage defined footnote(s) the text still points to: "
+            + ", ".join(dangling) + "; take out the marker or the note's "
+            "other use (lint lists it)")
+    unwidened += undeleted
     if unwidened:
         result["warnings"].append(
             f"{len(unwidened)} edit(s) that changed words around their form "
@@ -756,6 +798,46 @@ def _take_out_widened_context(path: Path, threads: list[dict],
             lost.append(passage)
     path.write_text(text, encoding="utf-8")
     return lost
+
+
+FOOTNOTE_DEF = re.compile(r"\[\^([^\]\s]+)\]:")
+
+
+def _take_out_deletions(path: Path, threads: list[dict],
+                        pairs: dict) -> tuple[list[str], list[str]]:
+    """Each deletion ruling (`_deletion`): its form was declined, so the
+    file holds head + old + tail; that passage gives way to `keep`, and a
+    paragraph left empty goes with its blank line. Returns the passages
+    not found (nothing is taken out for them) and the footnotes a deleted
+    passage defined that the text still marks."""
+    rulings = [ruling_of(t) for t in threads if t["id"] in pairs
+               and (ruling_of(t) or {}).get("verdict") == "delete"]
+    if not rulings or not path.exists():
+        return [], []
+    text = path.read_text(encoding="utf-8")
+    lost, dangling = [], []
+    for r in rulings:
+        ctx = r.get("context") or {}
+        needle = ctx.get("head", "") + r["old"] + ctx.get("tail", "")
+        i = text.find(needle)
+        if i < 0:
+            lost.append(needle)
+            continue
+        keep = r.get("keep") or ""
+        left, right = text[:i], text[i + len(needle):]
+        if keep:
+            text = left + keep + right
+        else:
+            l2, r2 = left.rstrip("\n"), right.lstrip("\n")
+            gap = "\n\n" if l2 and r2 else ""
+            text = l2 + gap + r2 if l2 or r2 else ""
+            if right.endswith("\n") and not text.endswith("\n"):
+                text += "\n"
+        for name in FOOTNOTE_DEF.findall(needle):
+            if f"[^{name}]" in text and f"[^{name}]:" not in text:
+                dangling.append(f"[^{name}]")
+    path.write_text(text, encoding="utf-8")
+    return lost, dangling
 
 
 def _land_filter(db: Database, manuscript: dict, rel: str, name: str,

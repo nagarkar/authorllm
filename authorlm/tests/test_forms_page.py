@@ -421,7 +421,6 @@ def decide_holds_rulings(root: Path) -> None:
               seen=beta["current"], text="Beta, in my words.")
     for label, text in (("an edit with form markers",
                          "Beta {{x}}"),
-                        ("an empty edit", "  "),
                         ("an edit over two lines", "one\ntwo")):
         r = _call(ws, fake, "decide", id=beta["id"], verdict="edit",
                   seen=beta["current"], text=text)
@@ -467,6 +466,64 @@ def widened_edit_lands(root: Path) -> None:
           "Alpha drifts, as it was." in fake.tab_text("solo.md")
           and "as it is." not in fake.tab_text("solo.md"),
           fake.tab_text("solo.md"))
+
+
+def deletion_lands(root: Path) -> None:
+    """An edit that empties the box deletes the passage (owner: "Can we
+    support ability to delete content, including the whole section in a
+    form, safely?"); emptying only the form's words deletes those."""
+    print("merge, deletions:")
+    ws, db, manuscript, ms, fake = _staged(root, "delete-ws")
+    forms = _by_note(_call(ws, fake, "list"))
+    alpha, gamma, add = forms["r-alpha"], forms["r-gamma"], forms["r-add"]
+    r = _call(ws, fake, "decide", id=alpha["id"], verdict="edit",
+              seen=alpha["current"], text="",
+              prefix=alpha["prefix"], suffix=alpha["suffix"])
+    check("an emptied box is held as a deletion of the whole passage",
+          r["ruling"]["verdict"] == "delete" and r["ruling"]["keep"] == ""
+          and r["ruling"]["context"] == {"head": "", "tail": " as it is."}, r)
+    shown = _by_note(_call(ws, fake, "list"))["r-alpha"]
+    check("the card shows the whole old passage struck",
+          shown["widened"] and [g["op"] for g in shown["segments"]] == ["delete"]
+          and shown["segments"][0]["text"] == "Alpha stays as it is.", shown)
+    r = _call(ws, fake, "decide", id=gamma["id"], verdict="edit",
+              seen=gamma["current"], text=gamma["prefix"] + gamma["suffix"],
+              prefix=gamma["prefix"], suffix=gamma["suffix"])
+    check("clearing only the form's words deletes those",
+          r["ruling"]["verdict"] == "delete", r)
+    r = _call(ws, fake, "decide", id=add["id"], verdict="edit",
+              seen=add["current"], text="")
+    check("emptying a form that adds a paragraph declines it",
+          r["ruling"]["verdict"] == "decline", r)
+    _rule_all(ws, fake, {"r-beta": ("accept", None)})
+    r = _call(ws, fake, "merge", file="solo.md")
+    text = (ms / "solo.md").read_text()
+    check("merged, the deleted passages are gone with their blank lines, "
+          "the rest landed, and the tab is pushed",
+          r["stopped"] is None and r["pushed"] is True
+          and text == "# Topic\n\nBeta, replaced.\n\nDelta closes the essay.\n",
+          (r, text))
+    check("the tab reads the same after the push",
+          "Alpha" not in fake.tab_text("solo.md")
+          and "Gamma" not in fake.tab_text("solo.md"), fake.tab_text("solo.md"))
+
+
+def deleted_footnote_is_flagged(root: Path) -> None:
+    print("merge, a deleted footnote still marked:")
+    essay = ("# Topic\n\nA claim.[^R3]\n\n"
+             "[^R3]: The note, about trajectories.\n")
+    ws, db, manuscript, ms, fake = _staged(
+        root, "footnote-ws", essay=essay,
+        revisions=[{"old": "trajectories", "new": "threads", "note": "r-fn"}])
+    fn = _by_note(_call(ws, fake, "list"))["r-fn"]
+    r = _call(ws, fake, "decide", id=fn["id"], verdict="edit",
+              seen=fn["current"], text="", prefix=fn["prefix"], suffix=fn["suffix"])
+    assert r["ruling"]["verdict"] == "delete", r
+    r = _call(ws, fake, "merge", file="solo.md")
+    text = (ms / "solo.md").read_text()
+    check("the footnote is deleted, and merge warns the marker still points to it",
+          "[^R3]:" not in text and "A claim.[^R3]" in text
+          and any("[^R3]" in w for w in r["warnings"]), (r, text))
 
 
 def widened_edit_over_another_form(root: Path) -> None:
@@ -1104,7 +1161,8 @@ def main() -> None:
                list_sorts_gone_forms_as_invalid, list_is_in_reading_order,
                decide_holds_rulings,
                merge_lands_the_rulings, widened_edit_lands,
-               widened_edit_over_another_form,
+               widened_edit_over_another_form, deletion_lands,
+               deleted_footnote_is_flagged,
                widened_edit_after_accepting_a_neighbour,
                summary_counts_open_and_ruled, merge_declines_everything,
                merge_stops_on_a_doc_edit_after_ruling,
