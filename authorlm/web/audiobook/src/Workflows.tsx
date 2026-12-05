@@ -70,7 +70,7 @@ interface Overview {
 }
 interface Instance {
   id: string; file: string; kind: string; number: number; step: string; brief: string;
-  reference: string[]; voice: string[]; aware: string[]; engine: string; model: string;
+  reference: string[]; voice: string[]; aware: string[]; edit: string[]; engine: string; model: string;
   unit: string; construction_mode: string; filter_unit: string; filters: string[]; filters_confirmed: boolean;
   carried_from: string | null;
 }
@@ -86,7 +86,7 @@ interface Form { seq: number; reason: string; proposed: string; text: string; en
 interface Said { seq: number; author: string; reply: string; at: string; earlier?: boolean; revised?: boolean; }
 interface Unit {
   label: string; kind: string; n?: number; beat?: number; before: string; state: string; text?: string; form?: Form; turns?: number; thread?: Said[];
-  anchor?: { where: string; quote: string }; placement?: Placement | null; applied?: Change[]; parent?: string; children?: string[]; unapplied?: string;
+  anchor?: { where: string; quote: string }; placement?: Placement | null; applied?: Change[]; parent?: string; children?: string[]; unapplied?: string; file?: string;
   // The filters: the unit's changes are one form, shown as the unit's word
   // diff (workflow_page._walk_over, merge).
   merged?: boolean;
@@ -159,11 +159,12 @@ export const parseRoute = (item: string): WorkflowRoute => {
 };
 export const routeItem = (r: WorkflowRoute) => [r.essay, r.instance, r.step].join("/").replace(/\/+$/, "");
 
-const LISTS = ["reference", "voice", "aware"] as const;
+const LISTS = ["reference", "voice", "aware", "edit"] as const;
 const LIST_WORDS: Record<string, string> = {
   reference: "Reference — content binds; never imitated for style",
   voice: "Voice — style to match",
   aware: "Aware — summaries to keep in mind",
+  edit: "Also edit — other essays this workflow may change",
 };
 const STEP_WORDS: Record<string, string> = {
   start: "Start", letter: "Letter", construction: "Construction", wrapup: "Wrap-up",
@@ -828,7 +829,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
     : unit.kind === "cover" ? `Left standing: old paragraph ${unit.n}`
     : unit.kind === "change" ? `${unit.parent}: change ${unit.n}`
     : unit.beat ? `Beat ${unit.beat}: ${unit.kind === "paragraph" ? `new paragraph ${unit.n}` : "new text"}`
-    : unit.label.startsWith("w:") ? `${unit.kind} ${unit.label.split(":")[2]}` : `${unit.kind} ${unit.n ?? unit.label}`;
+    : unit.label.startsWith("w:") ? `${unit.kind} ${unit.label.split(":")[2]}${unit.file ? ` in ${unit.file}` : ""}` : `${unit.kind} ${unit.n ?? unit.label}`;
   const changes = (pending ? form?.changes : unit.applied) || [];
   const byChanges = !unit.merged && !unit.label.startsWith("w:") && isChanges(unit, changes);
   const firstKind = (form?.changes || [])[0]?.kind;
@@ -886,7 +887,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {(unit.state === "accepted" || unit.state === "edited") && byChanges ? <Changes unit={unit} changes={changes} />
           : resolved && unit.state !== "passed" && unit.before && unit.text !== unit.before ? <Diff before={unit.before} after={unit.text || ""} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`} />
           : <p className="devedit-diff">{unit.text || unit.before || <i className="muted">(empty)</i>}</p>}
-        {unit.unapplied && <div className="bad">Not applied: {unit.unapplied}</div>}
+        {unit.unapplied && <div className="bad">{unit.kind === "elsewhere" ? "Cannot be accepted" : "Not applied"}: {unit.unapplied}</div>}
         {unit.state === "passed" && form?.text && form.text !== parentSaid && <Said className="muted" text={form.text} />}
       </>}
       {unit.kind === "plan" && form?.placement && <div className="wf-placement muted">
@@ -947,7 +948,12 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
             {busy ? "…" : "Keep my text"}</button>
           {bracket && <button className="pill" disabled={busy || !editText.trim()} onClick={() => void saveEdit(false)}>
             Send to the engine for the [notes]</button>}
-          <button className="pill" onClick={endEdit}>Cancel</button>
+          {/* Reject stays one click away while editing: Cancel only closes the box. */}
+          {pending && <button className="pill" disabled={busy} onClick={async () => {
+            if (await run("act", { label: unit.label, action: "reject" })) endEdit();
+          }} title={noOriginal || newEssay ? "Drop the proposed text" : "Keep the original"}>
+            {kept ? "Keep it" : firstKind === "insert" ? "Reject (insert nothing)" : noOriginal ? "Reject (drop)" : "Reject (keep original)"}</button>}
+          <button className="pill" onClick={endEdit}>Cancel (close this box)</button>
         </div>
       </div>}
       {!mode && <div className="devedit-actions">
@@ -955,7 +961,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
             works this unit: no second button for the same turn. */}
         {work && !(unit.state === "open" && kept) && <button className="pill on" disabled={busy} onClick={work.go}>{busy ? "Asking…" : `Work ${work.label}`}</button>}
         {pending && <>
-          <button className="pill on" disabled={busy || !!form?.unapplied} onClick={() => void run("act", { label: unit.label, action: "accept" })}>
+          <button className="pill on" disabled={busy || !!form?.unapplied || (unit.kind === "elsewhere" && !!unit.unapplied)} onClick={() => void run("act", { label: unit.label, action: "accept" })}>
             {kept && firstKind === "cut" ? "Cut it" : "Accept"}</button>
           <button className="pill" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "reject" })}
             title={noOriginal || newEssay ? "Drop the proposed text" : "Keep the original"}>{kept ? "Keep it" : firstKind === "insert" ? "Reject (insert nothing)" : noOriginal ? "Reject (drop)" : "Reject (keep original)"}</button>
@@ -1162,14 +1168,14 @@ function StartStep({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
     {LISTS.map(which => (
       <div className="card" key={which}>
         <div className="card-head"><span>{LIST_WORDS[which]}</span></div>
-        {inst[which].length ? <ul className="wf-list">{inst[which].map(e => <li key={e}>{short(e)}
+        {(inst[which] || []).length ? <ul className="wf-list">{(inst[which] || []).map(e => <li key={e}>{short(e)}
           {inst.step !== "done" && <button className="wf-x" aria-label={`Remove ${e}`} disabled={busy}
             onClick={() => void run("list", { list: which, essay: e, change: "remove" })}>×</button>}</li>)}</ul>
           : <p className="muted">Empty: the author's explicit choice.</p>}
         {inst.step !== "done" && <div className="devedit-actions">
           <select value={add[which] || ""} onChange={e => setAdd(a => ({ ...a, [which]: e.target.value }))} aria-label={`Add to ${which}`}>
             <option value="">Add an essay…</option>
-            {v.order.filter(e => e !== inst.file && !inst[which].includes(e)).map(e => <option key={e} value={e}>{short(e)}</option>)}
+            {v.order.filter(e => e !== inst.file && !(inst[which] || []).includes(e)).map(e => <option key={e} value={e}>{short(e)}</option>)}
           </select>
           <button className="pill" disabled={!add[which] || busy} onClick={async () => {
             if (await run("list", { list: which, essay: add[which], change: "add" })) setAdd(a => ({ ...a, [which]: "" }));

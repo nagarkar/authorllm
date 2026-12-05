@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 from pathlib import Path
 
@@ -347,6 +348,49 @@ def test_filters_walk_the_file_once_the_wrapup_is_in_it() -> None:
         v = call(ws, "instance", id=iid)
         check("the base is taken once, so the labels keep naming the same text",
               v["walk"].get("base") == hand, v["walk"].get("base"))
+
+
+def test_also_edit_lands_in_the_other_essay() -> None:
+    """A change to another essay lands only when that essay is on the
+    instance's Also edit list, in that essay's own file and Doc tab."""
+    reset_road()
+    with world() as (ws, root):
+        iid = _to_construction(ws)
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1", action="reject")
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p2", action="reject")
+        call(ws, "propose", id=iid)  # p3 passes
+        call(ws, "advance", id=iid)
+        call(ws, "list", id=iid, list="edit", essay="two.md")
+        wp.FAKE.queue.append({"text": json.dumps({
+            "removed": [], "placeholders": [], "terms": [], "principles": [],
+            "elsewhere": [
+                {"file": "two.md", "text": "In A.", "proposal": "In A, now.",
+                 "reason": "the pointer follows the move"},
+                {"file": "preface.md", "text": "Why this book.",
+                 "proposal": "Why.", "reason": "not on the list"}]})})
+        v = call(ws, "wrapup", id=iid)
+        items = {i["label"]: i for i in v["wrapup"]["items"]}
+        listed, unlisted = items["w:elsewhere:1"], items["w:elsewhere:2"]
+        check("a change to a listed essay can be accepted, and names its file",
+              listed["file"] == "two.md" and not listed.get("unapplied"), listed)
+        check("a change to an essay not on the list says why it cannot be",
+              "Also edit list" in (unlisted.get("unapplied") or ""), unlisted)
+        err = raises(lambda: call(ws, "act", id=iid, label="w:elsewhere:2",
+                                  action="accept"))
+        check("accepting it is stopped", "Also edit list" in err, err)
+        call(ws, "act", id=iid, label="w:elsewhere:2", action="reject")
+        call(ws, "act", id=iid, label="w:elsewhere:1", action="accept")
+        call(ws, "advance", id=iid)
+        two = (root / "two.md").read_text()
+        check("the accepted change lands in the other essay's file",
+              "In A, now." in two and "In A.\n" not in two, two)
+        check("the essays not ruled are left alone",
+              (root / "preface.md").read_text() == "# Preface\n\nWhy this book.\n"
+              and (root / "one.md").read_text() == ONE)
+        check("the other essay's Doc tab is pushed",
+              [r for r, _ in ROAD.pushes] == ["two.md"], ROAD.pushes)
 
 
 def main() -> None:

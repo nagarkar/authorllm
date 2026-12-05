@@ -54,7 +54,10 @@ ESSAY_LABEL_LEGEND = (
     "facts, terms, what it already says) and its style is never imitated; "
     "[voice] a model of the author's style only, its content does not bind; "
     "[reference and voice] both. \"also aware\" means it is on the aware "
-    "list too (keep it in mind); it is not sent again as a summary.")
+    "list too (keep it in mind); it is not sent again as a summary. "
+    "\"may be changed\" means the author listed it as an essay this "
+    "workflow may also change: propose its changes only in the wrap-up's "
+    "`elsewhere` items, never in this essay's forms.")
 # Owner, 2026-11-26: `register = "protected"` is a generic toc attribute and
 # every workflow honours it strongly. Driven by the flag only, never by a
 # file name. Used when the library file is not there.
@@ -161,8 +164,10 @@ def standing_context(db: Database, manuscript: dict, instance: dict,
         return sorted(names, key=lambda n: (order.index(n) if n in order
                                             else len(order), n))
 
-    whole = ordered(set(instance["reference"]) | set(instance["voice"]))
-    roles = {name: [r for r in core.LISTS if name in instance[r]] for name in whole}
+    whole = ordered(set(instance["reference"]) | set(instance["voice"])
+                    | set(instance.get("edit") or []))
+    roles = {name: [r for r in core.LISTS if name in (instance.get(r) or [])]
+             for name in whole}
     parts = []
     for name in whole:
         text = _essay_text(files, name)
@@ -262,6 +267,8 @@ def essay_label(roles: list[str]) -> str:
     label = " and ".join(binding)
     if "aware" in roles:
         label += ", also aware"
+    if "edit" in roles:
+        label += (", " if label else "") + "may be changed"
     return label
 
 
