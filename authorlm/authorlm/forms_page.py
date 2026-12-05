@@ -6,7 +6,9 @@ An outside caller (`revise stage`) puts its revisions in a file's Doc tab as
 resolve` lands them. A filter pass on the Doc road (`filter push`) and a
 lens (`lens push`) put their forms there the same way, and `filter
 resolve` / `lens resolve` land them. With forms spread over many tabs
-the author hunted for them; this page lists them all, grouped by file, with the text each form's
+the author hunted for them; this page lists them all, grouped by file, in
+reading order (files as `toc.toml` orders them, a file's forms as they sit
+in its tab), with the text each form's
 green half holds NOW (so an edit the author made in the Doc shows), the
 paragraph around it, and Accept / Edit / Decline.
 
@@ -53,7 +55,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import api, form_grammar, gdocs
+from . import api, form_grammar, gdocs, structure
 from .db import Database, loads, now_iso
 from .normalize import clamp, normalize_markdown
 from .revisions import EMBED_LINE, strip_embed_lines
@@ -310,9 +312,24 @@ def _diff_sides(view: dict) -> dict:
                                    f"base/{rel}", f"local/{rel}")}
 
 
+def _in_reading_order(root: Path, rels: set[str]) -> list[str]:
+    """`rels` as the book is read (`structure.reading_order` over
+    `toc.toml`); a file the table of contents does not place goes last,
+    alphabetically."""
+    files = dict.fromkeys(rels, "")
+    toc = root / structure.TOC_FILENAME
+    if toc.exists():
+        files[structure.TOC_FILENAME] = toc.read_text(encoding="utf-8")
+    order, unlisted = structure.reading_order(files)
+    at = {name: i for i, name in enumerate(order) if name not in unlisted}
+    return sorted(rels, key=lambda rel: (at.get(rel, len(at)), rel))
+
+
 def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
     """Every open form, by file, as the Doc holds it now, and every file
-    changed on both sides (Conflicts), forms or not. Read-only: one
+    changed on both sides (Conflicts), forms or not. Files come in reading
+    order, and a file's forms as they sit in its tab; a form the tab no
+    longer holds goes last, in staging order. Read-only: one
     export of the master Doc (`gdocs.read_manuscript`), and for a file in
     conflict its three-way view and its cards (`conflict_view`). No
     Google call when the manuscript has no master Doc."""
@@ -327,11 +344,15 @@ def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
     root = Path(manuscript["path"])
     in_conflict = {rel for rel, e in read["files"].items()
                    if e.get("state") == "conflict"}
-    for rel in sorted(set(groups) | in_conflict):
+    for rel in _in_reading_order(root, set(groups) | in_conflict):
         threads = groups.get(rel, [])
         entry = read["files"].get(rel) or {}
         marked = entry.get("marked")
+        # Paired in staging order (the pairing depends on it), shown in
+        # the tab's order; the sort is stable, so unfound forms keep theirs.
         pairs = api.pair_external_forms(marked, threads) if marked else {}
+        threads = sorted(threads, key=lambda t: (
+            t["id"] not in pairs, pairs.get(t["id"], {}).get("start", 0)))
         path = root / rel
         local = path.read_text(encoding="utf-8") if path.exists() else ""
         rows = _ruled_neighbours([_form_row(t, pairs.get(t["id"]), marked, local)

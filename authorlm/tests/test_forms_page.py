@@ -294,6 +294,75 @@ def list_sorts_gone_forms_as_invalid(root: Path) -> None:
           and group["undecided"] == 0, group)
 
 
+def list_is_in_reading_order(root: Path) -> None:
+    """Forms come as they sit in the tab, not as they were staged; a form
+    the tab no longer holds goes last; files come in toc.toml's order."""
+    print("list (reading order):")
+    ws, db, manuscript, ms, fake = _staged(
+        root, "list-order-ws", revisions=list(reversed(REVISIONS)))
+    staged = [t["note"] for t in
+              forms_page.open_threads(db, manuscript)["solo.md"]]
+    in_tab = ["r-alpha", "r-beta", "r-gamma", "r-add"]
+    check("the forms were staged in another order than the tab's",
+          staged != in_tab and sorted(staged) == sorted(in_tab), staged)
+    notes = [f["note"] for f in _call(ws, fake, "list")["files"][0]["forms"]]
+    check("a file's forms are listed as they sit in its tab",
+          notes == in_tab, notes)
+    for form in ("<<Alpha stays>>{{Alpha moves}}",
+                 "<<Beta is to be replaced.>>{{Beta, replaced.}}"):
+        fake.edit("tab-2", form, "Gone.")
+    forms = _call(ws, fake, "list")["files"][0]["forms"]
+    notes = [f["note"] for f in forms]
+    gone = [n for n in staged if n in ("r-alpha", "r-beta")]
+    check("forms the tab no longer holds come last, in staging order",
+          notes == ["r-gamma", "r-add", *gone]
+          and [f["found"] for f in forms] == [True, True, False, False],
+          notes)
+    check("staging order is as it was",
+          [t["note"] for t in
+           forms_page.open_threads(db, manuscript)["solo.md"]] == staged)
+
+    # Three files: the table of contents reads zeta.md before alpha.md and
+    # does not list mid.md (alphabetical would be alpha, mid, zeta).
+    ws = root / "list-toc-ws"
+    ms = ws / "book"
+    ms.mkdir(parents=True)
+    names = ["zeta.md", "alpha.md", "mid.md"]
+    (ms / "toc.toml").write_text(
+        '[[chapter]]\nfile = "zeta.md"\n\n[[chapter]]\nfile = "alpha.md"\n')
+    for name in names:
+        (ms / name).write_text(ESSAY)
+    with contextlib.redirect_stdout(io.StringIO()):
+        cli_main(["--workspace", str(ws), "init", "--name", "book",
+                  "--path", str(ms), "--extraction", "off"])
+    db = api.open_db(str(ws))
+    manuscript = api.get_manuscript(db)
+    with contextlib.redirect_stdout(io.StringIO()):
+        api.collect(db, manuscript, {})
+    fake = _SurgicalDocFake([("book", ""), *((n, ESSAY) for n in names)],
+                            render=True)
+    meta = gdocs._mapping(db, manuscript)
+    links = meta.setdefault("gdocs", {})
+    links["_master_id"] = "doc-fake"
+    links["_container_tab"] = "tab-1"
+    for i, name in enumerate(names, start=2):
+        links[name] = {"tab_id": f"tab-{i}", "checked_out": True,
+                       "pushed_hash": _h(normalize_markdown(ESSAY))}
+    gdocs._save_mapping(db, manuscript, meta)
+    for name in sorted(names):
+        with _google(fake), contextlib.redirect_stdout(io.StringIO()):
+            out = api.stage_revisions(db, manuscript, name, REVISIONS[:1],
+                                      "harvest", fake, fake)
+        assert len(out["written"]) == 1, out
+    audiobook._SESSIONS.pop((str(ws), "book"), None)
+    audiobook.session(str(ws), "book", inline=True)
+    got = _call(ws, fake, "list")
+    check("files come in the table of contents' order, a file it does not "
+          "list last", [g["file"] for g in got["files"]] == names
+          and all(g["count"] == 1 and g["invalid"] == 0
+                  for g in got["files"]), got)
+
+
 # ---------------------------------------------------------------- decide
 
 def decide_holds_rulings(root: Path) -> None:
@@ -1023,7 +1092,8 @@ def background_reader_follows_kicks_and_the_database(root: Path) -> None:
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="forms-page-"))
     for fn in (word_diff_segments, rulings_on_marked_text, list_shows_the_doc_as_it_stands,
-               list_sorts_gone_forms_as_invalid, decide_holds_rulings,
+               list_sorts_gone_forms_as_invalid, list_is_in_reading_order,
+               decide_holds_rulings,
                merge_lands_the_rulings, widened_edit_lands,
                widened_edit_over_another_form,
                widened_edit_after_accepting_a_neighbour,
