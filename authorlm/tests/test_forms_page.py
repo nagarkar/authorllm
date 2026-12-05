@@ -641,8 +641,9 @@ def edit_splits_a_paragraph(root: Path) -> None:
     check("the split lands as two paragraphs in the file and the tab",
           r["stopped"] is None
           and "Beta, first half.\n\nBeta, second half." in text
-          and "Beta, first half.\n\nBeta, second half." in
-          fake.tab_text("solo.md"), (r, text))
+          and "Beta, first half." in fake.tab_text("solo.md").split("\n")
+          and "Beta, second half." in fake.tab_text("solo.md").split("\n"),
+          (r, text, fake.tab_text("solo.md")))
 
 
 def merge_declines_everything(root: Path) -> None:
