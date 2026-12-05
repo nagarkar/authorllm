@@ -874,7 +874,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {mode === "edit" && inline ? <FormEditor value={text} onChange={setText} onSave={() => void saveEdit()}
             label={`Your text for this unit: removed words in << >>, added words in {{ }}`} />
           : form.elsewhere ? <><p className="muted">The change, in the paragraph it belongs to:</p>
-              <Diff before={form.elsewhere.before} after={form.elsewhere.after} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`} /></>
+              <Diff before={form.elsewhere.before} after={form.elsewhere.after} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}.elsewhere`} /></>
           : byChanges ? <Changes unit={unit} changes={form.changes || []} />
           : noOriginal ? <p className="devedit-diff"><ins className="add">{form.proposed}</ins></p>
           : <Diff before={unit.before} after={form.proposed} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`} />}
