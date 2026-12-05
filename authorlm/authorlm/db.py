@@ -751,6 +751,9 @@ CREATE TABLE IF NOT EXISTS workflow_instances (
                                   -- content binding, never imitated
     voice TEXT NOT NULL DEFAULT '[]',      -- JSON: essay files, whole text, style
     aware TEXT NOT NULL DEFAULT '[]',      -- JSON: essay files, summaries only
+    edit TEXT NOT NULL DEFAULT '[]',       -- JSON: essay files, whole text, that
+                                  -- this workflow may change (the wrap-up's
+                                  -- `elsewhere` items)
     engine TEXT NOT NULL,         -- claude-headless | openai-api | ...
     model TEXT NOT NULL DEFAULT '',
     engine_state TEXT NOT NULL DEFAULT '{{}}',  -- JSON the engine keeps
@@ -1102,6 +1105,10 @@ class Database:
                 )
         if provenance_added:
             self._backfill_provenance()
+        if "edit" not in self._columns("workflow_instances"):
+            self.conn.execute(
+                "ALTER TABLE workflow_instances ADD COLUMN edit TEXT "
+                "NOT NULL DEFAULT '[]'")
         if "base_text" not in self._columns("workflow_instances"):
             self.conn.execute(
                 "ALTER TABLE workflow_instances ADD COLUMN base_text TEXT")

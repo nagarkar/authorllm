@@ -130,7 +130,12 @@ SUPPORTED_TAGS = ("Illustration", "Footnote", "Suggestion")
 LETTER_LABEL = "letter"
 RECOMMEND_LABEL = "recommend"
 WRAPUP_LABEL = "wrapup"
-WRAPUP_KINDS = ("removed", "placeholders", "terms", "principles")
+WRAPUP_KINDS = ("removed", "placeholders", "terms", "elsewhere", "principles")
+# The wrap-up's ruled items; the principles are ticked, not ruled.
+# `elsewhere`: a change to another essay on the Also edit list (core.LISTS),
+# {file, text (its words as they stand in that essay), proposal, reason},
+# landed in that file (landing.py).
+ITEM_KINDS = WRAPUP_KINDS[:4]
 TIERS = ("must", "should", "could")
 
 
@@ -731,7 +736,7 @@ def _after_wrapup(db: Database, manuscript: dict, inst: dict,
                        decisions)["text"]
     unplaced = []
     for it in _wrapup(turns)["items"]:
-        if it["state"] not in CHANGED:
+        if it["state"] not in CHANGED or it["kind"] == "elsewhere":
             continue
         if it["before"] and it["before"] in text:
             text = text.replace(it["before"], it.get("text", ""), 1)
@@ -1269,7 +1274,7 @@ def _wrapup(turns: list[dict]) -> dict:
     data = _json_in(lt["reply"]) or {}
     hist = _by_label(turns, "wrapup")
     items = []
-    for kind in WRAPUP_KINDS[:3]:
+    for kind in ITEM_KINDS:
         for i, raw in enumerate(data.get(kind) or [], start=1):
             raw = raw if isinstance(raw, dict) else {"text": str(raw)}
             label = f"w:{kind}:{i}"
@@ -1283,11 +1288,32 @@ def _wrapup(turns: list[dict]) -> dict:
                               "engine": lt["engine"], "model": lt["model"]}
                 if not h:
                     st["state"] = "pending" if raw.get("proposal") else "open"
-            items.append({"label": label, "kind": kind, "before": before, **st})
+            item = {"label": label, "kind": kind, "before": before, **st}
+            if kind == "elsewhere":
+                item["file"] = str(raw.get("file") or "")
+            items.append(item)
     principles = [p if isinstance(p, dict) else {"words": str(p), "scope": ""}
                   for p in data.get("principles") or []]
     return {"drafted": True, "items": items, "principles": principles,
             "text": lt["reply"] if not data else ""}
+
+
+def check_elsewhere(manuscript: dict, inst: dict, items: list[dict]) -> None:
+    """Mark an `elsewhere` item that cannot be accepted (`unapplied`): its
+    essay is not on the instance's Also edit list, or its words are not in
+    that essay as it stands. The page shows why; Reject still works."""
+    files = None
+    for it in items:
+        if it.get("kind") != "elsewhere" or it["state"] in CHANGED:
+            continue
+        rel = it.get("file") or ""
+        if rel not in (inst.get("edit") or []):
+            it["unapplied"] = (f"{rel or 'its essay'} is not on this "
+                               "workflow's Also edit list")
+            continue
+        files = files if files is not None else core._files(manuscript)
+        if edits.find(files.get(rel) or "", it["before"]) is None:
+            it["unapplied"] = f"its words are not in {rel} as it stands"
 
 
 # --------------------------------------------------------------- views
@@ -1428,6 +1454,7 @@ def instance_view(db: Database, manuscript: dict, ref: str) -> dict:
             u["thread"] = talk.get((inst["step"], u["label"]), [])
     if inst["step"] == "wrapup":
         out["wrapup"] = _wrapup(turns)
+        check_elsewhere(manuscript, inst, out["wrapup"]["items"])
         for u in out["wrapup"]["items"]:
             u["thread"] = talk.get(("wrapup", u["label"]), [])
     if inst["step"] in ("filters", "lint"):
@@ -1477,7 +1504,8 @@ def summary_freshness(db: Database, manuscript: dict, inst: dict) -> dict:
     (2026-12-04: the button rebuilt 28 essays for a workflow that reads two)."""
     from . import summaries as sums
 
-    whole = set(inst["reference"]) | set(inst["voice"])
+    whole = (set(inst["reference"]) | set(inst["voice"])
+             | set(inst.get("edit") or []))
     read = set(inst["aware"]) - whole - {inst["file"]}
     rows = [r for r in sums.status(db, manuscript) if r["file"] in read]
     return {"total": len(rows),
@@ -1850,6 +1878,7 @@ def _unit(db: Database, manuscript: dict, inst: dict, step: str,
                      if i["label"] == label), None)
         if item is None:
             raise LookupError(f"no wrap-up item '{label}'")
+        check_elsewhere(manuscript, inst, [item])
         return item, None
     walk = _walk(db, manuscript, inst, step)
     hit = next((u for u in walk["units"] if u["label"] == label), None)
@@ -2239,6 +2268,9 @@ def act(db: Database, manuscript: dict, inst: dict, label: str, action: str,
             if state != "pending" or not proposed:
                 raise ValueError(f"{label} has no proposal waiting to accept "
                                  f"(it is {state})")
+            if unit.get("unapplied"):
+                raise ValueError(f"{label} cannot be accepted: "
+                                 f"{unit['unapplied']}")
             return core.record_turn(db, inst, "accept", author_text=proposed,
                                     unit_label=label, unit_before=before)
         changes = form.get("changes") or []
@@ -2901,6 +2933,17 @@ def wrapup(db: Database, manuscript: dict, inst: dict) -> dict:
     revised = core.revised_letter_gate(db, inst)
     if revised:
         raise ValueError(revised)
+    elsewhere = ""
+    if inst.get("edit"):
+        elsewhere = (
+            ' "elsewhere": [{"file": "<one of: ' + ", ".join(inst["edit"])
+            + '>", "text": "<the words to change, quoted exactly as they '
+            'stand in that essay>", "proposal": "<the new words>", "reason": '
+            '"<why this essay\'s changes require it>"}], each a change to one '
+            "of the essays the author listed as Also edit, that the changes "
+            "made in this essay require: a cross-reference to a passage moved, "
+            "renamed or taken out, a title, a term. Only those essays; quote "
+            "the shortest passage that occurs once in it.")
     return _send(db, manuscript, inst, "start",
                  "The walk has reached the end. Give the wrap-up (your brief's "
                  "Wrap-up): put in `text` only a JSON object: "
@@ -2908,8 +2951,10 @@ def wrapup(db: Database, manuscript: dict, inst: dict) -> dict:
                  'text or empty to drop>", "reason": "<where, and why>"}], '
                  '"placeholders": [{"text", "proposal", "reason"}], '
                  '"terms": [{"text", "proposal", "reason"}], '
-                 '"principles": [{"words": "<the author\'s principle>", '
-                 '"scope": "this paragraph | this essay | beyond"}]}.',
+                 + ('"elsewhere": [...], ' if elsewhere else "")
+                 + '"principles": [{"words": "<the author\'s principle>", '
+                 '"scope": "this paragraph | this essay | beyond"}]}.'
+                 + elsewhere,
                  author_text="", unit_label=WRAPUP_LABEL)
 
 

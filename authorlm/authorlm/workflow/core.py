@@ -5,8 +5,9 @@ Design: docs/plans/filter-lens-consolidation.md §11.9 (every decision with
 the owner's words) and §12 row 1. In short:
 
 - A workflow is one essay and one kind (new | refine | re-review); each run
-  of it is an instance (Q12). The instance holds the three context lists
-  (reference, voice, aware; Q1, Q2), the engine and model (Q6), the unit
+  of it is an instance (Q12). The instance holds the context lists
+  (reference, voice, aware; Q1, Q2) and the essays it may also change
+  (`edit`, "Also edit"), the engine and model (Q6), the unit
   (Q8, Q19), the construction mode (Q18) and the filter selection (Q12).
 - A new instance starts from the last instance's choices (Q1, Q3, Q12).
 - Steps run in order: start, letter, construction, wrapup, filters, lint,
@@ -54,7 +55,12 @@ ACTIONS = ("accept", "reject", "redo", "edit", "reply", "start", "discuss",
            "restore")
 UNITS = ("paragraph", "section")
 MODES = ("beats", "apply-findings")
-LISTS = ("reference", "voice", "aware")
+# `edit` ("Also edit"): essays this workflow may change besides its own,
+# sent whole, changed only through the wrap-up's `elsewhere` items, each
+# ruled by the author and landed in its own file (owner, 2026-12-05: "As
+# long as an essay that may be changed is explicitly specified, it's a
+# matter of writing the code").
+LISTS = ("reference", "voice", "aware", "edit")
 DECISION_KINDS = ("skip", "engine-switch", "unit-switch", "list-change",
                   "brief-change", "principle", "ruling", "letter-revision",
                   "abandon", "reopen-declined", "filters-base")
@@ -310,6 +316,7 @@ def start(db: Database, manuscript: dict, essay: str, kind: str, *,
             "reference": json.dumps(lists["reference"], ensure_ascii=False),
             "voice": json.dumps(lists["voice"], ensure_ascii=False),
             "aware": json.dumps(lists["aware"], ensure_ascii=False),
+            "edit": json.dumps(lists["edit"], ensure_ascii=False),
             "engine": chosen_engine,
             "model": chosen_model,
             "engine_state": "{}",
@@ -951,7 +958,7 @@ def set_unit(db: Database, instance: dict, unit: str | None = None, *,
 
 def change_list(db: Database, manuscript: dict, instance: dict, which: str,
                 essay: str, *, add: bool = True, words: str = "") -> dict:
-    """Add an essay to, or remove it from, one of the three lists (Q1, Q3):
+    """Add an essay to, or remove it from, one of the lists (Q1, Q3):
     the author's explicit choice, recorded."""
     if which not in LISTS:
         raise ValueError(f"list must be one of {', '.join(LISTS)}")

@@ -713,9 +713,9 @@ def _carry_rows(db: Database, mid: str, old: str, new: str,
 
 
     # workflow_instances: JSON lists of essay files.
-    lists = ("reference", "voice", "aware", "toc_order")
+    lists = ("reference", "voice", "aware", "edit", "toc_order")
     for row in db.all(
-            "SELECT id, reference, voice, aware, toc_order FROM "
+            "SELECT id, reference, voice, aware, edit, toc_order FROM "
             "workflow_instances WHERE manuscript_id = ?", (mid,)):
         for column in lists:
             value = loads(row[column], [])

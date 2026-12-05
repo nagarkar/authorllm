@@ -1345,6 +1345,11 @@ def test_phone_navigation_controls() -> None:
           'className="ms-pick"' in app and "<h1" not in app)
     check("Escape closes the menu and the popover",
           'e.key === "Escape") { setMenuOpen(false); setSoundOpen(false)' in app)
+    check("the edit box keeps Reject one click away; Cancel only closes it",
+          "Reject stays one click away while editing" in wf
+          and "Cancel (close this box)" in wf)
+    check("the page shows the Also edit list",
+          'edit: "Also edit' in wf and '"aware", "edit"] as const' in wf)
     check("the essays are one drop-down, grouped in progress, done, not started",
           'aria-label="Essay"' in wf and 'className="wf-essays"' not in wf
           and wf.index('label="In progress"') < wf.index('label="Done"')

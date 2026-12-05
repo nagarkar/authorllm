@@ -48,6 +48,11 @@ The rules of this module:
 - **Reversible.** Each landing run keeps the file before and after it
   (`workflow_land_runs`). A reopen of a landed unit takes it back out
   (`revert`): its new text is replaced by its original, matched by text.
+- **Other essays.** A wrap-up `elsewhere` item changes an essay on the
+  instance's Also edit list (core.LISTS). It lands in that file, matched by
+  its text like any unit, after the instance's own essay, and each file is
+  written, checked against its Doc tab and pushed on its own: one file's
+  stop leaves the others as they landed.
 - **No file is special-cased.** `register = "protected"` does not block a
   landing; the toc's `edits = "owner"` (a general attribute: no automated
   pass writes to such a file) does, with its reason.
@@ -188,7 +193,7 @@ def ruled_units(db: Database, manuscript: dict, inst: dict) -> list[dict]:
                          else "")
                 if u.get("unapplied"):
                     out.append({"step": step, "stretch": k, "label": u["label"],
-                                "seq": u["seq"], "kind": "part",
+                                "seq": u["seq"], "kind": "part", "file": inst["file"],
                                 "original": ruled_on, "new": u.get("text", ""),
                                 "moved": u["unapplied"]})
                     continue
@@ -197,7 +202,7 @@ def ruled_units(db: Database, manuscript: dict, inst: dict) -> list[dict]:
                         continue
                     out.append({"step": step, "stretch": k,
                                 "label": u["label"] if n == 1 else f"{u['label']}~{n}",
-                                "seq": u["seq"], "kind": "part",
+                                "seq": u["seq"], "kind": "part", "file": inst["file"],
                                 "original": pair["original"], "new": pair["new"],
                                 "moved": moved})
 
@@ -211,6 +216,7 @@ def ruled_units(db: Database, manuscript: dict, inst: dict) -> list[dict]:
                 continue
             out.append({"step": "wrapup", "stretch": 1, "label": it["label"],
                         "seq": it["seq"], "kind": "item",
+                        "file": it.get("file") or inst["file"],
                         "original": it.get("ruled_before") or it["before"],
                         "new": it.get("text", ""), "moved": ""})
     if _reached(inst, "filters"):
@@ -229,13 +235,17 @@ def _rows(db: Database, inst: dict) -> dict[tuple, dict]:
 
 
 def plan(db: Database, manuscript: dict, inst: dict,
-         text: str | None = None) -> tuple[str, list[dict]]:
+         text: str | None = None, file: str | None = None,
+         units: list[dict] | None = None) -> tuple[str, list[dict]]:
     """(the file's text with every landable unit landed, each ruled unit
     with its `status`: landed | left | land | already | needs-owner, and
-    `reason`). Reads only."""
+    `reason`). `file` is the instance's own essay unless another (an Also
+    edit essay) is named; only its units are planned. Reads only."""
     rows = _rows(db, inst)
-    text = (core.file_text(manuscript, inst["file"]) or "") if text is None else text
-    units = ruled_units(db, manuscript, inst)
+    file = file or inst["file"]
+    text = (core.file_text(manuscript, file) or "") if text is None else text
+    units = [u for u in (ruled_units(db, manuscript, inst) if units is None
+                         else units) if u["file"] == file]
     cursors: dict[tuple, int] = {}
     for u in units:
         row = rows.get(_key(u))
@@ -328,9 +338,26 @@ def _record(db: Database, inst: dict, units: list[dict], run: dict) -> None:
                 db.update("workflow_landings", row["id"], values)
 
 
+def plan_all(db: Database, manuscript: dict, inst: dict) -> list[dict]:
+    """Every ruled unit with its status, the instance's essay first, then
+    each Also edit essay a ruling changes."""
+    units = ruled_units(db, manuscript, inst)
+    out = []
+    for rel in _files_of(inst, units):
+        out += plan(db, manuscript, inst, file=rel, units=units)[1]
+    return out
+
+
+def _files_of(inst: dict, units: list[dict]) -> list[str]:
+    others = [u["file"] for u in units if u["file"] != inst["file"]]
+    return [inst["file"]] + list(dict.fromkeys(others))
+
+
 def _run_row(inst: dict, trigger: str, actor: str, pre: str | None,
-             post: str | None, landed: int, pushed: bool, note: str) -> dict:
-    return {**ko_fields("wlr"), "instance_id": inst["id"], "file": inst["file"],
+             post: str | None, landed: int, pushed: bool, note: str,
+             file: str | None = None) -> dict:
+    return {**ko_fields("wlr"), "instance_id": inst["id"],
+            "file": file or inst["file"],
             "trigger": trigger, "pre_text": pre, "post_text": post,
             "landed": landed, "pushed": int(pushed), "note": note,
             "actor": actor}
@@ -378,16 +405,43 @@ def take_filters_base(db: Database, manuscript: dict, inst: dict) -> str | None:
 def _land(db: Database, manuscript: dict, inst: dict, *, dry_run: bool = False,
           road=None, trigger: str = "verb", actor: str = "cli",
           workspace: str | None = None) -> dict:
-    rel = inst["file"]
+    """Land the instance's own essay, then each Also edit essay a ruling
+    changes, each file on its own (written, checked, pushed). The result is
+    the instance's essay's, with every file's units and notes."""
+    if not _reached(inst, "construction"):
+        return {"file": inst["file"], "instance": inst["id"],
+                "dry_run": dry_run, "units": [], "written": False,
+                "pushed": False, "note": "nothing is ruled before construction"}
+    inst = core.ensure_base(db, manuscript, inst) if not dry_run else inst
+    all_units = ruled_units(db, manuscript, inst)
+    files = _files_of(inst, all_units)
+    if len(files) > 1:
+        road = road or make_road(db, manuscript, workspace)
+    results = [_land_file(db, manuscript, inst, rel, all_units,
+                          dry_run=dry_run, road=road, trigger=trigger,
+                          actor=actor, workspace=workspace) for rel in files]
+    main = results[0]
+    if len(results) == 1:
+        return main
+    main["units"] = [u for r in results for u in r["units"]]
+    main["files"] = [{k: r[k] for k in ("file", "written", "pushed", "note")}
+                     for r in results]
+    main["note"] = "; ".join(f"{r['file']}: {r['note']}" for r in results
+                             if r["note"])
+    main["written"] = any(r["written"] for r in results)
+    return main
+
+
+def _land_file(db: Database, manuscript: dict, inst: dict, rel: str,
+               all_units: list[dict], *, dry_run: bool = False, road=None,
+               trigger: str = "verb", actor: str = "cli",
+               workspace: str | None = None) -> dict:
     result: dict[str, Any] = {"file": rel, "instance": inst["id"],
                               "dry_run": dry_run, "units": [],
                               "written": False, "pushed": False, "note": ""}
-    if not _reached(inst, "construction"):
-        result["note"] = "nothing is ruled before construction"
-        return result
-    inst = core.ensure_base(db, manuscript, inst) if not dry_run else inst
     pre = core.file_text(manuscript, rel)
-    text, units = plan(db, manuscript, inst, pre or "")
+    text, units = plan(db, manuscript, inst, pre or "", file=rel,
+                       units=all_units)
     result["units"] = units
     landing = [u for u in units if u["status"] == "land"]
     rows = _rows(db, inst)
@@ -414,7 +468,8 @@ def _land(db: Database, manuscript: dict, inst: dict, *, dry_run: bool = False,
         result["note"] = f"nothing was landed: {why}"
         with db.transaction():
             db.insert("workflow_land_runs", _run_row(
-                inst, trigger, actor, pre, None, 0, False, result["note"]))
+                inst, trigger, actor, pre, None, 0, False, result["note"],
+                file=rel))
         return result
     doubled = _doubled(pre or "", text) if landing else []
     if doubled:
@@ -426,7 +481,8 @@ def _land(db: Database, manuscript: dict, inst: dict, *, dry_run: bool = False,
         result["note"] = why
         with db.transaction():
             db.insert("workflow_land_runs", _run_row(
-                inst, trigger, actor, pre, None, 0, False, result["note"]))
+                inst, trigger, actor, pre, None, 0, False, result["note"],
+                file=rel))
         return result
     pushed = {"pushed": False, "note": ""}
     if landing:
@@ -441,14 +497,15 @@ def _land(db: Database, manuscript: dict, inst: dict, *, dry_run: bool = False,
                               f"the file was put back: {err}")
             with db.transaction():
                 db.insert("workflow_land_runs", _run_row(
-                    inst, trigger, actor, pre, None, 0, False, result["note"]))
+                    inst, trigger, actor, pre, None, 0, False, result["note"],
+                file=rel))
             return result
     note = "; ".join(x for x in (
         f"{len(landing)} unit(s) landed in {rel}" if landing else "",
         pushed.get("note", "")) if x)
     _record(db, inst, units, _run_row(
         inst, trigger, actor, pre, text if landing else None, len(landing),
-        bool(pushed.get("pushed")), note))
+        bool(pushed.get("pushed")), note, file=rel))
     if landing:
         _collect(db, manuscript, workspace)
     result.update(written=bool(landing), pushed=bool(pushed.get("pushed")),
@@ -492,7 +549,7 @@ def leave(db: Database, manuscript: dict, inst: dict, label: str,
           actor: str = "cli") -> dict:
     """Settle a unit that needs the owner as the file has it: it is not
     landed, and stops being reported."""
-    _text, units = plan(db, manuscript, inst)
+    units = plan_all(db, manuscript, inst)
     hits = [u for u in units if u["label"] == label
             and u["status"] == "needs-owner"]
     if not hits:
@@ -536,7 +593,9 @@ def revert(db: Database, manuscript: dict, inst: dict, step: str, label: str,
                   reverse=True)
     if not rows:
         return None
-    rel = inst["file"]
+    # An Also edit item was landed in its own essay.
+    rel = next((u["file"] for u in ruled_units(db, manuscript, inst)
+                if u["label"] == label), inst["file"])
     pre = core.file_text(manuscript, rel) or ""
     text = pre
     at = now_iso()
@@ -557,7 +616,7 @@ def revert(db: Database, manuscript: dict, inst: dict, step: str, label: str,
         with db.transaction():
             db.insert("workflow_land_runs", _run_row(
                 inst, "reopen", actor, pre, None, 0, False,
-                f"{label} was not taken back out: {why}"))
+                f"{label} was not taken back out: {why}", file=rel))
         return {"reverted": False, "note": why}
     _write(manuscript, rel, text)
     try:
@@ -567,11 +626,11 @@ def revert(db: Database, manuscript: dict, inst: dict, step: str, label: str,
         with db.transaction():
             db.insert("workflow_land_runs", _run_row(
                 inst, "reopen", actor, pre, None, 0, False,
-                f"{label} was not taken back out: the Doc push stopped: {err}"))
+                f"{label} was not taken back out: the Doc push stopped: {err}", file=rel))
         return {"reverted": False, "note": str(err)}
     run = _run_row(inst, "reopen", actor, pre, text, 0,
                    bool(pushed.get("pushed")),
-                   f"{label} taken back out for a reopen")
+                   f"{label} taken back out for a reopen", file=rel)
     with db.transaction():
         db.insert("workflow_land_runs", run)
         for row in rows:
@@ -591,7 +650,7 @@ def status(db: Database, manuscript: dict, inst: dict) -> dict:
     if not _reached(inst, "construction"):
         return {"landed": 0, "waiting": 0, "needs_owner": [], "last": None,
                 "file_changed": False}
-    _text, units = plan(db, manuscript, inst)
+    units = plan_all(db, manuscript, inst)
     last = db.one("SELECT created_at, trigger, landed, pushed, note FROM "
                   "workflow_land_runs WHERE instance_id = ? ORDER BY "
                   "created_at DESC, rowid DESC LIMIT 1", (inst["id"],))
