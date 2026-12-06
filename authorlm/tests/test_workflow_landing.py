@@ -53,9 +53,15 @@ class FakeRoad:
         self.checks = 0
         self.block: str | None = None
         self.fail: str | None = None
+        self.doc_text: str | None = None  # the tab moved: pulled on check
+        self.pulled = False
 
     def check(self, db, manuscript, rel):
         self.checks += 1
+        if self.block is None and self.doc_text is not None:
+            (Path(manuscript["path"]) / rel).write_text(self.doc_text,
+                                                       encoding="utf-8")
+            self.doc_text, self.pulled = None, True
         return self.block
 
     def push(self, db, manuscript, rel):
@@ -73,7 +79,8 @@ landing.ROAD_FACTORY = lambda db, manuscript, workspace: ROAD
 def reset_road() -> None:
     ROAD.pushes.clear()
     ROAD.checks = 0
-    ROAD.block = ROAD.fail = None
+    ROAD.block = ROAD.fail = ROAD.doc_text = None
+    ROAD.pulled = False
 
 
 def cli(ws: str, *argv: str) -> str:
@@ -391,6 +398,31 @@ def test_also_edit_lands_in_the_other_essay() -> None:
               and (root / "one.md").read_text() == ONE)
         check("the other essay's Doc tab is pushed",
               [r for r, _ in ROAD.pushes] == ["two.md"], ROAD.pushes)
+
+
+def test_land_pulls_a_tab_that_moved() -> None:
+    reset_road()
+    with world() as (ws, root):
+        iid = _to_construction(ws)
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1", action="accept")
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p2", action="edit", text="My second.")
+        # The author edited the third paragraph and p2's original in the Doc.
+        ROAD.doc_text = ("# One\n\nThe first paragraph.\n\n"
+                         "The second paragraph, as the author put it.\n\n"
+                         "The third paragraph, edited in the Doc.\n")
+        v = call(ws, "land", id=iid)
+        text = (root / "one.md").read_text()
+        check("Land pulls the tab first, then lands on the pulled text: the "
+              "Doc's edits stay and p1 lands",
+              text == "# One\n\nA tightened paragraph.\n\n"
+                      "The second paragraph, as the author put it.\n\n"
+                      "The third paragraph, edited in the Doc.\n"
+              and ROAD.pushes == [("one.md", text)], (text, v["landed"]))
+        need = [u["label"] for u in v["landing"]["needs_owner"]]
+        check("p2, whose original the author changed in the Doc, waits for "
+              "the author", need == ["p2"], v["landing"])
 
 
 def main() -> None:

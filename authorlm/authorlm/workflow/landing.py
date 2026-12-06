@@ -86,6 +86,7 @@ class GoogleDocRoad:
     def __init__(self, workspace: str | None = None):
         self.workspace = workspace
         self._services = None
+        self.pulled = False
 
     def _linked(self, db: Database, manuscript: dict, rel: str) -> bool:
         from .. import gdocs
@@ -117,10 +118,43 @@ class GoogleDocRoad:
                     f"({err}); run 'authorlm doc auth' in a terminal")
         state = gdocs.doc_side_state(db, manuscript, rel, service,
                                      docs_service)["state"]
-        if state in ("doc_ahead", "conflict"):
-            return (f"the Doc tab of {rel} has edits that are not in the file; "
-                    f"pull them first ('authorlm doc pull {rel}', or 'authorlm "
-                    "doc merge' when both moved), then land again")
+        if state == "doc_ahead":
+            return self._pull(db, manuscript, rel, service, docs_service)
+        if state == "conflict":
+            return (f"the Doc tab of {rel} and the file both changed since "
+                    f"the last push; reconcile them ('authorlm doc merge "
+                    f"{rel}'), then land again")
+        return None
+
+    def _pull(self, db: Database, manuscript: dict, rel: str, service,
+              docs_service) -> str | None:
+        """Only the tab moved since the push: pull it into the file before
+        landing, as the Merge forms page does before a merge. Lossless,
+        since the file has not changed since the push; units land on their
+        own text, so a unit whose original the author edited in the Doc
+        waits for the author (needs-owner) instead of overwriting the edit.
+        A tab holding an older text of the file is not pulled. (owner)"""
+        import contextlib
+        import io
+
+        from .. import api, forms_page, gdocs
+        view = gdocs.doc_three_way(db, manuscript, rel, service, docs_service)
+        version = forms_page.older_version_of(db, manuscript, rel,
+                                              view["doc"], view["local"])
+        if version is not None:
+            return (f"{rel}'s tab holds an older text of the file (version "
+                    f"{version}); bring the tab up to the file first "
+                    f"('authorlm doc diff {rel}')")
+        report = gdocs.pull_doc(db, manuscript, rel, service=service,
+                                docs_service=docs_service)
+        bad = [k for k in ("conflicts", "missing") if rel in report.get(k, [])]
+        if bad:
+            return (f"the pull of {rel} did not come down cleanly "
+                    f"({', '.join(bad)}); run 'authorlm doc diff {rel}'")
+        with contextlib.redirect_stdout(io.StringIO()):
+            api.collect(db, manuscript, api.load_config(self.workspace),
+                        source="workflow-land-pull")
+        self.pulled = True
         return None
 
     def push(self, db: Database, manuscript: dict, rel: str) -> dict:
@@ -462,6 +496,20 @@ def _land_file(db: Database, manuscript: dict, inst: dict, rel: str,
     road = road or make_road(db, manuscript, workspace)
     if landing and why is None:
         why = road.check(db, manuscript, rel)
+        if why is None and getattr(road, "pulled", False):
+            # The tab's edits came down into the file: plan again on it,
+            # so each unit lands on the text as it now stands.
+            road.pulled = False
+            pre = core.file_text(manuscript, rel)
+            text, units = plan(db, manuscript, inst, pre or "", file=rel,
+                               units=all_units)
+            result["units"] = units
+            landing = [u for u in units if u["status"] == "land"]
+            news = [u for u in units
+                    if (u["status"] == "already"
+                        or (u["status"] == "needs-owner"
+                            and (rows.get(_key(u)) or {}).get("state")
+                            != "needs-owner"))]
     if why:
         for u in landing:
             u.update(status="waiting", reason=why)
@@ -612,6 +660,10 @@ def revert(db: Database, manuscript: dict, inst: dict, step: str, label: str,
         text = text[:i] + row["original"] + text[j:]
     road = road or make_road(db, manuscript, workspace)
     why = road.check(db, manuscript, rel)
+    if why is None and getattr(road, "pulled", False):
+        road.pulled = False
+        why = ("the Doc tab's edits were pulled into the file first; "
+               "take it back again")
     if why:
         with db.transaction():
             db.insert("workflow_land_runs", _run_row(
