@@ -864,6 +864,12 @@ A book as a workflow of roles (book.py): each step is done by a person or an age
 
 Every served page wears the AuthorLM icon (metalm guidelines/ui.md#brand).
 
+## `tests.test_check_elsewhere`
+
+`authorlm/tests/test_check_elsewhere.py`
+
+`workflow_page.check_elsewhere` (Also edit wrap-up items, #625).
+
 ## `tests.test_clamped_delta`
 
 `authorlm/tests/test_clamped_delta.py`
@@ -990,6 +996,12 @@ Doc-road verbs from the 2026-10-17 tool harvest (session 220066de): `doc diff`, 
 
 A document's identity is its `dc-` id; its relpath is a display name with history (docs.py). These tests enforce the owner's ruling that a chapter can be renamed cheaply: every record keyed by the file's name follows it, whether the rename is the `doc rename` verb or a rename in Finder or Obsidian that the next collect detects.
 
+## `tests.test_draft_files`
+
+`authorlm/tests/test_draft_files.py`
+
+`workflow.core.draft_files` / `source_text` (Sources list, #626).
+
 ## `tests.test_drive_doc_gone`
 
 `authorlm/tests/test_drive_doc_gone.py`
@@ -1019,6 +1031,12 @@ Engines and the read catalogue (authorlm/authorlm/engines/; design docs/plans/fi
 `authorlm/tests/test_episode_for_intent.py`
 
 `sessions.episode_for_intent` must find an intent's open episode in ANY session, not only the current one.
+
+## `tests.test_essay_label`
+
+`authorlm/tests/test_essay_label.py`
+
+`workflow.context.essay_label` (Also edit list, #625).
 
 ## `tests.test_essay_summaries`
 
@@ -1259,6 +1277,12 @@ Interlocutor tests (docs/interlocutor-design.md).
 `authorlm/tests/test_label_opt.py`
 
 Footnote `| label:` override parsing (`directives._LABEL_OPT`).
+
+## `tests.test_landing_files_of`
+
+`authorlm/tests/test_landing_files_of.py`
+
+`workflow.landing._files_of` (Also edit landings, #625).
 
 ## `tests.test_lens_library`
 
