@@ -8,7 +8,7 @@ These checks pin: archiving records an `archive` decision with the step it
 ended at, ends an open instance (step done, never counted as finished), and
 leaves the essay file untouched; archiving twice is refused; the overview
 and the instance view mark it; `workflow list` hides it unless --archived;
-`workflow archive` asks to confirm and takes --yes; the page has Exit and
+`workflow archive` has --dry-run; the page has Exit and
 Archive buttons, Archive confirms first, and archived instances hide behind
 "Show archived".
 
@@ -84,17 +84,11 @@ def test_archive_page() -> None:
 def test_archive_cli() -> None:
     with world() as (ws, _root):
         iid = call(ws, "start", essay="one", kind="refine", brief="b")["id"]
-        try:
-            _cli(ws, "archive", iid, stdin="")
-            refused = False
-        except SystemExit:
-            refused = True
-        except ValueError:
-            refused = True
+        out = json.loads(_cli(ws, "archive", iid, "--dry-run", "--json"))
         v = call(ws, "instance", id=iid)
-        check("without --yes and no terminal nothing is archived", not v["archived"], (refused, v["archived"]))
-        out = json.loads(_cli(ws, "archive", iid, "--yes", "--reason", "gone", "--json"))
-        check("--yes archives", out["id"] == iid and out["archived"]["kind"] == "archive", out)
+        check("--dry-run archives nothing", out["dry_run"] and not v["archived"], (out, v["archived"]))
+        out = json.loads(_cli(ws, "archive", iid, "--reason", "gone", "--json"))
+        check("archive archives", out["id"] == iid and out["archived"]["kind"] == "archive", out)
         rows = json.loads(_cli(ws, "list", "--json"))
         check("list hides archived instances", all(r["id"] != iid for r in rows), rows)
         rows = json.loads(_cli(ws, "list", "--archived", "--json"))

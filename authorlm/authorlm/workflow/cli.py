@@ -316,16 +316,14 @@ def cmd_workflow(args):
                 print(f"  {len(gone)} archived not shown: --archived")
         elif verb == "archive":
             inst = core.get_instance(db, manuscript, args.instance)
-            if not args.yes:
-                if not sys.stdin.isatty():
-                    raise ValueError("archive ends the instance for good; "
-                                     "confirm with --yes")
-                ans = input(f"Archive {inst['kind']} #{inst['number']} of "
-                            f"{inst['file']} for good? The essay and its Doc "
-                            "tab are not touched. [y/N] ")
-                if ans.strip().lower() not in ("y", "yes"):
-                    print("not archived")
-                    return
+            if args.dry_run:
+                if core.archived(db, inst):
+                    raise ValueError(f"{inst['id']} is already archived")
+                _print(args, {"id": inst["id"], "dry_run": True},
+                       [_summary_line(inst), "  dry run: would end it for good "
+                        "and hide it from the lists; the essay and its Doc tab "
+                        "are not touched; nothing written"])
+                return
             d = core.archive(db, inst, args.reason or "")
             _print(args, {"id": inst["id"], "archived": d},
                    [f"archived {inst['id']} ({inst['file']}); the essay and "
@@ -556,12 +554,14 @@ def add_parser(sub, common) -> None:
     q.add_argument("--archived", action="store_true",
                    help="include archived instances")
     q = leaf("archive", "end an instance for good and hide it from the "
-                        "default list; asks to confirm; never touches the "
-                        "essay file or its Doc tab",
+                        "default list (kept on record; list --archived shows "
+                        "it); never touches the essay file or its Doc tab; "
+                        "try --dry-run first",
              "authorlm workflow archive wi-123 --reason 'done elsewhere'")
     instance(q)
     q.add_argument("--reason", help="why, if any")
-    q.add_argument("--yes", action="store_true", help="confirm without asking")
+    q.add_argument("--dry-run", action="store_true",
+                   help="say what would be archived; nothing written (read-only)")
     q = leaf("status", "each essay's latest instance, its step and what the "
                        "next step waits for (read-only)")
     q.add_argument("essay", nargs="?")
