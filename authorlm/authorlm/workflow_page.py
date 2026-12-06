@@ -118,7 +118,7 @@ METHODS = ("overview", "instance", "start", "recommend", "rec", "list",
            "filters", "lint", "skip", "advance", "engine", "unit", "blurbs",
            "blurb_add", "blurb_hide", "usage", "estimate", "land", "leave",
            "summaries", "job_dismiss", "brief", "finding_edit", "keep",
-           "revise_letter", "reopen_decline", "restart", "discuss",
+           "revise_letter", "reopen_decline", "restart", "archive", "discuss",
            "promote")
 
 # The read-only methods: they write nothing (the page polls none of them).
@@ -1335,13 +1335,14 @@ def overview(db: Database, manuscript: dict) -> dict:
     order = core.reading_order(manuscript)
     rows = core.instances(db, manuscript)
     gone = core.abandoned_ids(db, manuscript)
+    shelved = core.archived_ids(db, manuscript)
     by_file: dict[str, list[dict]] = {}
     for r in rows:
         by_file.setdefault(r["file"], []).append(
             {"id": r["id"], "kind": r["kind"], "number": r["number"],
              "step": r["step"], "engine": r["engine"], "model": r["model"],
              "created": r["created_at"], "finished": r["finished_at"],
-             "abandoned": r["id"] in gone})
+             "abandoned": r["id"] in gone, "archived": r["id"] in shelved})
     essays = [{"file": f, "instances": by_file.pop(f, [])} for f in order]
     # A new essay's workflow names a file not yet in the reading order.
     essays += [{"file": f, "instances": v, "new": True} for f, v in by_file.items()]
@@ -1442,6 +1443,9 @@ def instance_view(db: Database, manuscript: dict, ref: str) -> dict:
                          "step": gone["detail"].get("step"),
                          "successor": gone["detail"].get("successor")}
                         if gone else None)
+    shelf = core.archived(db, inst)
+    out["archived"] = ({"reason": shelf["reason"], "at": shelf["created_at"],
+                        "step": shelf["detail"].get("step")} if shelf else None)
     src = (core.abandoned(db, {"id": inst["carried_from"]})
            if inst.get("carried_from") else None)
     out["restarted_from"] = (
@@ -3113,6 +3117,9 @@ def _apply(db: Database, manuscript: dict, inst: dict, method: str,
         new = core.restart(db, manuscript, inst, str(p.get("reason") or ""),
                            brief=None if brief is None else str(brief))
         return {"id": new["id"], "abandoned": inst["id"], "carry": new["carry"]}
+    if method == "archive":
+        core.archive(db, inst, str(p.get("reason") or ""))
+        return {"id": inst["id"], "archived": True}
     if method == "recommend":
         recommend(db, manuscript, inst)
     elif method == "rec":

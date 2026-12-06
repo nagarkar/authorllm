@@ -62,7 +62,7 @@ import { markdownToHtml } from "./markdown";
 //   own choices under `authorlm.wf.lint.<ms>.<file>` (Lint.tsx).
 
 interface Usage { turns?: number; input?: number; cached?: number; output?: number; dollars?: number; est_subscription?: number; }
-interface InstRow { id: string; kind: string; number: number; step: string; engine: string; model: string; created: string; finished: string | null; abandoned?: boolean; }
+interface InstRow { id: string; kind: string; number: number; step: string; engine: string; model: string; created: string; finished: string | null; abandoned?: boolean; archived?: boolean; }
 interface Essay { file: string; instances: InstRow[]; open: string | null; new?: boolean; }
 interface Overview {
   manuscript: string; essays: Essay[]; kinds: string[]; steps: string[]; engines: string[]; planned_engines: string[];
@@ -137,6 +137,7 @@ interface View {
   summaries?: { total: number; stale: string[]; missing: string[] };
   abandoned: { reason: string; at: string; step: string; successor: string | null } | null;
   restarted_from: { id: string; reason: string } | null;
+  archived?: { reason: string; at: string; step: string } | null;
 }
 // A model turn running in the background (workflow/jobs.py), or the last
 // one that failed; the page polls the instance while one runs.
@@ -1781,7 +1782,16 @@ function LintStep({ v, transport, lintTransport, manuscript, reload }: {
 export function Workflows({ transport, lintTransport, manuscript, route, onRoute }: {
   transport: Transport; lintTransport: Transport; manuscript: string; route: WorkflowRoute; onRoute: (r: WorkflowRoute) => void;
 }) {
-  const [ov, setOv] = useState<Overview | null>(null);
+  const [ovAll, setOv] = useState<Overview | null>(null);
+  // Archived instances (ended for good; core.archive) stay out of the
+  // drop-downs unless "Show archived" is ticked: a personal setting, kept in
+  // browser storage per manuscript (`authorlm.wf.showArchived.<ms>`). The
+  // instance named in the URL is always kept, so a link to one still opens.
+  const [showArchived, setShowArchived] = useOpen(`authorlm.wf.showArchived.${manuscript}`, false);
+  const ov = useMemo(() => !ovAll || showArchived ? ovAll : {
+    ...ovAll, essays: ovAll.essays.map(e => ({ ...e, instances: e.instances.filter(i => !i.archived || i.id === route.instance) })),
+  }, [ovAll, showArchived, route.instance]);
+  const archivedCount = ovAll ? ovAll.essays.reduce((n, e) => n + e.instances.filter(i => i.archived).length, 0) : 0;
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
   const [asking, setBusy] = useState(false);
@@ -1896,7 +1906,22 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
         {here && inst && <button className="wf-fold wf-nav-line" aria-expanded={!navFolded} onClick={() => setNavOpen(navFolded)}>
           <span aria-hidden="true">{navFolded ? "▸" : "▾"}</span>
           <span className="wf-nav-now">{short(inst.file)} · {inst.kind} #{inst.number} · {STEP_WORDS[shownStep] || shownStep}</span>
-          <span className="muted wf-nav-change">{navFolded ? "Change" : "Close"}</span></button>}
+          <span className="muted wf-nav-change">{navFolded ? "Change" : "Fold"}</span></button>}
+        {/* Exit and Archive (owner: "We need to have 'exit' and 'archive'
+            buttons to clarify what is being done"). Exit leaves this
+            workflow's view and changes nothing; Archive ends the instance
+            for good (core.archive), after a confirmation, and never touches
+            the essay file or its Doc tab. */}
+        {here && inst && <div className="devedit-actions wf-exit-archive">
+          <button className="pill" onClick={() => onRoute({ essay: "", instance: "", step: "" })}
+            title="Leave this workflow's page; nothing changes">Exit</button>
+          {!view?.archived && <button className="pill" disabled={busy} title="End this workflow instance for good"
+            onClick={async () => {
+              if (!window.confirm(`Archive ${inst.kind} #${inst.number} of ${short(inst.file)} for good?\n\nIt ends here: no more steps, nothing more lands. It stays on the record and is hidden from the lists (tick "Show archived" to see it). The essay file and its Doc tab are not touched.`)) return;
+              if (await run("archive", {})) onRoute({ essay: "", instance: "", step: "" });
+            }}>Archive…</button>}
+          {view?.archived && <span className="muted">Archived</span>}
+        </div>}
         {!navFolded && <>
         <label className="wf-field">Essay
           <select value={route.essay} aria-label="Essay" onChange={e => onRoute({ essay: e.target.value, instance: "", step: "" })}>
@@ -1919,7 +1944,7 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
         {essay && essay.instances.length > 0 && <div className="wf-nav-row">
           <label className="wf-field">Workflow
             <select value={instanceId} aria-label="Workflow instance" onChange={e => onRoute({ essay: route.essay, instance: e.target.value, step: "" })}>
-              {essay.instances.map(i => <option key={i.id} value={i.id}>{i.kind} #{i.number} · {i.abandoned ? "abandoned" : STEP_WORDS[i.step]}</option>)}
+              {essay.instances.map(i => <option key={i.id} value={i.id}>{i.kind} #{i.number} · {i.archived ? "archived" : i.abandoned ? "abandoned" : STEP_WORDS[i.step]}</option>)}
             </select>
           </label>
           {here && inst && <label className="wf-field">Step
@@ -1931,6 +1956,8 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
             </select>
           </label>}
         </div>}
+        {archivedCount > 0 && <label className="muted wf-show-archived"><input type="checkbox" checked={showArchived}
+          onChange={e => setShowArchived(e.target.checked)} /> Show archived ({archivedCount})</label>}
         </>}
         {instanceId && !here && !error && <div className="muted">Loading the workflow…</div>}
         {here && view && inst && inst.step !== "done" && <div className="wf-gate">

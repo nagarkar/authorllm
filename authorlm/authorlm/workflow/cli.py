@@ -304,8 +304,30 @@ def cmd_workflow(args):
             _print(args, {**inst, "carry": carry}, lines)
         elif verb == "list":
             rows = core.instances(db, manuscript, args.essay)
-            _print(args, rows, [_summary_line(r) for r in rows]
+            gone = core.archived_ids(db, manuscript)
+            for r in rows:
+                r["archived"] = r["id"] in gone
+            if not args.archived:
+                rows = [r for r in rows if not r["archived"]]
+            _print(args, rows, [_summary_line(r) + (" (archived)" if r["archived"] else "")
+                                for r in rows]
                    or ["no workflow instances"])
+            if gone and not args.archived and not args.json:
+                print(f"  {len(gone)} archived not shown: --archived")
+        elif verb == "archive":
+            inst = core.get_instance(db, manuscript, args.instance)
+            if args.dry_run:
+                if core.archived(db, inst):
+                    raise ValueError(f"{inst['id']} is already archived")
+                _print(args, {"id": inst["id"], "dry_run": True},
+                       [_summary_line(inst), "  dry run: would end it for good "
+                        "and hide it from the lists; the essay and its Doc tab "
+                        "are not touched; nothing written"])
+                return
+            d = core.archive(db, inst, args.reason or "")
+            _print(args, {"id": inst["id"], "archived": d},
+                   [f"archived {inst['id']} ({inst['file']}); the essay and "
+                    "its Doc tab are untouched"])
         elif verb == "status":
             rows = core.status(db, manuscript, args.essay)
             lines = []
@@ -527,8 +549,19 @@ def add_parser(sub, common) -> None:
                    help="construction mode (new: beats; refine and "
                         "re-review: apply-findings)")
 
-    q = leaf("list", "every instance (read-only)")
+    q = leaf("list", "every instance but the archived ones (read-only)")
     q.add_argument("essay", nargs="?")
+    q.add_argument("--archived", action="store_true",
+                   help="include archived instances")
+    q = leaf("archive", "end an instance for good and hide it from the "
+                        "default list (kept on record; list --archived shows "
+                        "it); never touches the essay file or its Doc tab; "
+                        "try --dry-run first",
+             "authorlm workflow archive wi-123 --reason 'done elsewhere'")
+    instance(q)
+    q.add_argument("--reason", help="why, if any")
+    q.add_argument("--dry-run", action="store_true",
+                   help="say what would be archived; nothing written (read-only)")
     q = leaf("status", "each essay's latest instance, its step and what the "
                        "next step waits for (read-only)")
     q.add_argument("essay", nargs="?")

@@ -93,7 +93,8 @@ def source_text(manuscript: dict, name: str) -> str | None:
         encoding="utf-8", errors="replace")
 DECISION_KINDS = ("skip", "engine-switch", "unit-switch", "list-change",
                   "brief-change", "principle", "ruling", "letter-revision",
-                  "abandon", "reopen-declined", "filters-base")
+                  "abandon", "reopen-declined", "filters-base",
+                  "archive")
 # The steps at which the letter in force may be revised, ruled and edited
 # (owner, 2026-11-26: "if you have an existing workflow and you have a
 # letter and you've done the construction either partly or fully, and you
@@ -1144,6 +1145,44 @@ def restart(db: Database, manuscript: dict, instance: dict, reason: str,
             {**d["detail"], "successor": new["id"]}, ensure_ascii=False)})
     new["abandoned"] = instance["id"]
     return new
+
+
+# ------------------------------------------------------------------ archive
+
+def archived(db: Database, instance: dict) -> dict | None:
+    """The instance's `archive` decision, or None."""
+    return next((d for d in decisions(db, instance) if d["kind"] == "archive"),
+                None)
+
+
+def archived_ids(db: Database, manuscript: dict) -> dict[str, dict]:
+    """{instance id: its archive decision} over the manuscript."""
+    return {r["instance_id"]: _decision(r) for r in db.all(
+        "SELECT d.* FROM workflow_decisions d JOIN workflow_instances i "
+        "ON i.id = d.instance_id WHERE i.manuscript_id = ? AND d.kind = "
+        "'archive'", (manuscript["id"],))}
+
+
+def archive(db: Database, instance: dict, reason: str = "") -> dict:
+    """End the instance for good and put it out of the default lists
+    (owner: "We need to have 'exit' and 'archive' buttons to clarify what
+    is being done").
+
+    An `archive` decision is recorded with its step; an open instance's step
+    becomes done (`finished_at` left empty, so it never counts as finished).
+    Nothing more lands, and the essay file and its Doc tab are not touched:
+    what landed at an earlier step's end stays. Nothing is deleted; the
+    instance stays on the record and is listed with `--archived`. Archiving
+    twice is refused. Returns the decision."""
+    if archived(db, instance):
+        raise ValueError(f"{instance['id']} is already archived")
+    with db.transaction():
+        d = _record_decision(db, instance, "archive",
+                             reason=(reason or "").strip(), words=(reason or "").strip(),
+                             detail={"step": instance["step"]})
+        if instance["step"] != "done":
+            _touch(db, instance, {"step": "done"})
+    return d
 
 
 # -------------------------------------------------------------------- turns
