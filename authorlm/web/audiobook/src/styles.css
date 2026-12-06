@@ -290,7 +290,7 @@ header .bar:has(.para-nav) select[aria-label="Chapter"]{max-width:none}
 .view-pick:focus-visible{outline:2px solid var(--band-ink);outline-offset:2px}
 header .topbar select.ms-pick{flex:1 1 0;min-width:0;max-width:12rem}
 .topbar .pop-wrap{position:relative;margin-left:auto;flex:0 0 auto}
-.chip.icon{min-width:44px;min-height:44px;padding:0;font-size:18px}
+.chip.icon{min-width:44px;min-height:44px;padding:0;font-size:18px;border:0;display:inline-flex;align-items:center;justify-content:center}.chip.icon svg{display:block}
 .pop-backdrop{position:fixed;inset:0;z-index:39}
 .popover{position:absolute;right:0;top:calc(100% + 8px);z-index:40;width:min(20rem,calc(100vw - 24px));display:grid;gap:10px;padding:12px 14px;border-radius:12px;background:var(--panel);color:var(--ink);border:1px solid var(--line);box-shadow:0 12px 32px rgba(0,0,0,.3)}
 .pop-row{display:grid;gap:4px;font-size:13px;color:var(--muted)}

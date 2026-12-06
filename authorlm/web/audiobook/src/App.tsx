@@ -403,7 +403,15 @@ export function App() {
           </select>}
           <div className="pop-wrap">
             <button className="chip icon" aria-label="Voice and volume" aria-haspopup="dialog" aria-expanded={soundOpen}
-              onClick={() => { setMenuOpen(false); setSoundOpen(o => !o); }}>🔊</button>
+              onClick={() => { setMenuOpen(false); setSoundOpen(o => !o); }}>
+              {/* A bold white speaker drawn in SVG, not the 🔊 emoji: the emoji
+                  rendered small and gray in a thin ring that the owner could
+                  not make out on the purple bar (owner's ask 2026-12-06). */}
+              <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+                <path d="M3 9h4l5-4.5v15L7 15H3z" fill="currentColor" />
+                <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+              </svg>
+            </button>
             {soundOpen && <>
               <div className="pop-backdrop" onClick={() => setSoundOpen(false)} />
               <div className="popover" role="dialog" aria-label="Voice and volume">
