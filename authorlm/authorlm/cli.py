@@ -4555,22 +4555,29 @@ def cmd_directive(args):
 
 
 def _revise_rulings(db, manuscript, file, origin, service, docs_service):
-    """The rulings `revise resolve` lands with, or exit naming the forms
-    with none. A form is ruled when the Merge forms page holds a ruling on
-    it, or when the author changed its green half in the tab (an edit, or
-    emptied: a decline). A form still in the tab exactly as staged, with no
-    page ruling, is open, and an open form is never landed as accepted
-    (owner: "A form without an accept or a decline that's open should not
-    be considered accepted."); nothing lands until each is ruled. A form
-    whose tab text moved after its page ruling stops too, as Merge does."""
+    """The page rulings `revise resolve` lands with, or exit naming the
+    forms with none. Returns `{rulings, threads, pairs, rel}`: `rulings` is
+    the green-half map for `resolve_revisions` (None when every form was
+    ruled in the tab), and `threads`/`pairs` keep the Merge forms page's
+    held rulings so `_revise_page_aftermath` can finish a widened edit or a
+    deletion the way Merge does.
+
+    A form is ruled when the Merge forms page holds a ruling on it, or when
+    the author changed its green half in the tab (an edit, or emptied: a
+    decline). A form still in the tab exactly as staged, with no page
+    ruling, is open, and an open form is never landed as accepted (owner:
+    "A form without an accept or a decline that's open should not be
+    considered accepted."); nothing lands until each is ruled. A form whose
+    tab text moved after its page ruling stops too, as Merge does."""
     from . import forms_page
     from . import gdocs as _gd
 
     rel = api._resolve_relpath(manuscript, file)
     threads = api._external_threads(db, manuscript["id"], rel,
                                     (origin or "").strip())
+    empty = {"rulings": None, "threads": [], "pairs": {}, "rel": rel}
     if not threads:
-        return None
+        return empty
     view = _gd.doc_three_way(db, manuscript, rel, service, docs_service)
     pairs = api.pair_external_forms(view.get("tab") or "", threads)
     rulings, open_forms, moved = {}, [], []
@@ -4598,7 +4605,55 @@ def _revise_rulings(db, manuscript, file, origin, service, docs_service):
         sys.exit(f"error: {len(moved)} form(s) in {rel} read differently in "
                  f"the Doc than when they were ruled on the Merge forms page: "
                  f"{names(moved)}. Nothing was landed. Rule on them again.")
-    return rulings or None
+    return {"rulings": rulings or None, "threads": threads, "pairs": pairs,
+            "rel": rel}
+
+
+def _revise_page_aftermath(db, manuscript, prep, service, docs_service,
+                           result):
+    """Finish Merge-page widened edits and deletions after `revise resolve`
+    has landed the green halves. `resolve_revisions` only knows the landing
+    text ('' declines; a widened edit's whole new passage replaces the
+    form's span), so without this step a deletion leaves the old words in
+    the file and a widened edit keeps the old surroundings beside the new
+    passage — the same post-steps Merge runs (`_take_out_widened_context`,
+    `_take_out_deletions`), then a push when the file moved."""
+    from pathlib import Path
+
+    from . import forms_page
+    from . import gdocs as _gd
+
+    if not result.get("landed") or not prep.get("threads"):
+        return
+    rel = prep["rel"]
+    path = Path(manuscript["path"]) / rel
+    threads, pairs = prep["threads"], prep["pairs"]
+    lost = forms_page._take_out_widened_context(path, threads, pairs)
+    undeleted, dangling = forms_page._take_out_deletions(path, threads, pairs)
+    warnings = result.setdefault("warnings", [])
+    if dangling:
+        warnings.append(
+            "a deleted passage defined footnote(s) the text still points to: "
+            + ", ".join(dangling) + "; take out the marker or the note's "
+            "other use (lint lists it)")
+    lost += undeleted
+    if lost:
+        warnings.append(
+            f"{len(lost)} edit(s) that changed words around their form "
+            f"landed, but the old surrounding words could not be found to "
+            f"take out; fix the passage by hand: "
+            + "; ".join(
+                "«" + (t[:60] + ("…" if len(t) > 60 else "")) + "»"
+                for t in lost))
+        return
+    if _gd.unchanged_since_push(db, manuscript, rel):
+        return
+    try:
+        _gd.push_doc(db, manuscript, rel, service=service,
+                     docs_service=docs_service, guard=True)
+    except Exception as err:  # noqa: BLE001 — the guard and Google's errors
+        warnings.append(f"not pushed after a page deletion or widened edit: "
+                        f"{err}")
 
 
 def cmd_revise(args):
@@ -4640,12 +4695,14 @@ def cmd_revise(args):
                                          revisions, args.origin, service,
                                          docs_service, config=config)
         else:
-            rulings = _revise_rulings(db, manuscript, args.file,
-                                      args.origin, service, docs_service)
+            prep = _revise_rulings(db, manuscript, args.file,
+                                   args.origin, service, docs_service)
             result = api.resolve_revisions(db, manuscript, args.file,
                                            args.origin, service,
                                            docs_service, config=config,
-                                           rulings=rulings)
+                                           rulings=prep["rulings"])
+            _revise_page_aftermath(db, manuscript, prep, service,
+                                   docs_service, result)
     except (LookupError, ValueError) as err:
         sys.exit(f"error: {err}")
     if args.action == "stage":

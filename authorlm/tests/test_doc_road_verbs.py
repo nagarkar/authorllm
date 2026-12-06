@@ -296,6 +296,77 @@ def revise_verbs(root: Path) -> None:
     check("--origin is required", code != 0, err)
 
 
+def revise_resolve_honours_page_delete_and_widen(root: Path) -> None:
+    """A Merge-page deletion or widened edit finished by `revise resolve`
+    must match Merge: the passage goes, or the new whole passage stands
+    once — not a silent decline, and not the old surroundings left beside
+    the new words (#617 landed green halves only)."""
+    print("C2. revise resolve after page delete / widen:")
+    from authorlm import forms_page
+
+    def stage_and_list(name: str):
+        ws, db, manuscript, ms, fake = _fixture(root, name, OUTSIDE)
+        links = gdocs._mapping(db, manuscript)
+        links["gdocs"]["solo.md"]["checked_out"] = False
+        links["gdocs"]["solo.md"]["pushed_hash"] = None
+        gdocs._save_mapping(db, manuscript, links)
+        revisions = [
+            {"old": "Alpha stays", "new": "Alpha moves", "note": "r-a"},
+            {"old": "Beta is to be replaced.", "new": "Beta, replaced.",
+             "note": "r-b"},
+        ]
+        with _google(fake):
+            code, out, err = _run(
+                ["--workspace", str(ws), "revise", "stage", "solo.md",
+                 "--origin", "harvest"], stdin=json.dumps(revisions))
+        assert code == 0, out + err
+        with _google(fake):
+            listing = forms_page.dispatch(
+                "list", {"manuscript": "book"}, workspace=str(ws))
+        forms = {f["note"]: f for g in listing["files"] for f in g["forms"]}
+        return ws, db, manuscript, ms, fake, forms
+
+    ws, db, manuscript, ms, fake, forms = stage_and_list("revise-delete")
+    alpha, beta = forms["r-a"], forms["r-b"]
+    forms_page.decide(db, manuscript, alpha["id"], "edit", alpha["current"],
+                      text="", prefix=alpha["prefix"], suffix=alpha["suffix"])
+    forms_page.decide(db, manuscript, beta["id"], "accept", beta["current"])
+    with _google(fake):
+        code, out, err = _run(["--workspace", str(ws), "revise", "resolve",
+                               "solo.md", "--origin", "harvest"])
+    text = (ms / "solo.md").read_text()
+    check("revise resolve applies a page deletion: Alpha is gone, Beta lands",
+          code == 0 and "Alpha" not in text and "Beta, replaced." in text
+          and text == ("# Topic\n\nBeta, replaced.\n\n"
+                       "Gamma is to be reworded.\n"),
+          out + err + repr(text))
+    check("and the tab was brought up to the file",
+          "Alpha" not in fake.tab_text("solo.md")
+          and "Beta, replaced." in fake.tab_text("solo.md"),
+          fake.tab_text("solo.md"))
+
+    ws, db, manuscript, ms, fake, forms = stage_and_list("revise-widen")
+    alpha, beta = forms["r-a"], forms["r-b"]
+    forms_page.decide(db, manuscript, alpha["id"], "edit", alpha["current"],
+                      text="Alpha drifts, as it was.",
+                      prefix=alpha["prefix"], suffix=alpha["suffix"])
+    forms_page.decide(db, manuscript, beta["id"], "accept", beta["current"])
+    with _google(fake):
+        code, out, err = _run(["--workspace", str(ws), "revise", "resolve",
+                               "solo.md", "--origin", "harvest"])
+    text = (ms / "solo.md").read_text()
+    check("revise resolve finishes a widened edit: the new passage once, "
+          "no old surroundings left beside it",
+          code == 0 and text == ("# Topic\n\nAlpha drifts, as it was.\n\n"
+                                 "Beta, replaced.\n\n"
+                                 "Gamma is to be reworded.\n")
+          and "as it is." not in text, out + err + repr(text))
+    check("and the tab reads the same widened passage",
+          "Alpha drifts, as it was." in fake.tab_text("solo.md")
+          and "as it is." not in fake.tab_text("solo.md"),
+          fake.tab_text("solo.md"))
+
+
 # ------------------------------------------------------------------ D
 
 
@@ -1764,6 +1835,7 @@ def main_test() -> None:
         doc_diff(root)
         doc_merge(root)
         revise_verbs(root)
+        revise_resolve_honours_page_delete_and_widen(root)
         footnote_from_json(root)
         resolve_comments(root)
         divergence(root)
