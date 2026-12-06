@@ -1848,6 +1848,12 @@ The per-essay editing workflow's record (authorlm/workflow/): the step gates, ca
 
 The filters draft the next section ahead (issue #563).
 
+## `tests.test_workflow_archive`
+
+`authorlm/tests/test_workflow_archive.py`
+
+Exit and Archive on a workflow instance (core.archive).
+
 ## `tests.test_workflow_changes`
 
 `authorlm/tests/test_workflow_changes.py`
