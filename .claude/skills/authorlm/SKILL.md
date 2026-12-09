@@ -3613,3 +3613,18 @@ do all three in the same turn:
 
 - Standing authorization (owner, 2026-10-25): this repo has one owner, so the agent merges its own PR once the pre-commit hooks and the test suite pass. It still waits for the owner's word on a PR that changes a rule marked `(owner)` or a metalm guideline, and on one whose first run spends money or migrates live data. A purely additive schema change (a nullable column, a new table or index, no existing row changed) is not a live-data migration and does not wait; one that rewrites, moves or drops existing rows or columns does.
 - Revisit trigger: when this repo gets a second contributor, a second user, or runs as a shared service, stop merging on this authorization and ask the owner to update this section.
+
+## Filter evals (`tests/test_filter_eval.py`)
+A filter eval measures how well a model applies a filter to a frozen text,
+against the places an editor changed. Cases are the author's own material and
+live outside the repo, under the folder `AUTHORLM_FILTER_EVALS` names in
+`authorlm/.env`: `filters/<name>.md`, and per case `case.toml` (models, the
+pass policy, the expected passages), the frozen text, `recordings/` and
+`results/`. The policy is data in `case.toml`; the test only applies it.
+- After changing a filter: `python3 tests/test_filter_eval.py --plan` (no
+  calls; says which models would replay and which would call), then
+  `--live`, which is billed for what changed: state the cost and get a yes
+  first.
+- With no flag it is offline and replays; a changed filter is one SKIP line.
+- `--override` calls the API whatever the recordings say (a second run for a
+  BORDERLINE verdict).
