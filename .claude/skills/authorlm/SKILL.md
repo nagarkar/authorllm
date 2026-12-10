@@ -155,11 +155,12 @@ drafted — it becomes a question to the author, asked before `write propose`.**
 
 **Step 0 — which flow are you in?** Three, distinguished by one command:
 
-| Flow | Start command | Then |
-|---|---|---|
-| New essay from a brief (UC-A) | `write start <name>.md --new --after <file> --style <guide>` (brief on stdin) | straight to step 2 |
-| Modeled rewrite (UC-B) | `write start <file>` (optional brief on stdin) | step 1b first |
-| Plain rewrite | `write start <file>` | straight to step 2 |
+- New essay from a brief (UC-A) — Start command:
+  `write start <name>.md --new --after <file> --style <guide>` (brief on stdin);
+  Then: straight to step 2
+- Modeled rewrite (UC-B) — Start command: `write start <file>` (optional brief
+  on stdin); Then: step 1b first
+- Plain rewrite — Start command: `write start <file>`; Then: straight to step 2
 
 **`--intent` is no longer routine.** With no flag the intent set is DERIVED
 from the scopes covering the essay; pass `--intent <id>` (repeatable) only
@@ -471,12 +472,14 @@ not re-ask at each beat.
       the wait, just give me the damn beat."). The only additions are the
       OPEN findings, each with a proposed fix, when the loop stopped on a
       FAIL, and a question that needs the author's ruling. Never the
-      payload, the report, a hash or a path. For a new essay there is no original
+      payload, the report, a hash or a path. For a new essay there is no
+      original
       and `write show` says so; present the plain draft.
       **Color when the surface allows it (author ruling 2026-09-06: "more
       than bold, like an orange color for dark theme").** When an inline
       widget tool is available (`show_widget`), render `authorlm write
-      show --changed --html` inside it: a `<div>` with the essay's serif face, the
+      show --changed
+      --html` inside it: a `<div>` with the essay's serif face, the
       `.chg` spans in orange (`#e8963c` on dark, `#b85c00` on light, via
       `prefers-color-scheme`), a one-line legend, no other styling. Paste
       the bold markdown as well, so the beat is also in the transcript.
@@ -494,21 +497,30 @@ not re-ask at each beat.
    ("not X but Y", a definitional sentence about a concept another essay
    introduced, a sentence over 40 words, a reading grade above 13, an
    em-dash) are for the critic to weigh; the em-dash warning is yours to
-   judge by the law, as "Em-dash warnings" under the book workflow says. An override is evidence and needs a reason.
+   judge by the law, as "Em-dash warnings" under the book workflow says. An
+   override is evidence and needs a reason.
 
    **The billed verb is the exception, not the default.** `authorlm write draft`
-   without `--dry-run` sends the payload to the pinned `[writing]` model, self-checks
+   without `--dry-run` sends the payload to the pinned `[writing]` model,
+   self-checks
    in the same call, and registers the result through the ordinary propose path
    (bypassing the chat-road gates: it assembled its own payload). Reach
-   for it ONLY when the author explicitly asks for the pinned model, and **say that it
-   bills the Anthropic API per beat before you run it**. As shipped it refuses — there
-   is no `[writing]` section — and the refusal names the exact TOML to paste and the
-   environment variable it needs. Relay that refusal as the configuration decision it
-   is; do not paste the TOML in yourself, and never edit `config.toml` to re-enable a
+   for it ONLY when the author explicitly asks for the pinned model, and **say
+   that it
+   bills the Anthropic API per beat before you run it**. As shipped it refuses —
+   there
+   is no `[writing]` section — and the refusal names the exact TOML to paste and
+   the
+   environment variable it needs. Relay that refusal as the configuration
+   decision it
+   is; do not paste the TOML in yourself, and never edit `config.toml` to
+   re-enable a
    billed path without the author saying so in as many words. If the author does
    restore it: one model drafts one writeup (design §8 — the prompt cache is
-   model-scoped and the voice should not have a seam), and `write draft` warns if
-   `[writing] model` changed mid-writeup; relay that warning rather than letting it
+   model-scoped and the voice should not have a seam), and `write draft` warns
+   if
+   `[writing] model` changed mid-writeup; relay that warning rather than letting
+   it
    scroll past.
 4. **Verdict.** Relay the author's reaction in their own words:
    - accept as-is → `authorlm write accept`
@@ -516,7 +528,8 @@ not re-ask at each beat.
      (recorded as `modified`; the draft→final diff is the evidence)
    - author asked for changes you wrote out yourself → assemble again
      to a file (step a, `write draft --dry-run --out`), run the changed
-     text through the critic (steps d and e), and only then `write accept` with it on stdin. Your
+     text through the critic (steps d and e), and only then `write accept` with
+     it on stdin. Your
      own wording of their note is not their dictation. Their dictated words
      stay exempt, and a sentence they approved stands against the critic.
    - reject → `authorlm write reject --reason "<their why, verbatim>"` —
@@ -696,7 +709,8 @@ Profile registry (key → standing rule):
 file that is about the book rather than part of it (a synopsis, pitch,
 market or audience notes, positioning, a style or perspective sheet, a
 series charter), propose a profile (or a style element, for voice rules)
-and register it (Registering a new aspect, next), instead of a chapter tab (`doc add`) or an
+and register it (Registering a new aspect, next), instead of a chapter tab
+(`doc add`) or an
 `outside` entry in toc.toml. `doc add` prints a one-line hint when the
 name looks like such a file.
 
@@ -713,7 +727,8 @@ would hesitate on; their explanations are the evidence that seeds policies.
 When a bulk pile has built up, open the local app with `authorlm
 triage-app -m <manuscript>` (run it in the background from Bash; it serves
 the page on a loopback port and opens the browser — there is no MCP tool
-for it since 2026-09-04); it keeps deterministic graph data, LLM assessments, and
+for it since 2026-09-04); it keeps deterministic graph data, LLM assessments,
+and
 author decisions visibly separate. Analysis never starts on open and never
 becomes a decision automatically. **Find safe recommendations** runs the same
 zero-token rules as deterministic CLI triage; recommendations remain transient
@@ -805,7 +820,9 @@ workflow over `authorlm devedit` (devedit.py owns the run folder,
   `<stem>--p<N>.json`) carries the essay's ledger; reruns and letters
   never reverse, re-raise or raise the bar on a closed finding. The term
   index is computed from the finished essays only.
-- **Summaries:** `summarize rebuild <file>` for the current essay at the start of its pass and again after its items are applied, never the whole book; `--model`
+- **Summaries:** `summarize rebuild <file>` for the current essay at the start
+  of its pass and again after its items are applied, never the whole book;
+  `--model`
   and `--effort` when the author picks them.
 - **Read verbs** for every agent: `devedit read <file> [--section N]`
   reads a core source: a covered file, a profile in the pack, or a file of
@@ -814,7 +831,8 @@ workflow over `authorlm devedit` (devedit.py owns the run folder,
   or profile that names it>` (repeat `--via` for a chain, each link naming
   the next). The command checks every link; a reference that is not there
   is an error. Names inside `[Omit: all]` notes, the run's generated files,
-  other runs and anything outside the manuscript folder open nothing; `summarize show <file>
+  other runs and anything outside the manuscript folder open nothing;
+  `summarize show <file>
   [--section N | --paragraph N]` and `summarize outline <file>` for a
   covered file. **Agents read nothing outside the run** (author ruling
   2026-11-09): not `_drafts`, `_exports`, `_critiques`, `_retired`, old
@@ -826,7 +844,8 @@ workflow over `authorlm devedit` (devedit.py owns the run folder,
   --book` (the cross-book agent's and the letter's). Both open with the
   standing context: `_profiles/audience.md` (the letter judges the reader
   against it, never against the synopsis or market note),
-  `_profiles/market.md` and `_profiles/examples.md` (the example arcs); the essay pack adds the
+  `_profiles/market.md` and `_profiles/examples.md` (the example arcs); the
+  essay pack adds the
   file's prose style law and the arcs earlier essay agents proposed in
   this run. Structural style law binds the proposals; sentence-level law
   waits for the line edit (author ruling 2026-11-09).
@@ -850,12 +869,28 @@ workflow over `authorlm devedit` (devedit.py owns the run folder,
   arcs}`; the next pack carries the arcs and the notebook. The integrator
   runs once at the end, over the notebook, for drift. The author ratifies
   arcs worth keeping into `examples.md`; several passes are normal.
-- **Between agents:** `devedit terms` (finished essays only), `gather`, `group`, `build-queue`.
-- **Stale forms: withdraw and restage them** (author ruling 2026-11-21). When a later discussion has made open forms stale, ruling on them serves no purpose, so do not ask the author to rule first. Withdraw them yourself: list the tab's forms (`/api/forms` `list`), decline each stale one (`decide`, verdict `decline`, `seen` = its `current`), `merge` the file, then `revise stage` the corrected set (a tab takes no new forms while any are open, so withdraw and restage the tab's other forms with them, carrying each one's `old`, `proposed` and `note` unchanged). Forms that are still current are the author's to rule; do not withdraw them merely to get new forms in. Moving paragraphs or sections cannot be a form (a form is one paragraph): make the move in the file with a word count before and after that shows nothing lost, `doc push`, then restage. Keep the round's JSON in the scratchpad so the next restage starts from it, and tell the author that tab's page is empty for a minute or two while the run lasts.
+- **Between agents:** `devedit terms` (finished essays only), `gather`, `group`,
+  `build-queue`.
+- **Stale forms: withdraw and restage them** (author ruling 2026-11-21). When a
+  later discussion has made open forms stale, ruling on them serves no purpose,
+  so do not ask the author to rule first. Withdraw them yourself: list the tab's
+  forms (`/api/forms` `list`), decline each stale one (`decide`, verdict
+  `decline`, `seen` = its `current`), `merge` the file, then `revise stage` the
+  corrected set (a tab takes no new forms while any are open, so withdraw and
+  restage the tab's other forms with them, carrying each one's `old`, `proposed`
+  and `note` unchanged). Forms that are still current are the author's to rule;
+  do not withdraw them merely to get new forms in. Moving paragraphs or sections
+  cannot be a form (a form is one paragraph): make the move in the file with a
+  word count before and after that shows nothing lost, `doc push`, then restage.
+  Keep the round's JSON in the scratchpad so the next restage starts from it,
+  and tell the author that tab's page is empty for a minute or two while the run
+  lasts.
 - **Watch the page while the author works it** (author ruling 2026-11-09):
-  start a Monitor running `python3 -u authorlm/tools/author_watch.py --run <run folder>`
+  start a Monitor running
+  `python3 -u authorlm/tools/author_watch.py --run <run folder>`
   over the run folder (decisions.json under `stages/`) and the database
-  (the items and verdicts, `devedit_items`) that emits each verdict and decision and a COMPLETE line
+  (the items and verdicts, `devedit_items`) that emits each verdict and decision
+  and a COMPLETE line
   when an essay's items or a stage's decisions are all settled. The same
   watcher covers the Merge forms page: add `--manuscript <name>` (one
   Monitor for both) and it also emits each ruling (`RULING`), newly
@@ -1007,7 +1042,8 @@ from the walk verbs below.
     it is that unit's form at once (`walk` prints "drafted ahead: …").
     A redo of the unit, a discussion that revises its form or flags a
     principle, or a principle recorded, discards the draft; a plain
-    question about the unit keeps it. `propose` waits for a draft still running rather than
+    question about the unit keeps it. `propose` waits for a draft still running
+    rather than
     proposing the unit twice; the CLI drafts nothing ahead itself.
   - Beat by beat inserts: each beat's plan names where its new text goes
     in and the old paragraphs it supersedes; its text (`b<n>:insert`, or
@@ -1074,7 +1110,8 @@ from the walk verbs below.
   the revised form verbatim too, and that `--back` restores the old one
   on his word; otherwise, when he is ready, `unit <i> <label> --redo
   --with-discussion` (plus `--note` in his words if he adds direction).
-  Then `propose <i> --wait` for the next unit and show it the same way. One driver at
+  Then `propose <i> --wait` for the next unit and show it the same way. One
+  driver at
   a time: if the page is open on the same instance, he works there or
   here, not both (a running job holds the instance either way; a stale
   verdict is refused, never written over his text). When the walk ends,
@@ -1183,7 +1220,8 @@ this book: …").
   author, and "while they have the option to have the agent accept all of
   them automatically, the expectation is that they are actually looking
   at the forms themselves". So `forms` is the expected way for every
-  book, and `direct` is an option the author chooses. The lead developer's reading (a reading,
+  book, and `direct` is an option the author chooses. The lead developer's
+  reading (a reading,
   not the owner's words): this is per manuscript; under it an agent role
   whose step changes text changes the chapter file itself and records
   every change, and the author reads the change list at the part read and
@@ -1491,7 +1529,8 @@ feedback document):
      the manifest, check each candidate item against the existing
      critique items (`list_critique_items` for what is still pending,
      `list_critique_decisions` for the resolved verdicts and the author's
-     recorded reasons — never the DB) and the ratified law. A PARAPHRASE of an item the author
+     recorded reasons — never the DB) and the ratified law. A PARAPHRASE of an
+     item the author
      already accepted, already rejected (their reason stands), or
      already ratified as a style element is not imported as new — it is
      listed in the per-unit accounting as a skip, with which existing
@@ -1579,7 +1618,11 @@ history <id>`, never retire + re-add. `--overrides` sets which inherited
 laws it displaces (id prefixes or `default:<key>`, comma list; `''`
 clears). A whole guide takes a new parent with `style guide-move <guide>
 --parent NAME`: its laws and files go with it, only its files' chains
-change (the root and cycles are declined); `style guide` never reparents. A guide takes a new name with `style guide-rename <guide> "<new name>"`: guides are keyed by id, so parents, attached files and laws keep their links (a name another guide holds is declined). `style retire <id> --why REASON [--replaced-by ID]`, `style
+change (the root and cycles are declined); `style guide` never reparents. A
+guide takes a new name with `style guide-rename <guide> "<new name>"`: guides
+are keyed by id, so parents, attached files and laws keep their links (a name
+another guide holds is declined).
+`style retire <id> --why REASON [--replaced-by ID]`, `style
 unretire <id>`, `style copy <id> --guide NAME | --file FILE`. The owner's
 page for all of these is the Style chip of the audiobook page
 (`#<manuscript>/style:<level>`, `style_page.py`), the same functions with
@@ -1604,17 +1647,22 @@ exposes, where it is set, and the value you propose. Never a list, never
 prose for this part; the author tunes by row. The rows an interlocutor
 carries (a filter or lens carries the subset that applies):
 
-| Knob | Where | Proposed |
-|---|---|---|
-| Position essays | artifact `position`; suggested from what is on record | … |
-| Engaged essays | artifact `engaged`; `--engaged` adds per run | … |
-| Terms, tradition kind | artifact `[[terms]]` | … |
-| Terms, book kind (the author's mapping) | artifact `[[terms]]` with `reason` | … |
-| Corpus in scope / out of scope | artifact prose | … |
-| Sampling | `--max-terms` (book terms; tradition terms always shown), `--max-per-term`, `--seed` | 12 / 6 / fresh |
-| Scope of the run | `--file` (a chapter or a part opener) | whole book |
-| Locus honesty | `[sure]` / `[check]` on every finding | required |
-| Where the fixes land | one global filter per run, one beat per essay named | on the author's yes |
+- Position essays — Where: artifact `position`; suggested from what is on
+  record; Proposed: …
+- Engaged essays — Where: artifact `engaged`; `--engaged` adds per run;
+  Proposed: …
+- Terms, tradition kind — Where: artifact `[[terms]]`; Proposed: …
+- Terms, book kind (the author's mapping) — Where: artifact `[[terms]]` with
+  `reason`; Proposed: …
+- Corpus in scope / out of scope — Where: artifact prose; Proposed: …
+- Sampling — Where: `--max-terms` (book terms; tradition terms always shown),
+  `--max-per-term`, `--seed`; Proposed: 12 / 6 / fresh
+- Scope of the run — Where: `--file` (a chapter or a part opener); Proposed:
+  whole book
+- Locus honesty — Where: `[sure]` / `[check]` on every finding; Proposed:
+  required
+- Where the fixes land — Where: one global filter per run, one beat per essay
+  named; Proposed: on the author's yes
 
 For a FILTER the rows are: class, state (sequential) or registry
 (global), `summaries`, `profiles`, `cast`, the essays it runs on, the
@@ -1734,7 +1782,8 @@ as the rest of the reading — "the other critics carry the Recapitulation
 and Which Nothing as your position; same here?" — naming any file one
 critic carries and the others do not. When the author names a different
 position for one critic, ask once whether the change is for that critic
-or for all of them, and edit the other artifacts if it is for all. Ratified order of first use: Epictetus,
+or for all of them, and edit the other artifacts if it is for all. Ratified
+order of first use: Epictetus,
 then Becker, then Nietzsche, then Basilides; Plato waits for the author's
 rough comparison. The checked-in canonical copies live in
 `docs/interlocutors.md`, the lenses' pattern.
@@ -1954,7 +2003,15 @@ proposed for it (read to the author as prose and ratified before `filter
 add`) — never handed back as "outside the filter's concern" with nothing
 offered.
 
-**A partial push is recovered in three verbs, never by hand** (2026-09-06, the first italic-bearing essay on the Doc road): when `filter push` refuses because some of a run's forms are already out, run `filter unmark <essay> --force` (the tab is rebuilt from the pristine file and the written threads return to accepted — say that anything typed into the tab since the push is gone), then `doc pull <essay> --no-comments` (the rebuild checks the file out; a clean round trip clears it), then `filter push <essay>` writes them all. Paragraphs with italics or bold now anchor on the Doc road (filter-pass design §9.4); a form the markdown export cannot give back is taken out and reported, not left in the tab.
+**A partial push is recovered in three verbs, never by hand** (2026-09-06, the
+first italic-bearing essay on the Doc road): when `filter push` refuses because
+some of a run's forms are already out, run `filter unmark <essay> --force` (the
+tab is rebuilt from the pristine file and the written threads return to accepted
+— say that anything typed into the tab since the push is gone), then
+`doc pull <essay> --no-comments` (the rebuild checks the file out; a clean round
+trip clears it), then `filter push <essay>` writes them all. Paragraphs with
+italics or bold now anchor on the Doc road (filter-pass design §9.4); a form the
+markdown export cannot give back is taken out and reported, not left in the tab.
 
 **A chat verdict on a pushed proposal is NOT reachable by number.** Once
 `filter apply` has put the forms in the tab, `filter edits` lists nothing
@@ -2021,7 +2078,8 @@ REFUSES a finding naming a chapter the lens did not declare); then relay
 the findings as prose and hand verdicts to `lens review <n>`. `lens sweep
 <essay> [--native] [--only a,b] [--skip a,b] [--out DIR]` runs the roster
 in the ratified order with block A assembled once and cross-links
-findings whose quotes overlap across lenses. **Every finding reaches the Doc, and the tab is where it is ruled
+findings whose quotes overlap across lenses. **Every finding reaches the Doc,
+and the tab is where it is ruled
 (author ruling 2026-09-06).** A finding is a REWRITE whenever the payload
 suffices (a wrong word, a misstated credit, a dropped clause, a corrected
 pointer) and is staged as an old/new form; a footnote gist plants a
@@ -2050,7 +2108,8 @@ pointer lens carries six chapters); native is cents, the subagent road a
 fifth of a filter beat.
 **A lens file's Examples section is living evidence:
 when the author rules an example wrong or moves the line, edit the lens
-file at once and record the reasoning in authorlm afterward.** A filter cannot see any
+file at once and record the reasoning in authorlm afterward.** A filter cannot
+see any
 of this, because none of it is unit-local. Only after both passes
 does the reply say "verified", and it says which pass found what. The
 occasion for this rule: on 2026-09-06 a merged hierarchy.md was
@@ -2233,7 +2292,8 @@ The loop, per essay:
    verdicts (`list_filter_edits` / `triage_filter_edits`, or `filter
    triage <essay> --accept … --reject … --reason "…"` in the shell)
    remain available for a change the author wants to knock out before
-   looking, and are never required. **Take a rejection's reason in the author's own words,
+   looking, and are never required. **Take a rejection's reason in the author's
+   own words,
    verbatim.** It is the highest-value evidence the run produces: the
    next run of this filter on this essay is shown their reasons before
    it starts, which is most of what stops it proposing the same thing
@@ -2479,8 +2539,10 @@ the stitched file, counted in samples. Prints the path; `--json` prints
 the manifest matches the text.
 
 **The page — the author's surface, on the Mac and the phone.** The launch
-agent `com.nagarkar.authorlm.serve` keeps it running (`scripts/install-launch-agent.sh`;
-restart only with `launchctl kickstart -k gui/$(id -u)/com.nagarkar.authorlm.serve`,
+agent `com.nagarkar.authorlm.serve` keeps it running
+(`scripts/install-launch-agent.sh`;
+restart only with
+`launchctl kickstart -k gui/$(id -u)/com.nagarkar.authorlm.serve`,
 never `nohup`; if the agent is not loaded, ask the author to load it). That
 restart also deploys the page: at start, before the port opens, the server
 rebuilds `authorlm/audiobook_dist/` when it is older than its sources under
@@ -2512,7 +2574,8 @@ the one it opens on; links are `#<manuscript>/<stem>`): a card per paragraph
 chapter bar with **Generate remaining** (asks once, with the total
 cost) and **Stitch**, a sticky player that walks the chapter card by
 card ("walk on"), and **Refresh**, which exports what changed on disk
-and sweeps stale previews (it renders none). **The page never touches the Doc** (author's ruling
+and sweeps stale previews (it renders none). **The page never touches the Doc**
+(author's ruling
 2026-09-26: "gdoc edits are more tricky as is reconciliation. We can
 keep that in chat"): reconcile at session start or `doc pull` in chat
 writes the pulled tab to disk, and the page's **stale banner** ("Changed
@@ -2635,7 +2698,8 @@ to choose an ElevenLabs voice just to listen with Mac `say`.
    paragraphs, in a candidate voice, go through the ordinary verbs, per
    candidate: `audio cast set <role> --voice-id <id> --voice "<name>"`,
    `audio export`, `audio generate <stem> --remaining` (the printed cost
-   shown first, then `--live`), `audio stitch <stem>`, then copy or note the stitched file
+   shown first, then `--live`), `audio stitch <stem>`, then copy or note the
+   stitched file
    before the next candidate overwrites `audio/<stem>.<quality>.mp3`.
    Takes are keyed by text + voice + settings (§6 of the design), so every
    candidate's takes stay in `state/` and `audio/`: casting the winner
@@ -2678,7 +2742,8 @@ not list waits for a push.
 word's own sentence, in the voice of the section that says it, with each
 respelling substituted inline as the alias rule would — no dictionary
 push, about 150 characters per clip. Without `live=True` (`--live`) it
-states the cost, renders nothing and settles nothing. `authorlm workbench -m <manuscript>`
+states the cost, renders nothing and settles nothing.
+`authorlm workbench -m <manuscript>`
 (run in the background from Bash, like `triage-app`; it serves the page
 on a loopback port and opens the browser) is the same loop as a local
 page: every word, every voice that says it, a respelling box, Regenerate
@@ -2732,7 +2797,8 @@ audiobook folds it into the previous chapter. Use it to split a long essay into
 one file per section for editing (each new file starts with its existing `##`
 heading) without changing the printed book or the audio chapters.
 
-**Review notice.** `export pdf --notice "…"` adds a recipient line (e.g. "provided
+**Review notice.** `export pdf --notice "…"` adds a recipient line (e.g.
+"provided
 to X solely for …") in bold on the notice page and in every footer, beside the
 standard confidential wording; review PDFs only. `--file` also builds a one-off
 markdown file under the manuscript root that is not part of the book (an
@@ -2804,7 +2870,8 @@ gives that selection's tabs only. Text, styles, real footnotes, pictures, lists
 and tables are kept; what is not (an equation becomes its TeX, a nested list
 Google's own markers) is printed as a warning. Never build tabs by hand.
 
-- A page the book does not have: `--page PATH[:after=FILE|:before=FILE|:for=FILE]`,
+- A page the book does not have:
+  `--page PATH[:after=FILE|:before=FILE|:for=FILE]`,
   repeatable, for any markdown file under the manuscript folder. `for` stands
   in for a file of the book; a bare PATH goes first. It works for md, docx, epub
   and pdf too. Part I for a beta reader, with its own note in place of the
@@ -2931,17 +2998,76 @@ run the CLI via Bash:
   `<<old>>{{new}}` forms.
 - push: `authorlm doc push <file> -m <manuscript>` → prints the Doc URL;
   the file is now *checked out* (warn the author against local edits).
-  `doc push <file> --rebuild` rebuilds the whole tab. It is refused while any open comment anchors in the tab (2026-10-26: a rebuild after a "tab structure and export disagree" error orphaned four comments); settle or `doc resolve-comments` them first, and never reach for a rebuild to get past that error or a held paragraph.
-  `doc push` also refuses when the tab's text changed since the last push ("did not push; doc has changed. pull first"): pull, or `doc merge` when both sides moved. Every pull lists the open comments again under "Still open from earlier pulls", marking one whose anchor text is gone; resolve it once addressed.
-  **Held paragraphs** (it-e26a44f924be): a push holds back every changed paragraph (or table) an open comment is anchored in, pushes the rest, and prints "Held N paragraph(s)" with each comment's id, quote and content (`held` in the result). The local file keeps its new text and stays local ahead; a pull does not overwrite it. Address each held comment, then push again:
-  1. A change request: register the edit beside the comment with `doc propose <comment-id>` ({"old","new","note"}; the anchor stays). A question: answer in chat.
-  2. The author reviews in the margin; the next pull applies the verdict and closes the thread.
-  3. `doc push <file>` again: a held paragraph lands once no open comment is anchored in it. While a proposal is still pending in that paragraph, a push that changes it stops with "settle the thread first" (pull the verdict before pushing).
-  **Never rebuild a tab that carries margin comments; a rebuild orphans every anchor (author ruling 2026-10-17).** `doc push` holds back paragraphs that carry comments; address each comment and the author reviews, then push. On "changed both locally and in its tab", run `authorlm doc merge <file>` (three-way against the pushed base; writes `_drafts/<stem>.merged.md`, or `--out PATH`, and prints each conflict region's line) and settle its conflicts; never reach for `doc pull --force` first. After addressing a comment, `authorlm doc resolve-comments <id>...` resolves it with a receipt.
-  A push that stops with "tab structure and export disagree" names the first divergent paragraph; when Google's export joined two paragraphs with a hard line break (an illustration tag directly above a `[^XX]:` definition), it says where to add the blank line in the Doc.
-- diff: `authorlm doc diff <file>` prints base→Doc and base→local unified diffs and the three-way state (unchanged / local_ahead / doc_ahead / conflict). Read-only; run it before any merge or pull on a contested file.
-- outside revisions: `authorlm revise stage <file> --origin NAME < revisions.json` (a JSON list of {old, new, note, anchor_paragraph?}) puts them in the tab as pending forms and prints what was staged and what failed, with reasons; after the author rules in the tab, `authorlm revise resolve <file> --origin NAME` lands them (accepted / modified / declined, plus warnings).
-- **First draft, then forms (author rulings 2026-11-11).** A file becomes a *first draft* only when the author says so explicitly ("this is good as a first draft"), whether it was written ad hoc in chat or through the beat loop's brief and beats. The author's words: "that explicit condition from me that says the first draft is ready is important. Thereafter, we should have forms." Before that word, drafting and revising may edit the file and push it directly; list every change in the reply. **From that word on, every change to the file is a form**, so the author sees each change in isolation ("I'd rather see the forms in isolation so I know what is changing precisely"): draft each change as {old, new, note}, keep `old` to the smallest span that changes, stage with `revise stage <file> --origin <name>` (the forms show in the tab and on the Merge forms page), and land them with `revise resolve` once ruled. One producer's forms per tab at a time, and the file stays untouched until the resolve. A direct edit to a first draft happens only on the author's explicit word for that change. **Punctuation is the exception (author ruling 2026-11-11):** a punctuation fix or a ratified punctuation preference (the kind of quote mark, an added or removed comma or period, the right dash) is applied directly even after the first draft, then pushed, and listed in the reply; it never needs a form. A change to words is never punctuation. Never assume the first-draft word from praise ("pretty good as written" is not it): when unsure whether a file has it, ask. Record each file's first-draft date where the project keeps its status (for a manuscript under way, its project memory). Either way, `doc diff` first: a tab the author edited is pulled and read before anything is staged or pushed. Word slips found in the author's own edits (a typo) are staged as forms too, never fixed silently; punctuation slips follow the exception above and are listed in the reply.
+  `doc push <file> --rebuild` rebuilds the whole tab. It is refused while any
+  open comment anchors in the tab (2026-10-26: a rebuild after a "tab structure
+  and export disagree" error orphaned four comments); settle or
+  `doc resolve-comments` them first, and never reach for a rebuild to get past
+  that error or a held paragraph.
+  `doc push` also refuses when the tab's text changed since the last push ("did
+  not push; doc has changed. pull first"): pull, or `doc merge` when both sides
+  moved. Every pull lists the open comments again under "Still open from earlier
+  pulls", marking one whose anchor text is gone; resolve it once addressed.
+  **Held paragraphs** (it-e26a44f924be): a push holds back every changed
+  paragraph (or table) an open comment is anchored in, pushes the rest, and
+  prints "Held N paragraph(s)" with each comment's id, quote and content (`held`
+  in the result). The local file keeps its new text and stays local ahead; a
+  pull does not overwrite it. Address each held comment, then push again:
+  1. A change request: register the edit beside the comment with
+     `doc propose <comment-id>` ({"old","new","note"}; the anchor stays). A
+     question: answer in chat.
+  2. The author reviews in the margin; the next pull applies the verdict and
+     closes the thread.
+  3. `doc push <file>` again: a held paragraph lands once no open comment is
+     anchored in it. While a proposal is still pending in that paragraph, a push
+     that changes it stops with "settle the thread first" (pull the verdict
+     before pushing).
+  **Never rebuild a tab that carries margin comments; a rebuild orphans every
+  anchor (author ruling 2026-10-17).** `doc push` holds back paragraphs that
+  carry comments; address each comment and the author reviews, then push. On
+  "changed both locally and in its tab", run `authorlm doc merge <file>`
+  (three-way against the pushed base; writes `_drafts/<stem>.merged.md`, or
+  `--out PATH`, and prints each conflict region's line) and settle its
+  conflicts; never reach for `doc pull --force` first. After addressing a
+  comment, `authorlm doc resolve-comments <id>...` resolves it with a receipt.
+  A push that stops with "tab structure and export disagree" names the first
+  divergent paragraph; when Google's export joined two paragraphs with a hard
+  line break (an illustration tag directly above a `[^XX]:` definition), it says
+  where to add the blank line in the Doc.
+- diff: `authorlm doc diff <file>` prints base→Doc and base→local unified diffs
+  and the three-way state (unchanged / local_ahead / doc_ahead / conflict).
+  Read-only; run it before any merge or pull on a contested file.
+- outside revisions:
+  `authorlm revise stage <file> --origin NAME < revisions.json` (a JSON list of
+  {old, new, note, anchor_paragraph?}) puts them in the tab as pending forms and
+  prints what was staged and what failed, with reasons; after the author rules
+  in the tab, `authorlm revise resolve <file> --origin NAME` lands them
+  (accepted / modified / declined, plus warnings).
+- **First draft, then forms (author rulings 2026-11-11).** A file becomes a
+  *first draft* only when the author says so explicitly ("this is good as a
+  first draft"), whether it was written ad hoc in chat or through the beat
+  loop's brief and beats. The author's words: "that explicit condition from me
+  that says the first draft is ready is important. Thereafter, we should have
+  forms." Before that word, drafting and revising may edit the file and push it
+  directly; list every change in the reply. **From that word on, every change to
+  the file is a form**, so the author sees each change in isolation ("I'd rather
+  see the forms in isolation so I know what is changing precisely"): draft each
+  change as {old, new, note}, keep `old` to the smallest span that changes,
+  stage with `revise stage <file> --origin <name>` (the forms show in the tab
+  and on the Merge forms page), and land them with `revise resolve` once ruled.
+  One producer's forms per tab at a time, and the file stays untouched until the
+  resolve. A direct edit to a first draft happens only on the author's explicit
+  word for that change. **Punctuation is the exception (author ruling
+  2026-11-11):** a punctuation fix or a ratified punctuation preference (the
+  kind of quote mark, an added or removed comma or period, the right dash) is
+  applied directly even after the first draft, then pushed, and listed in the
+  reply; it never needs a form. A change to words is never punctuation. Never
+  assume the first-draft word from praise ("pretty good as written" is not it):
+  when unsure whether a file has it, ask. Record each file's first-draft date
+  where the project keeps its status (for a manuscript under way, its project
+  memory). Either way, `doc diff` first: a tab the author edited is pulled and
+  read before anything is staged or pushed. Word slips found in the author's own
+  edits (a typo) are staged as forms too, never fixed silently; punctuation
+  slips follow the exception above and are listed in the reply.
 - pull: `authorlm doc pull <file> -m <manuscript>` → normalizes the export,
   writes the file, collects; "clean round trip" means nothing changed.
   A pull also harvests every open Doc comment (no addressing prefix
@@ -3274,7 +3400,8 @@ footnote carries the source only (house style law, ratified
 what the gist names and nothing more. The proposed citation rule
 (verified sources only, unverified flags) was REJECTED by the author on
 2026-09-03: the anchor claim governs the draft, not the source
-discipline. The author reacts; build on the criticism and redraft in chat — no separate
+discipline. The author reacts; build on the criticism and redraft in chat — no
+separate
 LLM call, no revise verb. Their stated reasons are evidence
 (`review_suggestion`) when they state a principle, never by habit.
 **Companion footnote (ratified 2026-09-03):** while drafting an
@@ -3292,7 +3419,8 @@ file — first open tag is 1 — or an unambiguous gist excerpt); the CLI
 `footnote apply` / `explain apply <file> --tag N --text …` takes several
 pairs at once; with many, write them to a JSON list of `{tag, text,
 footnote?}` and run `footnote apply <file> --from-json PATH` (same
-semantics; not combined with `--tag`/`--text`). **Two roads, chosen by the file's checkout state
+semantics; not combined with `--tag`/`--text`). **Two roads, chosen by the
+file's checkout state
 (ratified 2026-09-03):**
 - **Not checked out** → direct apply. The tag becomes `[^label]` with
   `[^label]: …` appended after the file's last definition (series
@@ -3371,7 +3499,8 @@ asset), `youtube`, `audio` (the clip's own sound: `mute`, `duck` under the
 narration — e.g. a good score — or `full`, Collage only; default mute
 under the voice, full in a Collage), `voice` (`author`: the author speaks
 on camera in this cutaway — a recorded intro or outro; Collage only; its
-note is the script `export teleprompter` collects). A description generates; no description must point
+note is the script `export teleprompter` collects). A description generates; no
+description must point
 (`use:`/`youtube:`). Never put timeline timing in a tag. Every book export
 drops the tag lines and keeps every word of prose.
 
@@ -3433,7 +3562,8 @@ drops the tag lines and keeps every word of prose.
   `clip_ensure` (a dry run by default) shows the model, length, cost and the
   exact prompt and spends nothing. **Generate only after the author says yes
   to the stated cost:** `clip ensure <key> --generate` (`--force` past a
-  cap, named when it stops; it prints the cap it passed) starts a job; `clip job <id>` / `clip_job` polls and downloads the
+  cap, named when it stops; it prints the cap it passed) starts a job;
+  `clip job <id>` / `clip_job` polls and downloads the
   take (the first take is chosen). The author chooses takes (in podlm's
   gallery or in chat); record it with `clip pick <key> --take NN` /
   `clip_pick`, never on your own. `clip attach` / `clip_attach` brings in a
@@ -3482,8 +3612,10 @@ the function), with the expected behavior. **The issue carries no
 private information:** no manuscript prose, no quotes from the author,
 margin comments or replies, no comment or thread ids, no file names of
 essays. The agent that fixes it reads the repro from the record, and its
-PR closes the issue. When the record is closed or dismissed, close the issue with the same outcome (no private text in
-the closing comment either). Mention the filed task and its issue link once and move on; the
+PR closes the issue. When the record is closed or dismissed, close the issue
+with the same outcome (no private text in
+the closing comment either). Mention the filed task and its issue link once and
+move on; the
 queue lives in `list_improvements` / `authorlm improve list`, and must
 never bleed into briefings or guidance about the writing. To settle:
 `resolve_improvement` — `propose` is for the fixing agent (fix summary +
@@ -3491,12 +3623,41 @@ encoded test), `close` only after the author confirms, `dismiss` needs
 their reason verbatim.
 
 ## Analyze my edits (the rules hiding in the author's changes)
-When the author says "analyze my edits", "analyze my accepts", "what did I change" or anything like it (author ruling 2026-11-11: "check what I edited/changed from your suggested forms, and evaluate what you think is the underlying reason or rule. Often, there are generic rules hiding and your job is to detect them."):
-1. **Gather every verdict, from every surface.** The Merge forms page's record (`/api/forms` method `list` on the audiobook server: each form's `ruling.verdict` is accept, edit or decline, and `ruling.text` is the author's own version when they edited), margin verdicts and modified acceptances on the Doc road (the pull report, `doc threads`), lens, filter and critique edits (`filter edits`, `lens findings`, `critique list --decided`), and edits the author made straight in a tab or on disk (`doc diff`, `authorlm diff`, `history list`). Count them: accepted as written, edited, declined, not yet ruled.
-2. **Diff every edit against the proposal**, word by word, and read each in its context (the paragraph, the speaker, the parable). Accepts matter too: what was taken unchanged shows what already works.
-3. **Look for the rule, not the instance.** Group the edits by what the author did (plainer, warmer, shorter, a value named outright, a word swapped for the real concept, a causal link added, a dismissive word removed) and ask why: what general principle would produce every edit in the group? Two or more instances make a candidate rule; one is a note. Say where my drafting is weakest (where the edits cluster) and where it is trusted (what was accepted untouched).
-4. **Weigh each candidate against the ratified law** (`get_style`) and the validated beliefs: a candidate that contradicts a law is a ruling the author has to make, never a silent override; one that refines a law is put as the refined wording.
-5. **Report**: the counts, then each candidate rule in one plain sentence, with the instances quoted (proposal and the author's version), then the conflicts. Each candidate is offered for ratification as style law (`style add` only on the author's word, their reasons verbatim in `--notes`); nothing becomes law by being detected. Slips in the author's own text are listed separately: word slips (typos) are staged as forms, and punctuation slips are fixed directly under the punctuation exception and listed.
+When the author says "analyze my edits", "analyze my accepts", "what did I
+change" or anything like it (author ruling 2026-11-11: "check what I
+edited/changed from your suggested forms, and evaluate what you think is the
+underlying reason or rule. Often, there are generic rules hiding and your job is
+to detect them."):
+1. **Gather every verdict, from every surface.** The Merge forms page's record
+   (`/api/forms` method `list` on the audiobook server: each form's
+   `ruling.verdict` is accept, edit or decline, and `ruling.text` is the
+   author's own version when they edited), margin verdicts and modified
+   acceptances on the Doc road (the pull report, `doc threads`), lens, filter
+   and critique edits (`filter edits`, `lens findings`,
+   `critique list --decided`), and edits the author made straight in a tab or on
+   disk (`doc diff`, `authorlm diff`, `history list`). Count them: accepted as
+   written, edited, declined, not yet ruled.
+2. **Diff every edit against the proposal**, word by word, and read each in its
+   context (the paragraph, the speaker, the parable). Accepts matter too: what
+   was taken unchanged shows what already works.
+3. **Look for the rule, not the instance.** Group the edits by what the author
+   did (plainer, warmer, shorter, a value named outright, a word swapped for the
+   real concept, a causal link added, a dismissive word removed) and ask why:
+   what general principle would produce every edit in the group? Two or more
+   instances make a candidate rule; one is a note. Say where my drafting is
+   weakest (where the edits cluster) and where it is trusted (what was accepted
+   untouched).
+4. **Weigh each candidate against the ratified law** (`get_style`) and the
+   validated beliefs: a candidate that contradicts a law is a ruling the author
+   has to make, never a silent override; one that refines a law is put as the
+   refined wording.
+5. **Report**: the counts, then each candidate rule in one plain sentence, with
+   the instances quoted (proposal and the author's version), then the conflicts.
+   Each candidate is offered for ratification as style law (`style add` only on
+   the author's word, their reasons verbatim in `--notes`); nothing becomes law
+   by being detected. Slips in the author's own text are listed separately: word
+   slips (typos) are staged as forms, and punctuation slips are fixed directly
+   under the punctuation exception and listed.
 
 ## Default style law (ratified 2026-11-12)
 
@@ -3505,7 +3666,8 @@ one valid form, every manuscript starts with a decided one: the defaults in
 `authorlm/library/style-defaults.toml`, read in place as the LOWEST layer of
 every file's effective guide (`authorlm style show <file>` marks them
 `workspace default`; `authorlm style guides` and `get_style` without a file
-list them with any law that displaces each). Filters and drafting follow them like any
+list them with any law that displaces each). Filters and drafting follow them
+like any
 law. The defaults, by key:
 
 - `serial-comma`: always ("truth, beauty, and goodness").
@@ -3551,7 +3713,8 @@ do all three in the same turn:
    aspect, the exact statement (the author's words preferred), and the
    SCOPE. Scope heuristic: the house style (root guide) when the
    instruction is about the author's prose generally; the part-level
-   guide (e.g. "Essay Laws", the essays' guide, named "Part II essays — modern English" until 2026-11-25) when it belongs to that
+   guide (e.g. "Essay Laws", the essays' guide, named "Part II essays — modern
+   English" until 2026-11-25) when it belongs to that
    register; a file-level element (`style add … --file <essay>`) only
    when it is about this one essay's voice. Name the recommended guide
    explicitly, and never ratify silently — the author's one-word answer
@@ -3606,13 +3769,30 @@ do all three in the same turn:
 
 ## Rulings
 
-- Every mention of a ruling in a message links inline to the document that records it: a markdown link whose target is the absolute path of the rulings file, or the full URL of its Doc tab, on the ruling's id, for example `[R2](/Users/nagarkar/workspace/repos/<repo>/<path>/rulings.md)`. A ruling named without its link is a claim the owner cannot check. Standard for every repo skill: metalm `guidelines/requirements.md`, "Capturing owner input" (owner).
-- In AuthorLM a project's rulings live in `<manuscript>/_drafts/<project>-rulings.md` (for example `recap-five-rulings.md`, `recap-one-rulings.md`, `papers-conflicts.md`) or in the Doc's `<project>_rulings.md` tab; link whichever holds the ruling.
+- Every mention of a ruling in a message links inline to the document that
+  records it: a markdown link whose target is the absolute path of the rulings
+  file, or the full URL of its Doc tab, on the ruling's id, for example
+  `[R2](/Users/nagarkar/workspace/repos/<repo>/<path>/rulings.md)`. A ruling
+  named without its link is a claim the owner cannot check. Standard for every
+  repo skill: metalm `guidelines/requirements.md`, "Capturing owner input"
+  (owner).
+- In AuthorLM a project's rulings live in
+  `<manuscript>/_drafts/<project>-rulings.md` (for example
+  `recap-five-rulings.md`, `recap-one-rulings.md`, `papers-conflicts.md`) or in
+  the Doc's `<project>_rulings.md` tab; link whichever holds the ruling.
 
 ## Merging
 
-- Standing authorization (owner, 2026-10-25): this repo has one owner, so the agent merges its own PR once the pre-commit hooks and the test suite pass. It still waits for the owner's word on a PR that changes a rule marked `(owner)` or a metalm guideline, and on one whose first run spends money or migrates live data. A purely additive schema change (a nullable column, a new table or index, no existing row changed) is not a live-data migration and does not wait; one that rewrites, moves or drops existing rows or columns does.
-- Revisit trigger: when this repo gets a second contributor, a second user, or runs as a shared service, stop merging on this authorization and ask the owner to update this section.
+- Standing authorization (owner, 2026-10-25): this repo has one owner, so the
+  agent merges its own PR once the pre-commit hooks and the test suite pass. It
+  still waits for the owner's word on a PR that changes a rule marked `(owner)`
+  or a metalm guideline, and on one whose first run spends money or migrates
+  live data. A purely additive schema change (a nullable column, a new table or
+  index, no existing row changed) is not a live-data migration and does not
+  wait; one that rewrites, moves or drops existing rows or columns does.
+- Revisit trigger: when this repo gets a second contributor, a second user, or
+  runs as a shared service, stop merging on this authorization and ask the owner
+  to update this section.
 
 ## Filter evals (`tests/test_filter_eval.py`)
 A filter eval measures how well a model applies a filter to a frozen text,
