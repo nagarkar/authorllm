@@ -67,6 +67,10 @@ class SessionEngine:
         self.active: set[str] = set()
         self.overlaps: list[str] = []
         self.gates: dict[str, threading.Event] = {}
+        # A redo of a label waits here until the test sets it, so the test
+        # sees the redo's job while it runs (an instant reply can finish the
+        # job before the page reads it back).
+        self.redo_gates: dict[str, threading.Event] = {}
         self.reasons: dict[str, str] = {}
         # A discussion of these labels revises the form; talk_reasons are
         # a words-only reply's reason (a principle flagged there).
@@ -104,6 +108,9 @@ class SessionEngine:
         try:
             if gate is not None and kind == "Unit":
                 gate.wait(10)
+            redo_gate = self.redo_gates.get(label)
+            if redo_gate is not None and kind == "Redo":
+                redo_gate.wait(10)
         finally:
             with self.lock:
                 self.active.discard(session)
@@ -505,12 +512,14 @@ def test_no_concurrent_use_of_one_session() -> None:
     with fresh_world() as (ws, _root):
         iid = to_filters(ws)
         gate = ENGINE.gates["p2"] = threading.Event()
+        redo_gate = ENGINE.redo_gates["p1"] = threading.Event()
         try:
             page(ws, "propose", id=iid)
             jobs.wait(next(j for j in all_jobs(ws, iid) if j["method"] == "propose")["id"], 10)
             v = page(ws, "act", id=iid, label="p1", action="redo", blurbs=["shorter"])
             check("the author's redo of p1 is not held by the draft",
-                  v["job"]["method"] == "act")
+                  (v["job"] or {}).get("method") == "act", v["job"])
+            redo_gate.set()
             jobs.wait(v["job"]["id"], 10)
             redo = ENGINE.sends("p1", "Redo")[-1]
             draft = ENGINE.sends("p2")[0]
@@ -519,6 +528,7 @@ def test_no_concurrent_use_of_one_session() -> None:
                   redo["ref"] == ENGINE.sends("p1")[0]["session"]
                   and draft["ref"] is None and redo["session"] != draft["session"])
         finally:
+            redo_gate.set()
             gate.set()
         settle(ws, iid)
         check("no session was in two turns at once", not ENGINE.overlaps,
