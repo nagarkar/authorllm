@@ -3806,5 +3806,9 @@ pass policy, the expected passages), the frozen text, `recordings/` and
   `--live`, which is billed for what changed: state the cost and get a yes
   first.
 - With no flag it is offline and replays; a changed filter is one SKIP line.
+  Offline, a model's verdict is printed and never fails the suite.
+- From a worktree, set `AUTHORLM_ENV` to the main checkout's `authorlm/.env`:
+  a worktree has no `.env`, so every case skips and a `--live` run calls
+  nothing.
 - `--override` calls the API whatever the recordings say (a second run for a
   BORDERLINE verdict).
