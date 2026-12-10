@@ -1098,6 +1098,12 @@ The migration verbs (docs/extraction-redesign.md §5, §9 phase 5): backup, migr
 
 The redesigned extraction's payload (docs/extraction-redesign.md §4.2, §4.3, §9 phase 1): `extraction.assemble` and `authorlm extract <file>`.
 
+## `tests.test_filter_eval`
+
+`authorlm/tests/test_filter_eval.py`
+
+Filter evals: how well a model applies a filter to a frozen text.
+
 ## `tests.test_filter_library`
 
 `authorlm/tests/test_filter_library.py`
