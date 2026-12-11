@@ -328,6 +328,13 @@ def run(db: Database, manuscript: dict, files: list[str],
         if law:
             quote_laws[rel] = law
         for row in changes._rows(text, found, wanted):
+            # A paragraph within the reading-grade ceiling is information
+            # only (lint.check_reading_grade marks it "info"): nothing to
+            # do, so no card (owner, 2026-12-11: "most of them are not
+            # actionable because they just say reading grade"). Only one
+            # above the ceiling (a warning) is a finding here.
+            if row.get("code") == "reading-grade" and row.get("severity") == "info":
+                continue
             rule = _page_rule(row)
             fid = finding_id(rule, rel, row)
             if fid in skip:
