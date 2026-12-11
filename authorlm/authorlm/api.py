@@ -6911,9 +6911,56 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
             db.update("doc_threads", t["id"], {"state": "withdrawn"})
             result["failed"].append(
                 (rev, reasons.get(t["id"], "not written")))
+    if len(written_ids) < len(rows):
+        _pair_failed_forms(db, manuscript, rel,
+                           [t for _, _, t in rows
+                            if t["id"] not in written_ids],
+                           service, docs_service, result)
     result["url"] = wrote["url"]
     result["warnings"] += _held_warnings(rel, wrote.get("level") or {})
     return result
+
+
+def _pair_failed_forms(db: Database, manuscript: dict, rel: str,
+                       failed: list[dict], service, docs_service,
+                       result: dict) -> None:
+    """A form and its record are written together or not at all
+    (nagarkar/authorllm#639). A revision that failed AFTER its form
+    reached the tab (an insertion the export proof could not read back
+    is left there) has had its record closed: take that form out in
+    place, keeping the old text, and if it still stands, open its record
+    again as `written` and say so, so the tab never holds a form with no
+    record."""
+    from . import gdocs
+
+    def lone() -> list[tuple[dict, dict]]:
+        marked = gdocs.tab_marked_markdown(db, manuscript, rel, service,
+                                           docs_service).get("marked") or ""
+        forms = gdocs.unpaired_forms(db, manuscript, rel, marked)["forms"]
+        out = []
+        for t in failed:
+            old = t["proposed_old"] or ""
+            f = next((f for f in forms if f["old"] == old and (
+                old or f["new"] == t["proposed_new"])), None)
+            if f is not None:
+                forms.remove(f)
+                out.append((t, f))
+        return out
+
+    stray = lone()
+    if not stray:
+        return
+    gdocs.settle_forms_in_tab(
+        db, manuscript, rel,
+        [{"old": f["old"], "new": f["new"], "keep": "old"}
+         for _, f in sorted(stray, key=lambda p: p[1]["start"])],
+        docs_service, record_base=False)
+    for t, _ in lone():
+        db.update("doc_threads", t["id"], {"state": "written"})
+        result["warnings"].append(
+            f"{rel}: a form that failed its check could not be taken back "
+            f"out of the tab, so its record stays open with it: "
+            f"«{(t['proposed_new'] or '')[:70]}»")
 
 
 def _held_warnings(rel: str, pushed: dict) -> list[str]:
@@ -7447,21 +7494,43 @@ def outstanding_revisions(db: Database, manuscript: dict,
 
 
 def withdraw_revisions(db: Database, manuscript: dict, file: str,
-                       origin: str) -> list[dict]:
-    """Take back every revision `origin` has out on `file`: its `written`
-    threads there are closed as `withdrawn`, and each is returned as
-    `{"id", "old", "new", "note"}` in staging order (`[]` when none).
-    Another producer's threads are left alone. Only an unknown file or
-    an empty `origin` raises.
+                       origin: str, service, docs_service) -> list[dict]:
+    """Take back every revision `origin` has out on `file`, form and
+    record together (nagarkar/authorllm#639): each form is taken out of
+    the tab in place, keeping the old text (no rebuild, so no margin
+    comment is lost), and only a thread whose form is then gone from the
+    tab is closed as `withdrawn`. A form that could not be taken out
+    keeps its record `written`, so the two never part; it is left out of
+    the list returned. Returns `{"id", "old", "new", "note"}` per thread
+    withdrawn, in staging order (`[]` when none). Another producer's
+    threads and forms are left alone. Only an unknown file or an empty
+    `origin` raises. The local file is not touched: it never took the
+    forms."""
+    from . import gdocs
 
-    The forms are still in the tab. The local file never took them, so
-    it is the settled text: the caller rebuilds the tab from it with
-    `gdocs.push_doc`, which the withdrawn threads no longer hold."""
     origin = _caller_name(origin)
     rel = _resolve_relpath(manuscript, file)
+    mine = _external_threads(db, manuscript["id"], rel, origin)
+    if not mine:
+        return []
+    gdocs.settle_forms_in_tab(
+        db, manuscript, rel,
+        [{"old": t.get("proposed_old") or "",
+          "new": t.get("proposed_new") or "", "keep": "old"}
+         for t in sorted(mine, key=lambda t: (loads(t.get("metadata"), {})
+                                               or {}).get(
+                                                   "anchor_paragraph") or 0)],
+        docs_service, record_base=False)
+    marked = gdocs.tab_marked_markdown(db, manuscript, rel, service,
+                                       docs_service).get("marked") or ""
+    still = gdocs.unpaired_forms(db, manuscript, rel, marked)["records"]
+    still_ids = {r["id"] for r in still}
     gone = []
     with db.transaction():
-        for t in _external_threads(db, manuscript["id"], rel, origin):
+        for t in mine:
+            if t["id"] not in still_ids:
+                # Its form still stands in the tab: the record stays too.
+                continue
             db.update("doc_threads", t["id"], {"state": "withdrawn"})
             gone.append({"id": t["id"], "old": t.get("proposed_old"),
                          "new": t.get("proposed_new"),
