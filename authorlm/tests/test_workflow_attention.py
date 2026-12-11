@@ -184,9 +184,26 @@ def test_page_shows_the_check() -> None:
           '"brief_check": attention.check(' in Path(workflow_page.__file__).read_text())
 
 
+def test_turn_end_pings() -> None:
+    """The owner, 2026-12-11: "a little ping or something like that so I
+    know to go back to the tab and continue" (web/audiobook/src/ping.ts)."""
+    src = (WEB / "Workflows.tsx").read_text()
+    ping = (WEB / "ping.ts").read_text()
+    app = (WEB / "App.tsx").read_text()
+    check("the page pings when its running job gives way to a done or failed one",
+          "lastJob.current" in src and "ping(job?.id !== was.id" in src)
+    check("the ping chimes, marks the tab title and notifies when chosen",
+          "function chime" in ping and "function markTitle" in ping
+          and "new Notification(" in ping)
+    check("the choice is kept in browser storage, sound by default",
+          'PING_KEY = "authorlm.wf.ping"' in ping and 'return m === "off" || m === "notify" ? m : "sound"' in ping)
+    check("the settings menu offers it on the Workflows page",
+          "Ping when ready" in app and "<WorkflowPingPicker />" in app)
+
+
 def main() -> None:
     for t in (test_brief_check_stops_the_next_turn, test_landing_moves_what_was_seen,
-              test_notes_and_verbs, test_page_shows_the_check):
+              test_notes_and_verbs, test_page_shows_the_check, test_turn_end_pings):
         print(t.__name__)
         t()
     print(f"{PASSED} checks passed")

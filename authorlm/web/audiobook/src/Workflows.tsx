@@ -7,6 +7,8 @@ import { EDIT_RULE, applyEdit, backspace, deleteRange, forwardDelete, hasReserve
 import type { Edited } from "./formMarks";
 import { Lint } from "./Lint";
 import { markdownToHtml } from "./markdown";
+import { ping, pingMode, setPingMode } from "./ping";
+import type { PingMode } from "./ping";
 
 // Mirrors workflow_page.dispatch (authorlm/workflow_page.py): the per-essay
 // editing workflow (docs/plans/filter-lens-consolidation.md §11.9). Each
@@ -563,6 +565,22 @@ const VOICE_KEY = "authorlm.workflowVoice";
 const BROWSER = "browser";
 const VOICE_EVENT = "authorlm-workflow-voice";
 const workflowVoice = () => recall(VOICE_KEY);
+
+// Whether a model turn's end pings (ping.ts): a personal setting, kept in
+// browser storage (`authorlm.wf.ping`).
+export function WorkflowPingPicker() {
+  const [mode, setMode] = useState<PingMode>(pingMode());
+  const denied = mode === "notify" && typeof Notification !== "undefined" && Notification.permission === "denied";
+  return <>
+    <select className="voice-pick" value={mode} aria-label="Ping when a turn is ready"
+      onChange={e => { const m = e.target.value as PingMode; setPingMode(m); setMode(m); }}>
+      <option value="sound">Sound</option>
+      <option value="notify">Sound and notification</option>
+      <option value="off">Off</option>
+    </select>
+    {denied && <span className="muted"> Notifications are blocked for this site in the browser's settings.</span>}
+  </>;
+}
 
 export function WorkflowVoicePicker({ manuscript }: { manuscript: string }) {
   const [voices, setVoices] = useState<{ current: string; choices: string[]; missing: string[] } | null>(null);
@@ -1847,6 +1865,19 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
     const t = window.setInterval(() => { void loadView(); }, 2000);
     return () => { window.clearInterval(t); void loadOv(); };
   }, [jobRunning, loadView, loadOv]);
+  // A model turn that ends while the author waits pings them (ping.ts):
+  // seen as the instance's running job giving way to a done or failed one.
+  const lastJob = useRef<{ id: string; instance: string } | null>(null);
+  useEffect(() => {
+    const job = view?.job;
+    const inst = view?.instance.id || "";
+    const was = lastJob.current;
+    if (job?.state === "running") { lastJob.current = { id: job.id, instance: inst }; return; }
+    lastJob.current = null;
+    if (was && was.instance === inst)
+      ping(job?.id !== was.id || job?.state !== "failed",
+           `${(view?.instance.file || "").replace(/\.md$/, "")}: ${job?.method || "the turn"} ${job?.state === "failed" ? "stopped" : "is ready"}`);
+  }, [view]);
   // While the next filter section is drafted ahead, look now and then, so
   // the progress line says when it is ready.
   const drafting = !jobRunning && view?.ahead?.state === "drafting";

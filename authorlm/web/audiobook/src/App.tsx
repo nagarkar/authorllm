@@ -5,7 +5,7 @@ import { chapterHash, loadDraft, loadTime, parseChapterHash, retryUrl, saveDraft
 import { recall, remember } from "./remember";
 import { VoicePicker } from "./ListenVoice";
 import { deveditTransport, formsTransport, request, runsTransport, setManuscript, styleTransport, workbenchTransport, workflowTransport } from "./transport";
-import { Workflows, WorkflowVoicePicker, parseRoute, routeItem } from "./Workflows";
+import { Workflows, WorkflowPingPicker, WorkflowVoicePicker, parseRoute, routeItem } from "./Workflows";
 import { StyleLaws } from "./StyleLaws";
 import { Workbench } from "./Workbench";
 import { DevEdit } from "./DevEdit";
@@ -430,6 +430,7 @@ export function App() {
                 {mode === "chapters" && <button className="btn" onClick={() => openNarration("voices")}>🎙 Narration voices: paid, ElevenLabs</button>}
                 {(mode === "forms" || mode === "devedit") && <label className="pop-row"><span>Listen voice</span><VoicePicker manuscript={ms} /></label>}
                 {mode === "workflows" && <label className="pop-row"><span>Listen voice</span><WorkflowVoicePicker manuscript={ms} /></label>}
+                {mode === "workflows" && <label className="pop-row"><span>Ping when ready</span><WorkflowPingPicker /></label>}
                 <VolumeSlider />
                 {account && <div className="pop-note">{fmt(account.remaining)} ElevenLabs characters left</div>}
               </div>
