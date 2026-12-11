@@ -236,6 +236,11 @@ def the_actions_follow_the_rule(root: Path) -> None:
           == {"a.md": "curly", "b.md": "curly"})
     check("lint writes nothing",
           before == {p: (ms / p).read_text() for p in ("a.md", "b.md")})
+    grade = _lint(ws, "run", files=["a.md", "b.md"], rules=["reading-grade"])
+    check("a paragraph within the reading-grade ceiling is no card (owner, "
+          "2026-12-11: \"most of them are not actionable\")",
+          not any(g["rule"] == "reading-grade" for g in grade["groups"]),
+          grade["groups"])
 
     styles.add_element(db, manuscript["id"], "formatting",
                        "Straight quotation marks throughout.", file="b.md")
