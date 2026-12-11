@@ -404,7 +404,7 @@ def cmd_workflow(args):
             _print(args, inst, _show_lines(db, inst))
         elif verb == "filters":
             inst = core.get_instance(db, manuscript, args.instance)
-            order = context.standard_order()
+            order = context.filter_order(manuscript)
             if args.set is not None:
                 inst = core.set_filters(db, inst, args.set.split(","), order)
             _print(args, {"filters": inst["filters"],

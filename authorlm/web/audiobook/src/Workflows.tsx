@@ -130,7 +130,7 @@ interface View {
   blurbs: Blurb[]; supported_tags: string[];
   letter: Letter; recommendations: { asked: boolean; items: Rec[]; text: string };
   walk?: Walk; wrapup?: { drafted: boolean; items: Unit[]; principles: { words: string; scope: string }[]; text: string };
-  checklist?: { passes: { name: string; stage: string; ticked: boolean; why: string; letter?: { needed: boolean; reason: string } }[]; confirmed: boolean; audiobook: boolean; revised_here?: boolean };
+  checklist?: { passes: { name: string; stage: string; ticked: boolean; why: string; summary?: string; letter?: { needed: boolean; reason: string } }[]; confirmed: boolean; audiobook: boolean; revised_here?: boolean };
   principles: Decision[]; skipped: Decision[]; promotions: Promotions;
   unplaced?: { label: string; kind: string; text: string }[]; lint?: LintRun | null;
   turns: { seq: number; step: string; unit_label: string; action: string; reason: string }[];
@@ -1714,12 +1714,12 @@ function Checklist({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
   const here = v.instance.step === "filters";
   return <div className="card">
     <div className="card-head"><span>Filter passes</span>{c.confirmed && <span className="state done">chosen</span>}</div>
-    <p className="muted">Ticking only includes a pass; they always run in this standard order.</p>
+    <p className="muted">Ticking only includes a pass; they always run in this order. This manuscript's own filters run after the claim passes and before the line and copy passes.</p>
     {c.revised_here && <p className="wf-revised-line">The letter was revised here: its passes re-tick this list, and the passes you choose now apply only to the units still ahead.</p>}
     {c.passes.map(p => <div key={p.name} className="wf-check">
       <label><input type="checkbox" checked={!!ticks[p.name]} disabled={!here || busy}
         onChange={e => setTicks(t => ({ ...t, [p.name]: e.target.checked }))} /> <b>{p.name}</b></label>
-      <span className="muted">{p.why}</span></div>)}
+      <span className="muted">{p.stage === "manuscript" && p.summary ? `${p.summary} (${p.why})` : p.why}</span></div>)}
     {here && <button className="pill on" disabled={busy} onClick={() => void run("filters", { names: c.passes.filter(p => ticks[p.name]).map(p => p.name) })}>
       {c.confirmed ? "Change the selection" : "Use these passes"}</button>}
   </div>;

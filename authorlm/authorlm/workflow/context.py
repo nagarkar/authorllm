@@ -107,6 +107,64 @@ def standard_order() -> list[str]:
     return [o for o in order if isinstance(o, str)]
 
 
+# The manuscript's own filters (`authorlm filter`: its `_filters/` and the
+# shared filter library it sees) are on the filter step too: the author
+# knows the manuscript, so its filters are offered with the standard
+# passes (owner: "We know what the manuscript is, so we should be able to
+# get that list and put it in there"). They start unticked and run after
+# the passes on what a sentence claims and before the line and copy
+# passes, so the sentence-level passes tidy what they change. A name that
+# is also a standard pass is the standard pass.
+MANUSCRIPT_FILTERS_BEFORE = "plain-reader"
+
+
+def manuscript_filters(manuscript: dict | None) -> list[dict]:
+    """The manuscript's own filters as {name, summary, source}, without
+    the standard passes' names and without a malformed one."""
+    if not manuscript:
+        return []
+    from .. import filters
+    std = set(standard_order())
+    try:
+        listed = filters.list_filters(manuscript)
+    except OSError:
+        return []
+    return [{"name": f["name"], "summary": f["summary"], "source": f["source"]}
+            for f in listed if not f.get("error") and f["name"] not in std]
+
+
+def filter_order(manuscript: dict | None = None) -> list[str]:
+    """`standard_order()` with the manuscript's own filters in their place
+    (before `MANUSCRIPT_FILTERS_BEFORE`, else at the end)."""
+    order = standard_order()
+    own = [f["name"] for f in manuscript_filters(manuscript)]
+    at = (order.index(MANUSCRIPT_FILTERS_BEFORE)
+          if MANUSCRIPT_FILTERS_BEFORE in order else len(order))
+    return order[:at] + own + order[at:]
+
+
+def filter_text(manuscript: dict | None, name: str) -> str | None:
+    """A chosen filter's text: the workflow library's pass, else the
+    manuscript's own filter (its prompt, front matter left off)."""
+    text = _read(library_dir() / "filters" / f"{name}.md")
+    if text is not None or not manuscript:
+        return text
+    from .. import filters
+    try:
+        meta, body = filters.load_filter(manuscript, name)
+    except (LookupError, ValueError, OSError):
+        return None
+    if meta.get("prelude"):
+        # Outside a workflow a prelude turn writes this filter's registry
+        # first; here the whole essay is in the session, so the engine
+        # draws the registry from it once and keeps to it for every unit.
+        body = ("(In this workflow no separate prelude runs: where this "
+                "filter refers to its prelude or registry, draw that registry "
+                "from the whole essay in this session before the first unit, "
+                "and hold every unit to the same one.)\n\n" + body)
+    return body
+
+
 def _block(name: str, text: str | None, **extra) -> dict:
     return {"name": name, "text": text or "", "missing": text is None, **extra}
 
@@ -141,7 +199,7 @@ def standing_context(db: Database, manuscript: dict, instance: dict,
     if instance["step"] in core.FILTER_PHASE and instance["filters"]:
         parts, missing = [], []
         for name in instance["filters"]:
-            text = _read(lib / "filters" / f"{name}.md")
+            text = filter_text(manuscript, name)
             if text is None:
                 missing.append(name)
             else:

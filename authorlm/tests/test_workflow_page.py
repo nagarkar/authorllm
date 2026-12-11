@@ -36,7 +36,7 @@ os.environ["AUTHORLM_CLIENT"] = "none"
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from authorlm import audiobook_server, workflow_page  # noqa: E402
+from authorlm import audiobook_server, filters, workflow_page  # noqa: E402
 from authorlm.cli import main as cli_main  # noqa: E402
 from authorlm.workflow import context, contract  # noqa: E402
 
@@ -223,18 +223,24 @@ def world():
         lib.mkdir()
         (lib / "charter.md").write_text("You are the author's partner.")
         (lib / "order.toml").write_text(ORDER)
-        saved = os.environ.get(context.LIBRARY_ENV)
+        # The shared filter library is the manuscript's too, so the filter
+        # step would list it (context.manuscript_filters): an empty one
+        # here, and a test adds a manuscript filter where it needs one.
+        (tmp / "filter-lib").mkdir()
+        saved = {k: os.environ.get(k) for k in (context.LIBRARY_ENV, filters.LIBRARY_ENV)}
         os.environ[context.LIBRARY_ENV] = str(lib)
+        os.environ[filters.LIBRARY_ENV] = str(tmp / "filter-lib")
         try:
             with contextlib.redirect_stdout(io.StringIO()):
                 cli_main(["--workspace", str(ws), "init", "--name", "MS",
                           "--path", str(root), "--extraction", "off"])
             yield str(ws), root
         finally:
-            if saved is None:
-                os.environ.pop(context.LIBRARY_ENV, None)
-            else:
-                os.environ[context.LIBRARY_ENV] = saved
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 def call(ws: str, method: str, **params):
