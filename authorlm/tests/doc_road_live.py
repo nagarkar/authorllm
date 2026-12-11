@@ -26,6 +26,7 @@ import sys
 import tempfile
 import time
 import traceback
+import uuid
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -39,7 +40,8 @@ from authorlm import threads as th  # noqa: E402
 from authorlm.cli import main as cli_main  # noqa: E402
 
 import test_doc_road_failures as F  # noqa: E402
-from _doc_freshness import DOC_PREFIX, DOC_TAB, LOG  # noqa: E402
+from _doc_freshness import (BUSY_MAX, BUSY_PREFIX, DOC_PREFIX, DOC_TAB,  # noqa: E402
+                            LOG, parse_busy, read_doc_lines)
 
 CACHE = HERE / "doc_cache"
 FIXTURE = CACHE / "fixture_doc.json"
@@ -134,10 +136,13 @@ def fixture_doc(svc) -> str:
     return got["id"]
 
 
-def stamp(docs, doc_id: str, when: str) -> None:
+def stamp(docs, doc_id: str, when: str, busy: str = "") -> None:
     """The recording time on one line, `Last recorded: <when>`, in the
     fixture Doc's own `fake-log` tab (created at the root once). No
-    scenario reads that tab: it is not a manuscript file."""
+    scenario reads that tab: it is not a manuscript file. `busy` adds the
+    line `Recording since: <time> on run <id>` while a recording runs
+    (`_doc_freshness`: no other run starts one meanwhile); a stamp
+    without it ends the recording."""
     got = docs.documents().get(documentId=doc_id,
                                includeTabsContent=True).execute()
     tab = next((t for t in got.get("tabs", [])
@@ -158,8 +163,11 @@ def stamp(docs, doc_id: str, when: str) -> None:
     if end > 2:
         reqs.append({"deleteContentRange": {"range": {
             "tabId": tab_id, "startIndex": 1, "endIndex": end - 1}}})
+    text = (DOC_PREFIX + when) if when else ""
+    if busy:
+        text = (text + "\n" if text else "") + BUSY_PREFIX + busy
     reqs.append({"insertText": {"location": {"tabId": tab_id, "index": 1},
-                                "text": DOC_PREFIX + when}})
+                                "text": text or " "}})
     docs.documents().batchUpdate(documentId=doc_id,
                                  body={"requests": reqs}).execute()
 
@@ -578,11 +586,28 @@ def main() -> int:
                     help="write the calls to tests/doc_cache/*.json")
     ap.add_argument("--only", nargs="*", default=None,
                     help="run only these scenarios (e.g. 1a 3b)")
+    ap.add_argument("--force", action="store_true",
+                    help="run even while the Doc says another run is "
+                         "recording (one that died without clearing it)")
     args = ap.parse_args()
     svc, docs = services()
     doc_id = fixture_doc(svc)
     ALLOWED.add(doc_id)
     print(f"fixture Doc: {gdocs.tab_url(doc_id)}")
+    # One run at a time on the fixture Doc (_doc_freshness, BUSY_MAX).
+    lines = read_doc_lines()
+    now = dt.datetime.now(dt.timezone.utc).astimezone()
+    since = parse_busy(lines.get(BUSY_PREFIX))
+    if since is not None and now - since < BUSY_MAX and not args.force:
+        print(f"not run: another run is recording the fixture Doc "
+              f"({lines[BUSY_PREFIX]}); --force if it died")
+        return 1
+    last = (lines.get(DOC_PREFIX) or "")[len(DOC_PREFIX):].strip()
+    before = SCENARIO[0]
+    SCENARIO[0] = "lock"
+    stamp(docs, doc_id, last, busy=f"{now.isoformat(timespec='seconds')} "
+                                   f"on run {uuid.uuid4().hex[:8]}")
+    SCENARIO[0] = before
     root = Path(tempfile.mkdtemp(prefix="authorlm-live-"))
     finished = False
     try:
@@ -600,6 +625,18 @@ def main() -> int:
         finished = True
     finally:
         shutil.rmtree(root, ignore_errors=True)
+        # The fixture is left with an empty margin: the scenarios' comments
+        # are resolved here as well as at the next run's start.
+        SCENARIO[0] = "cleanup"
+        try:
+            resolve_all_comments(svc, doc_id)
+        except Exception as err:  # noqa: BLE001 — the next run's start retries
+            print(f"comments not resolved at the end: {err}")
+        if not (finished and args.record):
+            # No recording follows: the date line stays as it was, and the
+            # busy line goes, even when a scenario or the setup raised.
+            SCENARIO[0] = "unlock"
+            stamp(docs, doc_id, last)
     if args.record and not finished:
         print("not recorded: the run stopped before every scenario ran")
     elif args.record:
@@ -607,6 +644,8 @@ def main() -> int:
         # what the recordings exist to show (the fixes wait on the owner).
         by: dict[str, list] = {}
         for c in CALLS:
+            if c["scenario"].split(":")[0] in ("lock", "cleanup", "unlock"):
+                continue  # the fixture's own housekeeping, not a scenario
             by.setdefault(c["scenario"].split(":")[0], []).append(c)
         for old in CACHE.glob("*.json.gz"):
             if not args.only or old.name.split(".")[0] in by:
