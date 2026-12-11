@@ -499,6 +499,23 @@ function replaced(before: string, c: Change): string {
   return i < 0 ? c.text : before.slice(0, i) + c.text + before.slice(i + c.original.length);
 }
 
+// The unit's text once a form's changes are made, for a form that sends
+// changes instead of the whole unit (its `proposed` is empty): each
+// replace and cut is made where its original stands in the unit. An
+// insert or a move puts text in another place, not in this unit, so it
+// leaves the unit as it is. Edit… and Listen's "after" start from this.
+function proposedText(before: string, form: Form | undefined): string {
+  if (!form) return before;
+  if (form.proposed) return form.proposed;
+  let text = before;
+  for (const c of form.changes || []) {
+    if (c.kind === "replace") text = replaced(text, c);
+    else if (c.kind === "cut" && c.original && text.includes(c.original))
+      text = text.replace(c.original, "").replace(/ {2,}/g, " ").trim();
+  }
+  return text;
+}
+
 // One change, laid out by its kind (owner, 2026-11-27: "I can't eyeball
 // what has been changed easily"): a replace as before and after, an insert
 // with its place and the new text in green, a cut struck, a move in both
@@ -881,7 +898,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
           : byChanges ? <Changes unit={unit} changes={form.changes || []} />
           : noOriginal ? <p className="devedit-diff"><ins className="add">{form.proposed}</ins></p>
           : <Diff before={unit.before} after={form.proposed} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`} />}
-        <ListenBar before={unit.before} reason={form.reason} after={form.proposed} manuscript={manuscript} plan={unit.kind === "plan"}
+        <ListenBar before={unit.before} reason={form.reason} after={proposedText(unit.before, form)} manuscript={manuscript} plan={unit.kind === "plan"}
           menuKey={`authorlm.wf.listenMenu.${manuscript}.${inst}.${unit.label}`} />
       </>}
       {!pending && <>
@@ -972,7 +989,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
             // A change filed under this unit but made to another paragraph
             // is edited on that paragraph (workflow_page._elsewhere).
             const was = form?.elsewhere ? form.elsewhere.before : unit.before;
-            const plain = form?.elsewhere ? form.elsewhere.after : (form?.proposed || unit.before);
+            const plain = form?.elsewhere ? form.elsewhere.after : proposedText(unit.before, form);
             setText(inline ? toMarked(diffWords(was, plain)) : plain); setMode("edit");
           }}>Edit…</button>
         </>}
