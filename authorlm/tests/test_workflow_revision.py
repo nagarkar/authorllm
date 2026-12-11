@@ -590,9 +590,10 @@ def test_verdict_is_unmistakable() -> None:
           "if (chosen) { setAlready(true); return; }" in card
           and "Already {VERDICT_WORDS[f.verdict]}." in card)
     letter = wf[wf.index("function LetterStep"):wf.index("function LetterInForce")]
-    check("when every finding is ruled, one line points to On to Construction",
-          "All {L.findings.length} findings decided — next: <b>On to Construction</b>"
-          in letter and "!L.unruled.length" in letter)
+    check("when every finding is ruled, the line carries the On-to button itself",
+          "All {L.findings.length} findings decided.</span>" in letter
+          and 'onClick={() => void run("advance", {})}>On to {STEP_WORDS[v.next_step || ""]}</button>' in letter
+          and "!L.unruled.length" in letter)
 
 
 def main() -> None:
