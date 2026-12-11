@@ -347,12 +347,35 @@ def apply(text: str, change: dict, *, cursor: int = 0,
     return out, [pair], pos
 
 
+def re_anchor(text: str, change: dict, earlier: list[dict]) -> dict:
+    """The change with its anchor moved onto the paragraph an earlier
+    change of the same ruling rewrote (#641): an insert or a move placed
+    before or after the paragraph whose opening words `quote` names, when
+    those words are no longer in `text` because an earlier pair (`earlier`:
+    original → new) changed them, is anchored to that pair's new text. The
+    change as it is otherwise."""
+    where, quote = change.get("where") or "", change.get("quote") or ""
+    if change.get("kind") not in ("insert", "move") or where not in (
+            "before", "after") or not quote or find(text, quote) is not None:
+        return change
+    for pair in reversed(earlier):
+        if pair.get("new") and find(pair.get("original") or "", quote) is not None \
+                and find(text, pair["new"]) is not None:
+            return {**change, "quote": pair["new"]}
+    return change
+
+
 def apply_all(text: str, changes: list[dict], *, cursor: int = 0,
-              unit: str = "") -> tuple[str, list[dict], int]:
-    """Every change in order, all or none: NotApplied when any is not."""
+              unit: str = "", earlier: list[dict] | None = None
+              ) -> tuple[str, list[dict], int]:
+    """Every change in order, all or none: NotApplied when any is not. An
+    anchor an earlier change rewrote follows it (`re_anchor`); `earlier`
+    are pairs from changes applied before this call (a split unit's
+    earlier forms)."""
     pairs: list[dict] = []
     pos = cursor
     for c in changes:
+        c = re_anchor(text, c, (earlier or []) + pairs)
         text, ps, pos = apply(text, c, cursor=pos if c["kind"] != "insert" else cursor,
                               unit=unit)
         pairs += ps
