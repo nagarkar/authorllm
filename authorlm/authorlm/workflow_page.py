@@ -521,15 +521,19 @@ LINT_LABEL = "lint"
 # Every later walk starts from it (Q8: "only the kept text is carried
 # forward"), and it is the essay the engine is sent ("as it now stands").
 
-def _apply_unit(text: str, u: dict, cursor: int = 0) -> str:
+def _apply_unit(text: str, u: dict, cursor: int = 0,
+                earlier: list[dict] | None = None) -> str:
     """The unit's applied changes in `text` (workflow/edits.py), its pairs
     on the unit for landing; a change whose original or anchor is gone is
-    not applied, and the unit says why (`unapplied`)."""
+    not applied, and the unit says why (`unapplied`). `earlier`: the pairs
+    of a split unit's forms applied before this one, so an anchor one of
+    them rewrote follows it (#641)."""
     if u["state"] not in CHANGED:
         return text
     try:
         out, pairs, _pos = edits.apply_all(text, u.get("applied") or [],
-                                           cursor=cursor, unit=u.get("before", ""))
+                                           cursor=cursor, unit=u.get("before", ""),
+                                           earlier=earlier)
     except edits.NotApplied as err:
         u["unapplied"] = str(err)
         return text
@@ -604,6 +608,7 @@ def _walk_over(text: str, unit: str, mode: str, hist: dict,
             # what have you changed").
             u["state"] = "split"
             kids = []
+            kid_pairs: list[dict] = []
             for k, c in enumerate(form["changes"], start=1):
                 cl = f"{label}:c{k}"
                 ch = [t for t in hist.get(cl, []) if t["seq"] > form["seq"]]
@@ -616,7 +621,8 @@ def _walk_over(text: str, unit: str, mode: str, hist: dict,
                                       mechanical=False, text=form["text"])
                 if cu["state"] == "pending":
                     _elsewhere(cu["form"], part, out)
-                out = _apply_unit(out, cu, cursor)
+                out = _apply_unit(out, cu, cursor, earlier=kid_pairs)
+                kid_pairs += cu.get("pairs") or []
                 kids.append(cu)
             u["children"] = [c["label"] for c in kids]
             units += [u] + kids

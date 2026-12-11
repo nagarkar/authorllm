@@ -236,6 +236,76 @@ def test_cut_move_and_several_changes() -> None:
               text == f"# One\n\nThe 2nd paragraph.\n\n{P1}\n", text)
 
 
+def test_insert_anchored_to_a_paragraph_its_ruling_rewrites() -> None:
+    """#641: a ruling rewrites a paragraph's opening words and inserts a new
+    paragraph after it, quoting those words. The insert follows the
+    rewritten paragraph and both land (owner, 2026-12-11: "Yeah, fix it in
+    the code")."""
+    text = "# One\n\nFive seasons ago, the hill slid.\n\nThe end.\n"
+    out, pairs, _p = edits.apply_all(text, [
+        change("replace", original="Five seasons ago", text="Two summers ago"),
+        change("insert", where="after", quote="Five seasons ago, the hill",
+               text="A new paragraph.")])
+    check("apply_all: the insert goes in after the rewritten paragraph",
+          out == "# One\n\nTwo summers ago, the hill slid.\n\nA new paragraph."
+                 "\n\nThe end.\n", out)
+    check("an anchor still in the text is left as it is",
+          edits.re_anchor(text, change("insert", where="after", quote="The end"), pairs)
+          ["quote"] == "The end")
+    tl.reset_road()
+    with world() as (ws, root):
+        iid = _apply_findings(ws)
+        FAKE.queue.append({"changes": [
+            change("replace", original="The first", text="The opening"),
+            change("insert", where="after", quote="The first paragraph",
+                   text="An inserted paragraph.")]})
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1:c1", action="accept")
+        call(ws, "act", id=iid, label="p1:c2", action="accept")
+        us = units(walk(ws, iid))
+        check("the split form's insert is applied, not unapplied",
+              not us["p1:c2"].get("unapplied"), us["p1:c2"])
+        w = walk(ws, iid)
+        check("the working text has the insert after the rewritten paragraph",
+              w["text"].startswith("# One\n\nThe opening paragraph.\n\n"
+                                   "An inserted paragraph.\n\n"), w["text"])
+        out = tl.cli(ws, "workflow", "-m", "MS", "land", iid)
+        text = (root / "one.md").read_text()
+        check("both changes land, the insert after the rewritten paragraph",
+              text.startswith("# One\n\nThe opening paragraph.\n\n"
+                               "An inserted paragraph.\n\n") and "NEEDS YOU" not in out,
+              (text, out))
+
+
+def test_an_insert_that_cannot_land_is_shown_as_added() -> None:
+    """The owner, 2026-12-11, on the not-landed card of an insert: "add
+    after in green instead of a crossed out swap with all the red
+    crossouts, because we're not actually removing anything." The card
+    gets the insert's anchor and its new text alone."""
+    tl.reset_road()
+    with world() as (ws, _root):
+        iid = _apply_findings(ws)
+        FAKE.queue.append({"changes": [change("replace", original="The first",
+                                              text="The opening")]})
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1", action="accept")
+        # A later unit anchors to the words p1 rewrote: it cannot land.
+        FAKE.queue.append({"changes": [change("insert", where="after",
+                                              quote="The first paragraph",
+                                              text="An added paragraph.")]})
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p2", action="accept")
+        need = call(ws, "instance", id=iid)["landing"]["needs_owner"]
+        check("the not-landed insert carries its anchor and only its new text",
+              len(need) == 1 and need[0]["insert"] == {"where": "after",
+                                                       "quote": "The first paragraph"}
+              and need[0]["new"] == "An added paragraph.", need)
+    src = (Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+           / "Workflows.tsx").read_text()
+    check("the page shows it as added, nothing removed",
+          "Added {whereWords(u.insert)}; nothing is removed:" in src)
+
+
 def test_a_change_filed_under_the_wrong_paragraph() -> None:
     """A change quoting another paragraph's words is never drawn as a
     rewrite of this one, and cannot be accepted here."""

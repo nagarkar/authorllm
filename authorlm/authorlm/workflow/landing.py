@@ -229,10 +229,19 @@ def ruled_units(db: Database, manuscript: dict, inst: dict) -> list[dict]:
                          "text now" if u["before"] and norm(ruled_on) != norm(u["before"])
                          else "")
                 if u.get("unapplied"):
+                    applied = u.get("applied") or []
+                    # An insert removes nothing: its anchor rides along so
+                    # the page shows the new text as added, not as a swap.
+                    ins = ({"where": applied[0].get("where") or "",
+                            "quote": applied[0].get("quote") or ""}
+                           if len(applied) == 1 and applied[0].get("kind") == "insert"
+                           else None)
                     out.append({"step": step, "stretch": k, "label": u["label"],
                                 "seq": u["seq"], "kind": "part", "file": inst["file"],
-                                "original": ruled_on, "new": u.get("text", ""),
-                                "moved": u["unapplied"]})
+                                "original": ruled_on,
+                                "new": (applied[0].get("text") or "") if ins
+                                else u.get("text", ""),
+                                "moved": u["unapplied"], "insert": ins})
                     continue
                 for n, pair in enumerate(u.get("pairs") or [], start=1):
                     if pair["original"] == pair["new"]:
@@ -737,8 +746,9 @@ def status(db: Database, manuscript: dict, inst: dict) -> dict:
         "landed": sum(u["status"] in ("landed", "already") for u in units),
         "waiting": sum(u["status"] == "land" for u in units),
         "left": sum(u["status"] == "left" for u in units),
-        "needs_owner": [{k: u[k] for k in ("step", "stretch", "label",
-                                           "original", "new", "reason")}
+        "needs_owner": [{**{k: u[k] for k in ("step", "stretch", "label",
+                                              "original", "new", "reason")},
+                         "insert": u.get("insert")}
                         for u in units if u["status"] == "needs-owner"],
         "last": dict(last) if last else None,
         # The file moved since construction began (the author's edits or

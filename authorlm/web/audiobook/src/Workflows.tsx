@@ -151,7 +151,10 @@ interface Job {
   progress: { requests?: number; last?: string; done?: number; total?: number };
   started_at: string; finished_at: string | null; elapsed: number;
 }
-interface LandUnit { step: string; stretch: number; label: string; original: string; new: string; reason: string; status?: string; }
+// `insert`: the ruling only adds text (its anchor), shown as added, never
+// as a swap of its anchor paragraph (landing.ruled_units).
+interface LandUnit { step: string; stretch: number; label: string; original: string; new: string; reason: string; status?: string;
+  insert?: { where: string; quote: string } | null; }
 interface Landing {
   landed: number; waiting: number; left?: number; needs_owner: LandUnit[]; file_changed: boolean;
   last: { created_at: string; trigger: string; landed: number; pushed: number; note: string } | null;
@@ -288,7 +291,10 @@ function LandingCard({ v, run, busy }: { v: View; run: (m: string, p: Record<str
     </>}
     {L.needs_owner.map(u => <div key={`${u.step}${u.stretch}${u.label}`} className="card muted">
       <b>{STEP_WORDS[u.step]} {u.label} — not landed:</b> {u.reason}.
-      <Diff before={u.original} after={u.new} />
+      {u.insert ? <div className="wf-change">
+          <div className="muted wf-where">Added {whereWords(u.insert)}; nothing is removed:</div>
+          <p className="devedit-diff wf-diff"><ins className="add">{u.new}</ins></p></div>
+        : <Diff before={u.original} after={u.new} />}
       <button className="pill" disabled={busy} onClick={() => void run("leave", { label: u.label })}>Leave as the file has it</button>
     </div>)}
   </div>;
