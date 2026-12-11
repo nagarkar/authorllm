@@ -7,7 +7,7 @@ import { EDIT_RULE, applyEdit, backspace, deleteRange, forwardDelete, hasReserve
 import type { Edited } from "./formMarks";
 import { Lint } from "./Lint";
 import { markdownToHtml } from "./markdown";
-import { ping, pingMode, setPingMode } from "./ping";
+import { ping, pingMode, setPingMode, testPing } from "./ping";
 import type { PingMode } from "./ping";
 
 // Mirrors workflow_page.dispatch (authorlm/workflow_page.py): the per-essay
@@ -584,6 +584,7 @@ export function WorkflowPingPicker() {
       <option value="notify">Sound and notification</option>
       <option value="off">Off</option>
     </select>
+    <button className="pill" onClick={testPing}>Test</button>
     {denied && <span className="muted"> Notifications are blocked for this site in the browser's settings.</span>}
   </>;
 }
@@ -1896,6 +1897,21 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
     if (was && was.instance === inst)
       ping(job?.id !== was.id || job?.state !== "failed",
            `${(view?.instance.file || "").replace(/\.md$/, "")}: ${job?.method || "the turn"} ${job?.state === "failed" ? "stopped" : "is ready"}`);
+  }, [view]);
+  // The next unit drafted ahead counts as a turn too: when it becomes
+  // ready while nothing waits for the author, they are waiting on it, so
+  // it pings (owner: "I often have to wait while the next paragraph is
+  // being processed").
+  const lastAhead = useRef<{ id: string; instance: string } | null>(null);
+  useEffect(() => {
+    const a = view?.ahead;
+    const inst = view?.instance.id || "";
+    const was = lastAhead.current;
+    if (a?.state === "drafting") { lastAhead.current = { id: a.id, instance: inst }; return; }
+    lastAhead.current = null;
+    const waitingOnIt = !(view?.walk?.units || []).some(u => u.state === "pending");
+    if (was && was.instance === inst && a?.state === "ready" && a.id === was.id && waitingOnIt)
+      ping(true, `${(view?.instance.file || "").replace(/\.md$/, "")}: ${a.label} is ready`);
   }, [view]);
   // While the next filter section is drafted ahead, look now and then, so
   // the progress line says when it is ready.
