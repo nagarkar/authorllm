@@ -356,6 +356,50 @@ def test_the_manuscripts_own_filters_are_on_the_filter_step() -> None:
               and "## storytelling" in block["text"], block)
 
 
+def test_scene_breaks_are_sections_and_each_change_its_own_card() -> None:
+    """The owner, 2026-12-11: "Make the scene breaks count as sections."
+    A story with no subheadings goes scene by scene at the filters, and a
+    scene's changes come one card each, not accepted together."""
+    tl.reset_road()
+    with world() as (ws, root):
+        (root / "preface.md").write_text(
+            "# Preface\n\nTara set out. She walked far.\n\nShe was tired.\n\n"
+            "---\n\nThe city shone.\n\n* * *\n\nShe came home.\n")
+        iid = call(ws, "start", essay="preface", kind="refine")["id"]
+        call(ws, "skip", id=iid, reason="Straight to the filters.", to="filters")
+        call(ws, "filters", id=iid, names=["copyedit"])
+        FAKE.queue.append({"proposed": None, "reason": "copyedit: two fixes",
+                           "changes": [replace("She walked far.", "She walked a long way."),
+                                       replace("She was tired.", "She was weary.")]})
+        v = call(ws, "propose", id=iid)
+        units = v["walk"]["units"]
+        heads = [u["label"] for u in units if u["kind"] == "section"]
+        check("three scenes, the break lines in none",
+              heads == ["s1", "s2", "s3"]
+              and units[0]["before"] == "Tara set out. She walked far.\n\nShe was tired."
+              and not any("---" in u["before"] or "* * *" in u["before"] for u in units),
+              [(u["label"], u["before"]) for u in units])
+        check("the scene's two changes are two cards",
+              units[0]["state"] == "split"
+              and [u["label"] for u in units[1:3]] == ["s1:c1", "s1:c2"]
+              and all(u["state"] == "pending" for u in units[1:3]), units[:3])
+        call(ws, "act", id=iid, label="s1:c1", action="accept")
+        v = call(ws, "act", id=iid, label="s1:c2", action="reject")
+        text = v["walk"]["text"]
+        check("each is ruled on its own",
+              "She walked a long way." in text and "She was tired." in text
+              and "---" in text and "* * *" in text, text)
+        from authorlm.workflow import landing
+        db = api.open_db(ws)
+        ms = api.get_manuscript(db, "MS")
+        landed, units = landing.plan(db, ms, core.get_instance(db, ms, iid))
+        check("the accepted card lands; the rejected one changes nothing",
+              [(u["label"], u["status"]) for u in units if u["step"] == "filters"]
+              == [("s1:c1", "land")]
+              and "She walked a long way." in landed and "She was tired." in landed,
+              [(u["label"], u["status"]) for u in units])
+
+
 def main() -> None:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:
