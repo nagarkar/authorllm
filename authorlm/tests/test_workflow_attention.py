@@ -192,6 +192,14 @@ def test_turn_end_pings() -> None:
     app = (WEB / "App.tsx").read_text()
     check("the page pings when its running job gives way to a done or failed one",
           "lastJob.current" in src and "ping(job?.id !== was.id" in src)
+    # The owner, 2026-12-11: "I haven't heard any chimes on this page so far."
+    check("a unit drafted ahead pings when it becomes ready while nothing "
+          "waits for the author",
+          "lastAhead.current" in src and 'a?.state === "ready" && a.id === was.id && waitingOnIt' in src)
+    check("on an iPhone the chime plays as playback, which the silent switch "
+          "does not mute; the menu has a Test",
+          's.type = "playback"' in ping and "export function testPing" in ping
+          and "onClick={testPing}" in src)
     check("the ping chimes, marks the tab title and notifies when chosen",
           "function chime" in ping and "function markTitle" in ping
           and "new Notification(" in ping)

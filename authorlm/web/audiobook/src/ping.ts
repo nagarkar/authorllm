@@ -29,8 +29,21 @@ export function setPingMode(m: PingMode): void {
     void Notification.requestPermission();
 }
 
+// On an iPhone, Web Audio plays in the "ambient" category, which the
+// ring/silent switch mutes (owner, 2026-12-11: "I haven't heard any chimes
+// on this page so far"). Safari 16.4+ lets a page play as "playback"
+// instead, which the switch does not mute. Nothing can sound while the
+// phone is locked or Safari is in the background: iOS pauses the page.
+function playbackSession(): void {
+  try {
+    const s = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
+    if (s && s.type !== "playback") s.type = "playback";
+  } catch { /* not offered */ }
+}
+
 let ctx: AudioContext | null = null;
 function audio(): AudioContext | null {
+  playbackSession();
   try {
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return null;
@@ -72,6 +85,13 @@ function markTitle(): void {
   window.addEventListener("focus", clear);
   // Already in front: the mark goes after a moment.
   if (document.visibilityState === "visible" && document.hasFocus()) window.setTimeout(clear, 4000);
+}
+
+/** The menu's Test: the chime now, whatever the setting, from a tap (so
+ *  the browser lets it sound). */
+export function testPing(): void {
+  void audio()?.resume().then(() => chime(true));
+  try { navigator.vibrate?.(120); } catch { /* none */ }
 }
 
 /** The turn ended: `ok` when it brought its reply, false when it failed. */
