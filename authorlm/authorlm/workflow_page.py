@@ -196,15 +196,32 @@ def paragraphs(text: str) -> list[str]:
     return out
 
 
+# A scene break: a line of `---`, `***` or `* * *` alone.
+_BREAK = re.compile(r"^\s*(?:-{3,}|\*{3,}|\*(?: \*){2,})\s*$")
+
+
 def sections(text: str) -> list[str]:
     """The text under each subheading (§11.4). The essay's title line is
     not a section; text before the first subheading is one. An essay
-    without subheadings has no sections: it goes by paragraph."""
+    without subheadings is cut at its scene breaks instead, each scene a
+    section and the break lines in none (owner: "Make the scene breaks
+    count as sections"). An essay with neither has no sections: it goes
+    by paragraph."""
     lines = (text or "").split("\n")
     if lines and re.match(r"^#\s", lines[0]):
         lines = lines[1:]
     if not any(re.match(r"^#{2,6}\s", ln) for ln in lines):
-        return []
+        if not any(_BREAK.match(ln) for ln in lines):
+            return []
+        out, cur = [], []
+        for ln in lines + ["---"]:
+            if _BREAK.match(ln):
+                if "\n".join(cur).strip():
+                    out.append("\n".join(cur).strip())
+                cur = []
+            else:
+                cur.append(ln)
+        return out
     out, cur = [], []
     for ln in lines:
         if re.match(r"^#{2,6}\s", ln) and cur:
@@ -219,7 +236,8 @@ def sections(text: str) -> list[str]:
 
 def units_of(text: str, unit: str) -> tuple[str, list[str]]:
     """(the unit actually used, the units). Section falls back to
-    paragraph when the essay has no subheadings (§11.4)."""
+    paragraph when the essay has neither subheadings nor scene breaks
+    (§11.4)."""
     if unit == "section":
         secs = sections(text)
         if secs:
@@ -577,12 +595,14 @@ def _walk_over(text: str, unit: str, mode: str, hist: dict,
     state and form from `hist`; `text` in the result is the working text
     after the walk's rulings, applied in order, each by its text (a unit's
     "before" is found in the text the units before it left). `merge` (the
-    filters) keeps a unit's changes one form, ruled together, its
-    `proposed` the unit with every change in place; otherwise several
-    changes split into a form each."""
+    filters) keeps a paragraph's changes one form, ruled together, its
+    `proposed` the unit with every change in place; otherwise, and for a
+    section at the filters (a scene holds too many changes to accept
+    together), several changes split into a form each."""
     if mode == "beats":
         return _beats_walk(text, unit, hist)
     used, parts = units_of(text, unit)
+    merge = merge and used == "paragraph"
     units = []
     out = text
     for i, part in enumerate(parts, start=1):
