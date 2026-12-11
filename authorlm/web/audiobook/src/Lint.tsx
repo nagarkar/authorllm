@@ -192,6 +192,11 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   const [legacy, setLegacy] = useState<Fix[]>(() => readJSON(`${store}.queued`, [] as Fix[]));
   const [preview, setPreview] = useState<{ key: string; label: string; fixes: Fix[]; out: Preview } | null>(null);
   const [draft, setDraft] = useState("");
+  // Edit… on a spelling finding: the whole paragraph in a box, so a fix
+  // that is not one word ("watchedthe" → "watched the") is the author's own
+  // (owner, 2026-12-11: "You don't give me an edit button, so there's no way
+  // for me to edit what has been proposed"). Closed for each new finding.
+  const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState("");
   const [log, setLog] = useState<Batch[]>([]);
   const [askedRule, askedFile] = filter.split(":");
@@ -262,7 +267,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   const at = Math.max(0, oneByOne.findIndex(f => f.id === pos));
   const current = oneByOne[at];
   const busyOne = !!current && !!pending[`one:${current.id}`];
-  useEffect(() => { setDraft(current?.paragraph || ""); setTyped(""); }, [current?.id, current?.paragraph]);
+  useEffect(() => { setDraft(current?.paragraph || ""); setTyped(""); setEditing(false); }, [current?.id, current?.paragraph]);
 
   // A reload lands on the finding it left (its id is remembered).
   const [landed, setLanded] = useState(false);
@@ -417,6 +422,8 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   // The fix a finding's main button makes (the "a" key).
   const primary = (f: Finding | undefined): Fix | null => {
     if (!f) return null;
+    if (f.rule === "spelling" && editing && f.paragraph && draft.trim() && draft !== f.paragraph)
+      return { id: f.id, kind: "paragraph", file: f.file, rule: f.rule, old: f.paragraph, new: draft, line: f.line };
     if (f.rule === "spelling") {
       const to = typed.trim() || f.suggestions?.[0];
       return to ? { id: f.id, kind: "word", file: f.file, rule: f.rule, word: f.word, to } : null;
@@ -540,9 +547,21 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
             </div>
             <div className="devedit-actions">
               <button className="btn" disabled={!!pending[`accept:${current.word}`]} onClick={() => void acceptWord(current)} title={`Adds it to ${result?.accepted_file}`}>Accept “{current.word}” for the book</button>
+              {current.paragraph != null && !editing && <button className="btn" onClick={() => setEditing(true)}>Edit…</button>}
               <button className="btn plain" onClick={() => step(1)}>Skip</button>
             </div>
+            {editing && current.paragraph != null && <>
+              <p className="muted">Change the paragraph as you want it, then Apply.</p>
+              <textarea className="md-raw lint-text" value={draft} spellCheck={false} autoFocus
+                aria-label="The paragraph, to edit" onChange={e => setDraft(e.target.value)} />
+              <div className="devedit-actions">
+                <button className="btn take" disabled={!draft.trim() || draft === current.paragraph || busyOne}
+                  onClick={() => void applyOne([{ id: current.id, kind: "paragraph", file: current.file, rule: current.rule, old: current.paragraph, new: draft, line: current.line }])}>{busyOne ? "Applying…" : "Apply"}</button>
+                <button className="btn plain" onClick={() => { setEditing(false); setDraft(current.paragraph || ""); }}>Cancel</button>
+              </div>
+            </>}
           </> : <>
+            {current.paragraph != null && <p className="muted">Lint proposes no wording here: edit the paragraph in the box, then Apply.</p>}
             {current.paragraph != null && <textarea className="md-raw lint-text" value={draft} spellCheck={false}
               aria-label="The paragraph, to edit" onChange={e => setDraft(e.target.value)} />}
             <div className="devedit-actions">
