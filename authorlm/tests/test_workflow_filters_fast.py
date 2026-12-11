@@ -314,6 +314,48 @@ def test_landing_guard_against_doubled_headings_and_notes() -> None:
           _doubled("## A\n\n## A", "## A\n\n## A") == [])
 
 
+def test_the_manuscripts_own_filters_are_on_the_filter_step() -> None:
+    """The owner, 2026-12-11, missing the storytelling filter on the
+    workflow's list: "We know what the manuscript is, so we should be able
+    to get that list and put it in there." """
+    from authorlm import filters
+    tl.reset_road()
+    with world() as (ws, _root):
+        db = api.open_db(ws)
+        filters.add_filter(api.get_manuscript(db, "MS"), "storytelling",
+                           '---\nclass = "global"\nstate = "not used"\n---\n\n'
+                           "# Storytelling: scenes for a listener\n\n"
+                           "STORY-RULES: one actor's turn to a paragraph.\n")
+        iid = to_filters(ws)
+        v = call(ws, "instance", id=iid)
+        names = [p["name"] for p in v["checklist"]["passes"]]
+        own = next((p for p in v["checklist"]["passes"]
+                    if p["name"] == "storytelling"), None)
+        check("the manuscript's own filter is on the list, unticked, "
+              "with its summary, before the line passes",
+              own is not None and own["stage"] == "manuscript"
+              and own["summary"].startswith("Storytelling")
+              and names.index("storytelling") == (
+                  names.index("plain-reader") - 1 if "plain-reader" in names
+                  else len(names) - 1), names)
+        v = call(ws, "filters", id=iid, names=["copyedit", "storytelling"])
+        want = sorted(["copyedit", "storytelling"], key=names.index)
+        check("it can be chosen, and runs in its place",
+              v["instance"]["filters"] == want,
+              v["instance"]["filters"])
+        raises(lambda: call(ws, "filters", id=iid, names=["no-such"]),
+               "not in the standard order")
+        FAKE.queue.append({"changes": [], "reason": ""})
+        FAKE.queue.append({"changes": [], "reason": ""})
+        FAKE.queue.append({"changes": [], "reason": ""})
+        n = len(FAKE.contexts)
+        call(ws, "propose", id=iid)
+        block = {b["name"]: b for b in FAKE.contexts[n]["standing"]}["filters"]
+        check("the engine is given the filter's own text, not a missing one",
+              "STORY-RULES" in block["text"] and "storytelling" not in block["missing_filters"]
+              and "## storytelling" in block["text"], block)
+
+
 def main() -> None:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

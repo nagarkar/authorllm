@@ -141,19 +141,26 @@ TIERS = ("must", "should", "could")
 
 # ------------------------------------------------------------- the passes
 
-def passes() -> list[dict]:
+def passes(manuscript: dict | None = None) -> list[dict]:
     """The standard order of the filter passes (library/workflow/order.toml):
     the order is `context.standard_order()` (`order = [...]`); each pass's
     stage and starting tick come from its `[pass.<name>]` table. [] when
-    the library has none."""
+    the library has none. With `manuscript`, its own filters too, in their
+    place (`context.filter_order`), unticked, stage "manuscript"."""
     path = context.library_dir() / "order.toml"
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         data = {}
     meta = data.get("pass") if isinstance(data.get("pass"), dict) else {}
+    own = {f["name"]: f for f in context.manuscript_filters(manuscript)}
     out = []
-    for name in context.standard_order():
+    for name in context.filter_order(manuscript):
+        if name in own:
+            out.append({"name": name, "stage": "manuscript",
+                        "default": "unticked",
+                        "summary": own[name]["summary"]})
+            continue
         m = meta.get(name) if isinstance(meta.get(name), dict) else {}
         out.append({"name": name, "stage": m.get("stage", ""),
                     "default": m.get("default", "ticked")})
@@ -1370,7 +1377,7 @@ def _filter_checklist(db: Database, manuscript: dict, inst: dict) -> dict:
     instance's choice once made; else the last instance's ticks (carried
     on the instance), else the pass's default; a pass the letter marks not
     needed starts unticked, and the page says why."""
-    order = passes()
+    order = passes(manuscript)
     letter = _letter_passes(db, inst)
     audiobook = _has_audiobook(manuscript)
     carried = list(inst["filters"])
@@ -1404,7 +1411,8 @@ def _filter_checklist(db: Database, manuscript: dict, inst: dict) -> dict:
         else:
             d = p["default"]
             ticked = d == "ticked" or (d == "audiobook" and audiobook)
-            why = ("the standard default" if d != "audiobook" else
+            why = ("this manuscript's own filter" if p["stage"] == "manuscript"
+                   else "the standard default" if d != "audiobook" else
                    "ticked for a manuscript with an audiobook" if audiobook
                    else "unticked: no audiobook")
         mark = letter.get(name)
@@ -1416,7 +1424,7 @@ def _filter_checklist(db: Database, manuscript: dict, inst: dict) -> dict:
                 ticked = True
                 why = f"the letter: needed — {mark['reason']}".rstrip(" —")
         out.append({"name": name, "stage": p["stage"], "ticked": ticked,
-                    "why": why, "letter": mark})
+                    "why": why, "letter": mark, "summary": p.get("summary", "")})
     return {"passes": out, "confirmed": inst["filters_confirmed"],
             "audiobook": audiobook, "revised_here": revised_here}
 
@@ -3235,7 +3243,7 @@ def _apply(db: Database, manuscript: dict, inst: dict, method: str,
         if isinstance(names, str):
             names = names.split(",")
         core.set_filters(db, inst, [str(n) for n in names],
-                         [x["name"] for x in passes()])
+                         [x["name"] for x in passes(manuscript)])
     elif method == "skip":
         moved = core.skip(db, inst, str(p.get("reason") or ""), p.get("to") or None)
         landed = _land_after(db, manuscript, inst, moved)
