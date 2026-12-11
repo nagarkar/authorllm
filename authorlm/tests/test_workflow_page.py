@@ -1106,8 +1106,8 @@ def test_a_running_job_shows_beside_its_button() -> None:
     start = wf[wf.index("function StartStep("):]
     check("the start step shows the summaries job's progress",
           'doing === "summaries" && v.job && <JobProgress job={v.job} />' in start)
-    check("Recommend says Asking only for its own turn",
-          'busy && (!doing || doing === "recommend") ? "Asking…"' in start)
+    check("Recommend says Asking only for its own request or turn, not while another action is out",
+          '(asked || doing === "recommend") ? "Asking…"' in start and "setAsked(true)" in start)
     card = wf[wf.index("function JobProgress("):wf.index("function JobCard(")]
     check("the progress has a bar, the essay it is on and the time left",
           "wf-progress-bar" in card and "now ${short(p.last)}" in card and "min left" in card)
@@ -1496,9 +1496,9 @@ def test_walk_choice_controls() -> None:
           and "if (mid) { setPending({ mode, unit }); return; }" in choice
           and "disabled={busy || !reason.trim()}" in choice and ">Cancel</button>" in choice)
     gate = wf[wf.index('<div className="wf-gate">'):wf.index('className="wf-start"')]
-    check("the control sits beside the On-to button at start, letter and construction",
-          '["start", "letter", "construction"].includes(inst.step)' in gate
-          and "<WalkChoice " in gate and gate.index("On to {STEP_WORDS") < gate.index("<WalkChoice "))
+    check("the control sits beside the On-to button at start, letter and construction, until construction's walk ends",
+          '(["start", "letter"].includes(inst.step) || (inst.step === "construction" && !view.walk?.end))' in gate
+          and "<WalkChoice " in gate and gate.index("On to ${STEP_WORDS") < gate.index("<WalkChoice "))
     check("the instance header uses the plain label",
           "{walkLabel(inst.construction_mode, inst.unit)}" in wf
           and "{inst.construction_mode}, by {inst.unit}" not in wf)
@@ -1933,11 +1933,17 @@ def test_walk_layout_on_the_phone() -> None:
           and "<Said text={w.text} />" in wf)
     check("the lint step names a section without its Markdown marks",
           "export const plainHeading" in lint and "plainHeading(f.heading)" in lint)
-    check("the gate says what waits once, with a jump to the unit to work",
-          "/\\bwaits\\b/i.test(view.gate)" in wf and "Go to {current}</button>" in wf)
+    check("the gate says what waits once, in plain words, with the next action as a button",
+          "/\\bwaits\\b/i.test(g)" in wf and "function plainGate(" in wf
+          and "label: `Go to ${current}`" in wf and "{next.label}</button>" in wf)
+    check("the next action at the top writes the letter, shows the wrap-up, jumps to the finding, the checklist or lint",
+          'label: "Write the letter"' in wf and 'label: "Show the wrap-up"' in wf
+          and "#finding-${L.unruled[0]}" in wf and 'to(".wf-checklist")' in wf and 'to(".wf-lint")' in wf)
+    check("the gate never shows the command line or the skip hint",
+          "choose the passes below" in wf and "skip with a reason[^;]*$" in wf)
     check("one primary action: Send and Land now are primary only when they are the thing to do",
           'className={`pill${(draft || "").trim() ? " on" : ""}`}' in wf
-          and 'className={`pill${v.gate ? "" : " on"}`}' in wf)
+          and "Landing happens at the step's end anyway, so Land now is plain." in wf)
     check("every control on the page is a 44px target, inputs at 16px",
           ".wf .pill{min-height:44px" in css
           and ".wf .wf-input,.wf .card select{min-height:44px;font-size:16px}" in css
@@ -2022,6 +2028,57 @@ def test_form_text_views() -> None:
     check("a change inside a list of changes keeps the plain diff",
           "<Diff before={before || orig} after={before ? replaced(before, c) : c.text} />" in wf)
     check("the tabs are 44px targets", ".wf-textview-tab{min-height:44px" in css)
+
+
+def test_untouched_parts_fold_and_the_next_step_is_in_sight() -> None:
+    """The author's walk through The Two Trees (2026-12-11; owner: "parts
+    of the page that I have not interacted with … minimized to begin with",
+    "all of the immediate next steps are always clear"): empty lists fold
+    into one line and an essay picked is added at once; the letter's passes
+    and notes fold, Revise comes after the findings, and when every finding
+    is decided the next step's button is there; the redo box comes before
+    the blurbs, which show the last few; the engine's note under a reason
+    folds; one reject word; the end of the walk and the chosen filters carry
+    their own button or fold; the lint view in a workflow puts Run first
+    and shows only this essay's fixes."""
+    src = Path(__file__).resolve().parents[1] / "web/audiobook/src"
+    wf = (src / "Workflows.tsx").read_text(encoding="utf-8")
+    lint = (src / "Lint.tsx").read_text(encoding="utf-8")
+    start = wf[wf.index("function StartStep("):wf.index("function useJsonDraft")]
+    check("empty lists fold into one line, kept per instance",
+          "authorlm.wf.emptyLists.${manuscript}.${inst.id}" in start and "{emptyOpen && LISTS.filter" in start
+          and "explicit choice" not in wf)
+    check("picking an essay adds it: no Add button on the lists",
+          'onChange={e => { if (e.target.value) void run("list"' in start and ">Add</button>" not in start)
+    letter = wf[wf.index("function LetterStep("):wf.index("function LetterInForce(")]
+    check("the letter's passes and paragraph notes fold; Revise comes after them",
+          "<summary className=\"muted\">Passes the letter asks for" in letter
+          and "paragraph note(s): construction picks each up" in letter
+          and letter.index("Passes the letter asks for") < letter.index("<RevisePanel"))
+    check("every finding decided: the next step's button is on the letter",
+          'wf-all-decided"><span>All {L.findings.length} findings decided.</span>' in letter
+          and 'run("advance", {})' in letter)
+    form = wf[wf.index("function UnitForm("):wf.index("function PromoteCard(")]
+    check("Redo: the author's words first, the last few blurbs, the rest behind More",
+          form.index('aria-label="What to change"') < form.index("wf-blurbs")
+          and "visible.slice(0, BLURBS_SHOWN)" in form and "More (${visible.length - BLURBS_SHOWN})…" in form)
+    check("the engine's note under a reason folds to one line",
+          "form.reason\n          ? <div className=\"wf-note\">" in form)
+    check("one reject word: Keep the original, or Reject where there is none",
+          "Reject (keep original)" not in wf and "Reject (insert nothing)" not in wf)
+    walk = wf[wf.index("function WalkStep("):wf.index("function WrapupStep(")]
+    check("the end of the walk carries the button that moves on",
+          '{w.end && !v.gate && <button className="pill on"' in walk
+          and '{lo >= all.length ? "worked" : "before this one"}' in walk)
+    check("chosen filters fold to one line with Change",
+          "filter passes chosen:</b>" in wf and "setChanging(true)" in wf)
+    check("moving on says it lands the step's changes",
+          "landing this step's changes in the story and its Doc tab" in wf and 'doing === "advance"' in wf)
+    check("the head card folds how the instance runs into its settings line",
+          "— switch, skip a step, or start over</summary>" in wf)
+    check("the lint view in a workflow: Run first, rules folded, only this essay's fixes",
+          "{!scope && <>{rulePicker(" in lint and "Rules: {rules.length} ticked" in lint
+          and "const shownLog = scope ? log.filter(b => b.changes.some(c => c.file === scope)) : log;" in lint)
 
 
 def main() -> None:

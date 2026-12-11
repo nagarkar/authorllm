@@ -276,13 +276,13 @@ function LandingCard({ v, run, busy }: { v: View; run: (m: string, p: Record<str
   return <div className="card">
     <div className="card-head"><span>Landing in {short(v.instance.file)}</span>
       <span className="muted">{L.landed} landed · {L.waiting} wait for the step's end · {L.needs_owner.length} need you</span></div>
-    {L.file_changed && <p className="muted">The file has changed since construction began; units are matched by their own text, so your edits stay.</p>}
+    {L.file_changed && !L.last && <p className="muted">The file has changed since construction began; units are matched by their own text, so your edits stay.</p>}
     {v.landed && !v.landed.dry_run && <p>{v.landed.note}</p>}
     {!v.landed && L.last && <p className="muted">Last landing ({L.last.trigger}, {L.last.created_at.slice(0, 16).replace("T", " ")}): {L.last.note}</p>}
     <div className="devedit-actions">
-      {/* One primary action per screen: while a unit waits for a ruling,
-          ruling it is the main thing, so Land now is a plain button. */}
-      <button className={`pill${v.gate ? "" : " on"}`} disabled={busy || !L.waiting} onClick={() => void run("land", {})}>Land now</button>
+      {/* One primary action per screen: the step's own (top of the page).
+          Landing happens at the step's end anyway, so Land now is plain. */}
+      <button className="pill" disabled={busy || !L.waiting} onClick={() => void run("land", {})}>Land now</button>
       <button className="pill" disabled={busy || !L.waiting} onClick={() => void run("land", { dry_run: true })}>Preview</button>
     </div>
     {preview.length > 0 && <>
@@ -803,6 +803,18 @@ function Discussion({ items, job, mine, send, run, dismiss, busy, draftKey, plac
 
 // ------------------------------------------------------------- unit form
 
+const BLURBS_SHOWN = 8;
+
+// The server's gate in the author's words: once, capitalised, without the
+// command-line hint (the page has the control) or the skip hint (Skip is in
+// the panel below), and "a form waiting for you" said plainly.
+function plainGate(gate: string, nextStep: string): string {
+  let g = gate.replace(/;\s*skip with a reason[^;]*$/i, "").replace(/: choose it with '[^']*'/, ": choose the passes below")
+    .replace(/ has a form waiting for you/g, " waits for you");
+  if (!/\bwaits\b/i.test(g)) g = `${nextStep} waits: ${g}`;
+  return g.charAt(0).toUpperCase() + g.slice(1);
+}
+
 function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHidden, setShowHidden, job, inst, parentSaid = "", work, reasonFull = true }: {
   unit: Unit; newEssay: boolean; blurbs: Blurb[]; tags: string[]; manuscript: string; busy: boolean;
   run: (method: string, params: Record<string, unknown>) => Promise<boolean>;
@@ -865,6 +877,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
     if (await run("act", { label: unit.label, action: "edit", text: editText, ...(asIs ? { as_is: true } : {}) })) endEdit();
   };
   const visible = blurbs.filter(b => showHidden || !b.hidden);
+  const [moreBlurbs, setMoreBlurbs] = useState(false);
   // The discussion since the form the author sees: what "Redo with this
   // discussion" hands the engine (workflow_page.act, with_discussion).
   const thread = unit.thread || [];
@@ -923,7 +936,13 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
                 {!reasonOpen && <span className="wf-fold-peek wf-line-peek">{plainLine(form.reason)}</span>}</button>
               {reasonOpen && <div className="wf-reason-text">{form.reason}</div>}</div>
           : <div className="wf-reason"><b>Reason:</b> {form.reason || <i className="muted">(none given)</i>}</div>}
-        {form.text && form.text !== parentSaid && <Said className="muted wf-said" text={form.text} />}
+        {form.text && form.text !== parentSaid && (form.reason
+          ? <div className="wf-note">
+              <button className="wf-fold" aria-expanded={noteOpen} onClick={() => setNoteOpen(!noteOpen)}>
+                <span className="wf-fold-title"><span aria-hidden="true">{noteOpen ? "▾" : "▸"}</span> The engine's note</span>
+                {!noteOpen && <span className="muted wf-fold-peek">{plainLine(form.text)}</span>}</button>
+              {noteOpen && <Said className="muted wf-said" text={form.text} />}</div>
+          : <Said className="muted wf-said" text={form.text} />)}
         {form.elsewhere && <div className="bad">This change is to another paragraph, not this one. Accept and Edit change that paragraph, shown below; Reject leaves both as they are.</div>}
         {form.unapplied && <div className="bad">Cannot be applied as proposed: {form.unapplied}. Redo or edit it.</div>}
         {mode === "edit" && inline ? <FormEditor value={text} onChange={setText} onSave={() => void saveEdit()}
@@ -953,24 +972,30 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {form.placement.supersedes.length > 0 ? <> It takes the place of: {form.placement.supersedes.map(q => `“${q}”`).join("; ")} (each comes to you once the text is in).</> : " It supersedes no old paragraph."}
       </div>}
       {mode === "redo" && <div className="wf-redo">
-        <div className="muted">What is wrong (tick any; most recent first)</div>
+        {/* The author's own words first: the box is what they use; the
+            blurbs (every one ever made in this manuscript) follow, the
+            most recent few in sight and the rest behind "More". */}
+        <textarea className="devedit-edit" rows={3} value={free} autoFocus aria-label="What to change"
+          placeholder="What should change? (in your words)" onChange={e => setFree(e.target.value)} />
+        <div className="muted">Or tick what is wrong (most recent first)</div>
         <div className="wf-blurbs">
-          {visible.map(b => (
+          {(moreBlurbs ? visible : visible.slice(0, BLURBS_SHOWN)).map(b => (
             <span key={b.text} className={`wf-blurb${b.hidden ? " hidden" : ""}`}>
               <label><input type="checkbox" checked={ticked.includes(b.text)}
                 onChange={e => setTicked(t => e.target.checked ? [...t, b.text] : t.filter(x => x !== b.text))} /> {b.text}</label>
               <button className="wf-x" title={b.hidden ? "Show this blurb again" : "Hide this blurb"} aria-label={b.hidden ? `Show ${b.text}` : `Hide ${b.text}`}
                 onClick={() => void run("blurb_hide", { text: b.text, hidden: !b.hidden })}>{b.hidden ? "↺" : "×"}</button>
             </span>))}
+          {visible.length > BLURBS_SHOWN && <button className="pill" onClick={() => setMoreBlurbs(!moreBlurbs)}>
+            {moreBlurbs ? "Fewer" : `More (${visible.length - BLURBS_SHOWN})…`}</button>}
         </div>
-        <div className="devedit-actions">
+        {moreBlurbs && <div className="devedit-actions">
           <input className="wf-input" value={newBlurb} placeholder="a new blurb (two or three words)" onChange={e => setNewBlurb(e.target.value)} />
           <button className="pill" disabled={!newBlurb.trim() || busy} onClick={async () => {
             if (await run("blurb_add", { blurbs: [newBlurb.trim()] })) { setTicked(t => [...t, newBlurb.trim()]); setNewBlurb(""); }
           }}>Add</button>
           <label className="muted"><input type="checkbox" checked={showHidden} onChange={e => setShowHidden(e.target.checked)} /> show hidden</label>
-        </div>
-        <textarea className="devedit-edit" rows={3} value={free} placeholder="Or say it in your words (the engine may turn it into a new blurb)" onChange={e => setFree(e.target.value)} />
+        </div>}
         {fresh.length > 0 && <label className="muted"><input type="checkbox" checked={withTalk} onChange={e => setWithTalk(e.target.checked)} /> with the discussion below ({fresh.length} exchange{fresh.length === 1 ? "" : "s"})</label>}
         <div className="devedit-actions">
           <button className="pill on" disabled={busy || (!ticked.length && !free.trim() && !(withTalk && fresh.length))} onClick={async () => {
@@ -1010,7 +1035,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
           {pending && <button className="pill" disabled={busy} onClick={async () => {
             if (await run("act", { label: unit.label, action: "reject" })) endEdit();
           }} title={noOriginal || newEssay ? "Drop the proposed text" : "Keep the original"}>
-            {kept ? "Keep it" : firstKind === "insert" ? "Reject (insert nothing)" : noOriginal ? "Reject (drop)" : "Reject (keep original)"}</button>}
+            {kept ? "Keep it" : firstKind === "insert" || noOriginal ? "Reject" : "Keep the original"}</button>}
           <button className="pill" onClick={endEdit}>Cancel (close this box)</button>
         </div>
       </div>}
@@ -1022,7 +1047,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
           <button className="pill on" disabled={busy || !!form?.unapplied || (unit.kind === "elsewhere" && !!unit.unapplied)} onClick={() => void run("act", { label: unit.label, action: "accept" })}>
             {kept && firstKind === "cut" ? "Cut it" : "Accept"}</button>
           <button className="pill" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "reject" })}
-            title={noOriginal || newEssay ? "Drop the proposed text" : "Keep the original"}>{kept ? "Keep it" : firstKind === "insert" ? "Reject (insert nothing)" : noOriginal ? "Reject (drop)" : "Reject (keep original)"}</button>
+            title={noOriginal || newEssay ? "Drop the proposed text" : "Keep the original"}>{kept ? "Keep it" : firstKind === "insert" || noOriginal ? "Reject" : "Keep the original"}</button>
           <button className="pill" disabled={busy} onClick={() => setMode("redo")}>{kept ? "Merge or redo…" : "Redo…"}</button>
           <button className="pill" disabled={busy} onClick={() => {
             // A change filed under this unit but made to another paragraph
@@ -1196,7 +1221,7 @@ function BriefCard({ v, run, asking, manuscript }: {
       {due && <div className="bad">The story has changed since this workflow last saw it. Update the brief before the next model turn: does it still point at what needs doing? Rulings already made stay as they are. (Or close the workflow, or start over.)</div>}
       {!editing && (inst.brief ? <p className="wf-brief-text">{inst.brief}</p>
         : <p className="muted">No brief yet: say what to build or improve, and what to take into account.</p>)}
-      {!editing && last && <div className="muted">Edited {changes.length > 1 ? `${changes.length} times; last ` : ""}at the {STEP_WORDS[last.detail.step] || last.detail.step} step, {new Date(last.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}. Earlier turns kept the brief they had.</div>}
+      {!editing && last && <div className="muted">Edited {changes.length > 1 ? `${changes.length} times; last ` : ""}at the {STEP_WORDS[last.detail.step] || last.detail.step} step, {new Date(last.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}{v.turns.length ? ". Earlier turns kept the brief they had." : "."}</div>}
       {editing && <>
         <textarea className="devedit-edit wf-brief-edit" autoFocus value={draft} aria-label="The brief"
           rows={Math.min(24, Math.max(8, draft.split("\n").length + Math.ceil(draft.length / 60)))}
@@ -1218,33 +1243,44 @@ function BriefCard({ v, run, asking, manuscript }: {
   );
 }
 
-function StartStep({ v, run, busy }: { v: View; run: (m: string, p: Record<string, unknown>) => Promise<boolean>; busy: boolean }) {
+function StartStep({ v, run, busy, manuscript }: { v: View; run: (m: string, p: Record<string, unknown>) => Promise<boolean>; busy: boolean; manuscript: string }) {
   const inst = v.instance;
-  const [add, setAdd] = useState<Record<string, string>>({});
   const recs = v.recommendations;
   // Which turn is running: a button is named for its own work only.
   const doing = v.job?.state === "running" ? v.job.method : "";
-  return <>
-    {inst.carried_from && <div className="card muted">Choices carried from the last instance.
-      {(v.since_last.added.length || v.since_last.removed.length) ? ` Since then: added ${v.since_last.added.join(", ") || "none"}; removed ${v.since_last.removed.join(", ") || "none"}.` : " The reading order has not changed since."}</div>}
-    {LISTS.map(which => (
+  // "Asking…" only while this button's own request is out: other actions
+  // (On to Letter, a list change) make the page busy too.
+  const [asked, setAsked] = useState(false);
+  const [emptyOpen, setEmptyOpen] = useOpen(`authorlm.wf.emptyLists.${manuscript}.${inst.id}`, false);
+  const listCard = (which: typeof LISTS[number]) => (
       <div className="card" key={which}>
         <div className="card-head"><span>{LIST_WORDS[which]}</span></div>
         {(inst[which] || []).length ? <ul className="wf-list">{(inst[which] || []).map(e => <li key={e}>{short(e)}
           {inst.step !== "done" && <button className="wf-x" aria-label={`Remove ${e}`} disabled={busy}
             onClick={() => void run("list", { list: which, essay: e, change: "remove" })}>×</button>}</li>)}</ul>
-          : <p className="muted">Empty: the author's explicit choice.</p>}
-        {inst.step !== "done" && <div className="devedit-actions">
-          <select value={add[which] || ""} onChange={e => setAdd(a => ({ ...a, [which]: e.target.value }))} aria-label={`Add to ${which}`}>
-            <option value="">Add an essay…</option>
-            {/* Sources are drafts under _drafts/; the other lists take essays of the book. */}
-            {(which === "sources" ? v.drafts || [] : v.order).filter(e => e !== inst.file && !(inst[which] || []).includes(e)).map(e => <option key={e} value={e}>{which === "sources" ? e.replace(/^_drafts\//, "") : short(e)}</option>)}
-          </select>
-          <button className="pill" disabled={!add[which] || busy} onClick={async () => {
-            if (await run("list", { list: which, essay: add[which], change: "add" })) setAdd(a => ({ ...a, [which]: "" }));
-          }}>Add</button>
-        </div>}
-      </div>))}
+          : <p className="muted">None.</p>}
+        {inst.step !== "done" && <select value="" disabled={busy} aria-label={`Add to ${which}`}
+          onChange={e => { if (e.target.value) void run("list", { list: which, essay: e.target.value, change: "add" }); }}>
+          <option value="">Add an essay…</option>
+          {/* Sources are drafts under _drafts/; the other lists take essays of the book. */}
+          {(which === "sources" ? v.drafts || [] : v.order).filter(e => e !== inst.file && !(inst[which] || []).includes(e)).map(e => <option key={e} value={e}>{which === "sources" ? e.replace(/^_drafts\//, "") : short(e)}</option>)}
+        </select>}
+      </div>);
+  return <>
+    {inst.carried_from && <div className="card muted">Choices carried from the last instance.
+      {(v.since_last.added.length || v.since_last.removed.length) ? ` Since then: added ${v.since_last.added.join(", ") || "none"}; removed ${v.since_last.removed.join(", ") || "none"}.` : " The reading order has not changed since."}</div>}
+    {/* A list the author has not touched folds into one line with the
+        other empty ones (owner, 2026-12-11: "parts of the page that I have
+        not interacted with … minimized to begin with"); a list with essays
+        in it stays open. Picking an essay adds it at once: no second
+        button. Opening the folded lists is a personal setting, browser
+        storage per instance (`authorlm.wf.emptyLists.<ms>.<instance>`). */}
+    {LISTS.filter(which => (inst[which] || []).length).map(listCard)}
+    {LISTS.some(which => !(inst[which] || []).length) && <div className="card wf-folded">
+      <button className="wf-fold" aria-expanded={emptyOpen} onClick={() => setEmptyOpen(!emptyOpen)}>
+        <span className="wf-fold-title"><span aria-hidden="true">{emptyOpen ? "▾" : "▸"}</span> {LISTS.some(which => (inst[which] || []).length) ? "Other lists" : "Lists"}</span>
+        <span className="muted wf-fold-peek">{LISTS.filter(which => !(inst[which] || []).length).map(which => LIST_WORDS[which].split(" — ")[0]).join(", ")}: none</span></button></div>}
+    {emptyOpen && LISTS.filter(which => !(inst[which] || []).length).map(listCard)}
     <div className="card">
       <div className="card-head"><span>Recommendations</span></div>
       {!recs.asked && <p className="muted">The engine reads the book's summaries as they are stored, and recommends essays for each list, with a reason each; nothing changes without your word.</p>}
@@ -1263,8 +1299,8 @@ function StartStep({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
             <button className="pill" disabled={busy} onClick={() => void run("rec", { list: r.list, essay: r.essay, change: r.change, verdict: "decline" })}>Decline</button>
           </div>}
         </div>))}
-      {inst.step === "start" && <button className="pill on" disabled={busy} onClick={() => void run("recommend", {})}>
-        {busy && (!doing || doing === "recommend") ? "Asking…" : recs.asked ? "Ask again" : "Recommend"}</button>}
+      {inst.step === "start" && <button className="pill on" disabled={busy} onClick={async () => { setAsked(true); try { await run("recommend", {}); } finally { setAsked(false); } }}>
+        {(asked || doing === "recommend") ? "Asking…" : recs.asked ? "Ask again" : "Recommend"}</button>}
     </div>
   </>;
 }
@@ -1344,7 +1380,7 @@ function FindingCard({ f, here, run, busy, asking, manuscript, inst, reason, set
   const now: FindingDraft ={ title: f.title, where: f.where, what: f.what, why: f.why, direction: f.direction, tier: f.tier };
   const changed = editing ? Object.fromEntries(Object.entries(draft!).filter(([k, s]) => s.trim() !== (now[k] || ""))) : {};
   return (
-    <div className={`card wf-finding${f.verdict ? " ruled" : ""}`}>
+    <div className={`card wf-finding${f.verdict ? " ruled" : ""}`} id={`finding-${f.item}`}>
       <div className="card-head"><span>{f.item}</span>{f.tier && <span className={`wf-tier ${f.tier}`}>{f.tier}</span>}
         {f.edited.length > 0 && <span className="wf-edited" title={`You changed: ${f.edited.join(", ")}`}>edited</span>}
         {f.verdict && <span className="state done">{f.verdict}{f.reason ? `: ${f.reason}` : ""}</span>}
@@ -1457,26 +1493,27 @@ function LetterStep({ v, run, busy, asking, manuscript }: {
     {L.drafted && <div className="card">
       {/* When every finding is ruled, say so and point at the next step's
           button (the gate bar at the top of the page). */}
-      {L.findings.length > 0 && !L.unruled.length && <p className="wf-all-decided">{v.instance.step === "letter"
-        ? <>All {L.findings.length} findings decided — next: <b>On to Construction</b>, at the top of the page.</>
-        : <>All {L.findings.length} findings decided — the walk goes on.</>}</p>}
+      {L.findings.length > 0 && !L.unruled.length && (v.instance.step === "letter"
+        ? <div className="devedit-actions wf-all-decided"><span>All {L.findings.length} findings decided.</span>
+            {!v.gate && <button className="pill on" disabled={busy} onClick={() => void run("advance", {})}>On to {STEP_WORDS[v.next_step || ""]}</button>}</div>
+        : <p className="wf-all-decided">All {L.findings.length} findings decided — the walk goes on.</p>)}
       {L.revision > 0 && <p className="muted">Revision {L.revision} of the letter, asked at the {STEP_WORDS[L.revised_at] || L.revised_at} step{L.note ? `: “${L.note}”` : ""}. The earlier letter is kept below.</p>}
       {L.unruled.length > 0 && v.instance.step !== "letter" && <p>{L.unruled.length} finding(s) wait for your verdict before the walk goes on.</p>}
       {drafting && !L.findings.length && <div className="devedit-actions"><span className="muted">The letter as written has no findings.</span>
         <button className="pill on" disabled={busy} onClick={() => void run("accept_letter", {})}>Accept with no findings</button></div>}
-      <RevisePanel v={v} run={run} busy={busy} manuscript={manuscript} />
     </div>}
     {L.findings.map(f => <FindingCard key={f.item} f={f} here={here} run={run} busy={busy} asking={asking}
       manuscript={manuscript} inst={v.instance.id} reason={reasons[f.item] ?? ""} revised={L.revision > 0}
       setReason={s => setReasons(r => ({ ...r, [f.item]: s }))} />)}
     {L.drafted && <KeepCard L={L} here={here} run={run} busy={busy} asking={asking} manuscript={manuscript} inst={v.instance.id} />}
+    {/* Read once at most, ruled nowhere: one line each until opened. */}
     {L.drafted && <div className="card">
-      {Object.keys(L.passes).length > 0 && <><div className="card-head"><span>Passes</span></div>
-        <ul>{Object.entries(L.passes).map(([name, p]) => <li key={name}><b>{name}</b>: {p.needed ? "needed" : "not needed"}{p.reason ? ` — ${p.reason}` : ""}</li>)}</ul></>}
-      {L.notes.length > 0 && <><div className="card-head"><span>Paragraph notes</span></div>
-        <p className="muted">Not ruled one by one; construction picks each up at its paragraph.</p>
-        <ul>{L.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></>}
+      {Object.keys(L.passes).length > 0 && <details><summary className="muted">Passes the letter asks for: {Object.entries(L.passes).filter(([, p]) => p.needed).map(([n]) => n).join(", ") || "none"}</summary>
+        <ul>{Object.entries(L.passes).map(([name, p]) => <li key={name}><b>{name}</b>: {p.needed ? "needed" : "not needed"}{p.reason ? ` — ${p.reason}` : ""}</li>)}</ul></details>}
+      {L.notes.length > 0 && <details><summary className="muted">{L.notes.length} paragraph note(s): construction picks each up at its paragraph</summary>
+        <ul>{L.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></details>}
       <details><summary className="muted">The letter as written</summary><pre className="wf-pre">{L.text}</pre></details>
+      <RevisePanel v={v} run={run} busy={busy} manuscript={manuscript} />
     </div>}
     {L.earlier.length > 0 && <details className="card wf-earlier">
       <summary className="muted">{L.earlier.length} earlier letter(s), superseded: kept on the record, no longer in force</summary>
@@ -1659,7 +1696,7 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
       <div className="wf-progress-how">{intro}</div></div>}
     {before.length > 0 && <div className="card wf-folded">
       <button className="wf-fold" aria-expanded={showBefore} onClick={() => setShowBefore(!showBefore)}>
-        <span className="wf-fold-title"><span aria-hidden="true">{showBefore ? "▾" : "▸"}</span> {before.length} {w.unit}(s) before this one</span>
+        <span className="wf-fold-title"><span aria-hidden="true">{showBefore ? "▾" : "▸"}</span> {before.length} {w.unit}(s) {lo >= all.length ? "worked" : "before this one"}</span>
         <span className="muted wf-fold-peek">{span(before)}</span></button></div>}
     {showBefore && before.map(unitForm)}
     {now.map(unitForm)}
@@ -1676,6 +1713,7 @@ function WalkStep({ v, run, busy, manuscript, showHidden, setShowHidden }: {
             ? `The essay is built — review the ${(w.unclaimed || []).length} old paragraph(s) no beat claimed`
             : "The essay is built — conclude the beats"}</button>}
       {w.end && <span className="muted">{w.mode === "beats" ? "The beats are concluded." : "The walk has reached the end of the essay."}</span>}
+      {w.end && !v.gate && <button className="pill on" disabled={busy} onClick={() => void run("advance", {})}>On to {STEP_WORDS[v.next_step || ""]}</button>}
     </div>}
     {after.length > 0 && <div className="card wf-folded">
       <button className="wf-fold" aria-expanded={showAfter} onClick={() => setShowAfter(!showAfter)}>
@@ -1713,7 +1751,11 @@ function Checklist({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
   const [ticks, setTicks] = useState<Record<string, boolean>>(() => Object.fromEntries(c.passes.map(p => [p.name, p.ticked])));
   useEffect(() => setTicks(Object.fromEntries(c.passes.map(p => [p.name, p.ticked]))), [c]);
   const here = v.instance.step === "filters";
-  return <div className="card">
+  const [changing, setChanging] = useState(false);
+  if (c.confirmed && !changing && !c.revised_here) return <div className="card wf-checklist wf-folded devedit-actions">
+    <span><b>{v.instance.filters.length} filter passes chosen:</b> <span className="muted">{v.instance.filters.join(", ")}</span></span>
+    {here && <button className="pill" disabled={busy} onClick={() => setChanging(true)}>Change</button>}</div>;
+  return <div className="card wf-checklist">
     <div className="card-head"><span>Filter passes</span>{c.confirmed && <span className="state done">chosen</span>}</div>
     <p className="muted">Ticking only includes a pass; they always run in this order. This manuscript's own filters run after the claim passes and before the line and copy passes.</p>
     {c.revised_here && <p className="wf-revised-line">The letter was revised here: its passes re-tick this list, and the passes you choose now apply only to the units still ahead.</p>}
@@ -1721,7 +1763,7 @@ function Checklist({ v, run, busy }: { v: View; run: (m: string, p: Record<strin
       <label><input type="checkbox" checked={!!ticks[p.name]} disabled={!here || busy}
         onChange={e => setTicks(t => ({ ...t, [p.name]: e.target.checked }))} /> <b>{p.name}</b></label>
       <span className="muted">{p.stage === "manuscript" && p.summary ? `${p.summary} (${p.why})` : p.why}</span></div>)}
-    {here && <button className="pill on" disabled={busy} onClick={() => void run("filters", { names: c.passes.filter(p => ticks[p.name]).map(p => p.name) })}>
+    {here && <button className="pill on" disabled={busy} onClick={async () => { if (await run("filters", { names: c.passes.filter(p => ticks[p.name]).map(p => p.name) })) setChanging(false); }}>
       {c.confirmed ? "Change the selection" : "Use these passes"}</button>}
   </div>;
 }
@@ -1855,6 +1897,8 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
   const [asking, setBusy] = useState(false);
+  // Which request is out (the top button says what moving on is doing).
+  const [doing, setDoing] = useState("");
   // Busy while a request is out, or while a model turn runs on the server.
   const busy = asking || view?.job?.state === "running";
   const [showHidden, setShowHiddenState] = useState(() => recall(`authorlm.wf.hiddenBlurbs.${manuscript}`) === "1");
@@ -1941,7 +1985,7 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
 
   const run = useCallback(async (method: string, params: Record<string, unknown>): Promise<boolean> => {
     if (!view) return false;
-    setBusy(true);
+    setBusy(true); setDoing(method);
     try {
       const out = await transport.request<View | unknown>(method, { id: view.instance.id, ...params });
       if (out && typeof out === "object" && "instance" in (out as View)) setView(out as View);
@@ -1950,7 +1994,7 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
       void loadOv();  // the essays' steps and the month's usage move with every action
       return true;
     } catch (err) { setError((err as Error).message); return false; }
-    finally { setBusy(false); }
+    finally { setBusy(false); setDoing(""); }
   }, [transport, view, loadView, loadOv]);
 
   // Once a workflow instance is open, the essay, workflow and step
@@ -1986,6 +2030,21 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
   const workUnits = [...(view?.walk?.units || []), ...(view?.wrapup?.items || [])];
   const current = workUnits.find(u => u.state === "pending")?.label || view?.walk?.next || "";
   const navFolded = here && !!inst && !navOpen;
+  // The next action at the top of the page: what the gate waits for, as a
+  // button. `scroll` buttons only bring the place into view.
+  const to = (sel: string) => () => document.querySelector(sel)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const L = view?.letter;
+  const next: { label: string; go: () => void; scroll?: boolean; note?: string } | null = !view || !inst || shownStep !== inst.step ? null
+    : view.job?.state === "running" ? null
+    : inst.step === "letter" && L && !L.drafted ? { label: "Write the letter", go: () => void run("letter", {}) }
+    : inst.step === "letter" && L && L.unruled.length ? { label: `Go to ${L.unruled[0]}`, scroll: true, note: `${L.unruled.length} finding(s) wait for your verdict.`, go: to(`#finding-${L.unruled[0]}`) }
+    : inst.step === "filters" && view.checklist && !inst.filters_confirmed ? { label: "Choose the filter passes", scroll: true, go: to(".wf-checklist") }
+    : inst.step === "wrapup" && view.wrapup && !view.wrapup.drafted ? { label: "Show the wrap-up", go: () => void run("wrapup", {}) }
+    : inst.step === "lint" && !view.lint ? { label: "Run lint", scroll: true, go: to(".wf-lint") }
+    : current ? { label: `Go to ${current}`, scroll: true, note: workUnits.some(u => u.state === "pending") ? `${current} waits for you.` : "",
+        go: () => (document.getElementById(`unit-${current}`) || document.querySelector(".wf-walk-next") || document.querySelector(".wf-progress"))?.scrollIntoView({ behavior: "smooth", block: "start" }) }
+    : null;
+  const moving = asking && doing === "advance";
 
   return (
     <div className="wf">
@@ -2049,19 +2108,21 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
         </>}
         {instanceId && !here && !error && <div className="muted">Loading the workflow…</div>}
         {here && view && inst && inst.step !== "done" && <div className="wf-gate">
-          {/* The server's gate already says what waits ("the wrap-up waits: …",
-              "lint waits: …"): shown once, capitalised, not prefixed again. */}
-          {view.gate ? <span className="muted">{/\bwaits\b/i.test(view.gate) ? view.gate.charAt(0).toUpperCase() + view.gate.slice(1)
-              : `${STEP_WORDS[view.next_step || ""]} waits: ${view.gate}`}</span>
-            : <button className="pill on" disabled={busy} onClick={() => void run("advance", {})}>On to {STEP_WORDS[view.next_step || ""]}</button>}
-          {/* The unit to work now, one tap away from the top of the page:
-              the first screen is the navigation, the work sits below it. */}
-          {view.gate && shownStep === inst.step && current &&
-            <button className="pill on" onClick={() => (document.getElementById(`unit-${current}`) || document.querySelector(".wf-walk-next") || document.querySelector(".wf-progress"))?.scrollIntoView({ behavior: "smooth", block: "start" })}>
-              Go to {current}</button>}
+          {/* The one next thing, as a button that does it, at the top of the
+              page (owner, 2026-12-11: "all of the immediate next steps are
+              always clear"): the gate's own words only when no button says
+              it better, without the command-line and skip hints (Skip is in
+              the panel below). */}
+          {view.gate && next ? <>
+              {next.note && <span className="muted">{next.note}</span>}
+              <button className="pill on" disabled={busy && !next.scroll} onClick={next.go}>{next.label}</button></>
+            : view.gate ? <span className="muted">{plainGate(view.gate, STEP_WORDS[view.next_step || ""])}</span>
+            : <button className="pill on" disabled={busy} onClick={() => void run("advance", {})}>
+                {moving ? `Moving on to ${STEP_WORDS[view.next_step || ""]}: landing this step's changes in the story and its Doc tab…` : `On to ${STEP_WORDS[view.next_step || ""]}`}</button>}
+          {!view.gate && inst.step === "start" && !inst.brief && <span className="bad-note">No brief yet: the letter reads it. Write it below first.</span>}
           {/* Always in sight from the start to the end of construction, beside
               the button that moves on, not inside the switch panel below. */}
-          {["start", "letter", "construction"].includes(inst.step) &&
+          {(["start", "letter"].includes(inst.step) || (inst.step === "construction" && !view.walk?.end)) &&
             <WalkChoice key={inst.id} inst={inst} ov={ov} run={run} busy={busy} />}
         </div>}
         {route.essay && essay && !essay.open && <details className="wf-start" key={route.essay} open={startOpen}>
@@ -2098,13 +2159,14 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
 
       {here && view && inst && <>
         <div className="card wf-head">
-          <div className="card-head"><span>{short(inst.file)} · {inst.kind} #{inst.number}</span>
-            <span className="muted">{inst.engine}{inst.model ? ` (${inst.model})` : ""} · {walkLabel(inst.construction_mode, inst.unit)}; filters {UNIT_WORDS[inst.filter_unit] || `by ${inst.filter_unit}`}</span>
-            {view.protected && <span className="wf-tier must" title="register = &quot;protected&quot; in the toc">protected register</span>}</div>
+          {/* The essay and instance are named in the line at the top; here,
+              folded, how it runs and the controls to change it. */}
+          {view.protected && <div className="card-head"><span className="wf-tier must" title="register = &quot;protected&quot; in the toc">protected register</span></div>}
           {inst.engine === "openai-api" && <div className="muted">openai-api is billed: each turn's dollars are under Usage, above.</div>}
           {inst.engine === "openai-api" && inst.step !== "done" && <CostEstimate transport={transport} engine={inst.engine} model={inst.model} id={inst.id} />}
+          {inst.step === "done" && <div className="muted">{inst.engine}{inst.model ? ` (${inst.model})` : ""} · {walkLabel(inst.construction_mode, inst.unit)}; filters {UNIT_WORDS[inst.filter_unit] || `by ${inst.filter_unit}`}</div>}
           {inst.step !== "done" && <details className="wf-settings">
-            <summary>Switch engine or unit, skip a step, or start over</summary>
+            <summary><span className="muted">{inst.engine}{inst.model ? ` (${inst.model})` : ""} · {walkLabel(inst.construction_mode, inst.unit)}; filters {UNIT_WORDS[inst.filter_unit] || `by ${inst.filter_unit}`}</span> — switch, skip a step, or start over</summary>
             <div className="devedit-actions">
               <select value={sw.engine || inst.engine} onChange={e => setSw(s => ({ ...s, engine: e.target.value }))} aria-label="Engine">
                 {ov.engines.map(k => <option key={k} value={k}>{k}</option>)}</select>
@@ -2140,7 +2202,7 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
           {view.abandoned && <div className="wf-abandoned">Abandoned at the {STEP_WORDS[view.abandoned.step] || view.abandoned.step} step: {view.abandoned.reason}
             {view.abandoned.successor && <> <button className="pill" onClick={() => onRoute({ essay: inst.file, instance: view.abandoned!.successor!, step: "" })}>Open the instance that replaced it</button></>}</div>}
           {view.restarted_from && <div className="muted">Started over from an abandoned instance: {view.restarted_from.reason}</div>}
-          {view.skipped.length > 0 && <ul className="muted">{view.skipped.map(d => <li key={d.id}>Skipped {(d.detail.skipped || []).join(", ")}: {d.reason}</li>)}</ul>}
+          {view.skipped.some(d => (d.detail.skipped || []).length) && <ul className="muted">{view.skipped.filter(d => (d.detail.skipped || []).length).map(d => <li key={d.id}>Skipped {(d.detail.skipped || []).join(", ")}: {d.reason}</li>)}</ul>}
         </div>
 
         <BriefCard key={inst.id} v={view} run={run} asking={asking} manuscript={manuscript} />
@@ -2148,7 +2210,7 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
         {view.job && <JobCard key={view.job.id} job={view.job} run={run}
           dismiss={() => void run("job_dismiss", { job: view.job!.id })} />}
         <LandingCard v={view} run={run} busy={busy} />
-        {shownStep === "start" && <StartStep v={view} run={run} busy={busy} />}
+        {shownStep === "start" && <StartStep v={view} run={run} busy={busy} manuscript={manuscript} />}
         {shownStep === "letter" && <LetterStep v={view} run={run} busy={busy} asking={asking} manuscript={manuscript} />}
         {["construction", "wrapup", "filters"].includes(shownStep) && shownStep === inst.step &&
           <LetterInForce v={view} run={run} busy={busy} manuscript={manuscript} toLetter={() => setStep("letter")} />}

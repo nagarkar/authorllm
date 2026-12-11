@@ -199,6 +199,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
   const [editing, setEditing] = useState(false);
   const [typed, setTyped] = useState("");
   const [log, setLog] = useState<Batch[]>([]);
+  const shownLog = scope ? log.filter(b => b.changes.some(c => c.file === scope)) : log;
   const [askedRule, askedFile] = filter.split(":");
 
   useEffect(() => { remember(`${store}.rules`, JSON.stringify(rules)); }, [store, rules]);
@@ -480,7 +481,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
       <section className="card">
         <div className="card-head"><span>Lint</span><span className="badge">{scope ? short(scope) : `${ticked.length} tab${ticked.length === 1 ? "" : "s"}`}</span>
           <span className="badge">{rules.length} rules</span></div>
-        <p className="muted">Lint is deterministic and free: it runs on the server at once, calls no model and writes nothing. Fixes you apply go into the file at once; no form is made. A bulk fix goes to its Doc tab in the background; one-by-one fixes go to the tab together, once its last finding is ruled.</p>
+        {!scope && <p className="muted">Lint is deterministic and free: it runs on the server at once, calls no model and writes nothing. Fixes you apply go into the file at once; no form is made. A bulk fix goes to its Doc tab in the background; one-by-one fixes go to the tab together, once its last finding is ruled.</p>}
         {ahead.length > 0 && <div className="lint-sync lint-ahead">{ahead.map(([file, t]) =>
           <div key={file} className="lint-tab-out"><span className="runs-name">{short(file)}</span>
             <span className="muted"> · The file is {t.ahead} fix{t.ahead === 1 ? "" : "es"} ahead of its Doc tab.</span>{" "}
@@ -501,12 +502,17 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
             <span className="runs-tab-body"><span className="runs-name">{t.title}</span><span className="muted"> {t.file}{t.checked_out ? " · in the Doc (pulled first, pushed after)" : ""}</span>
               {t.owner_edits && <span className="moved bad-note">Not linted, no fix applied: {t.owner_edits}</span>}</span>
           </label>))}</div></>}
-        {rulePicker("Proof rules", PROOF)}
-        {rulePicker("Style checks", STYLE)}
+        {/* Inside a workflow (scope) the rules are a setting seldom
+            touched: they fold under Run lint, so the button is in sight. */}
+        {!scope && <>{rulePicker("Proof rules", PROOF)}
+        {rulePicker("Style checks", STYLE)}</>}
         <div className="devedit-actions">
           <button className="btn take" disabled={!!pending.run || !ticked.length || !rules.length} onClick={() => void run(ticked, rules)}>
             {pending.run ? "Linting…" : scope ? (result ? "Run lint again" : "Run lint") : `Run lint on ${ticked.length} tab${ticked.length === 1 ? "" : "s"}`}</button>
         </div>
+        {scope && <details><summary className="muted">Rules: {rules.length} ticked</summary>
+          {rulePicker("Proof rules", PROOF)}
+          {rulePicker("Style checks", STYLE)}</details>}
       </section>
 
       {result && <section className="card">
@@ -634,11 +640,13 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
           <p className="muted">{g.note}</p></details>
       </section>)}
 
-      <section className="card">
-        <div className="card-head"><span>Changes made here</span><span className="badge">{log.length} apply click{log.length === 1 ? "" : "s"}</span></div>
+      {/* Inside a workflow (scope), only this essay's fixes, and no card
+          until there is one: another essay's history is not this work. */}
+      {(!scope || shownLog.length > 0) && <section className="card">
+        <div className="card-head"><span>Changes made here</span><span className="badge">{shownLog.length} apply click{shownLog.length === 1 ? "" : "s"}</span></div>
         <p className="muted">Every paragraph a fix changed, before and after, is kept in the workspace database (table lint_changes), with where it stands with the Doc. Undo puts the before back in the file at once; the tab follows the same way.</p>
-        {log.length === 0 && <p className="muted">Nothing applied from this page yet.</p>}
-        {log.slice(0, 20).map(b => {
+        {shownLog.length === 0 && <p className="muted">Nothing applied from this page yet.</p>}
+        {shownLog.slice(0, 20).map(b => {
           const open = b.changes.filter(c => !c.undone_at);
           return <details key={b.batch} className="lint-batch">
             <summary><span className="runs-name">{new Date(b.at).toLocaleString()}</span> <span className="muted">{b.changes.length} paragraph(s) in {[...new Set(b.changes.map(c => short(c.file)))].join(", ")} · {[...new Set(b.changes.map(c => c.rule))].join(", ")}{open.length ? "" : " · undone"}</span></summary>
@@ -648,7 +656,7 @@ export function Lint({ transport, manuscript, tabs, ticked, setTicked, filter, o
             {outcome(`undo:${b.batch}`)}
           </details>;
         })}
-      </section>
+      </section>}
     </div>
   );
 }
