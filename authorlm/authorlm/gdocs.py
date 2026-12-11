@@ -1886,6 +1886,76 @@ def forms_pending(db: Database, manuscript_id: str,
     return row["origin_type"] if row else None
 
 
+# A form and its record are one thing in two halves (owner): every form in a
+# tab has exactly one open record, and every open record has its form in
+# the tab. Whatever writes or takes out a form changes both together, and
+# `form_pairs_check` (on `authorlm doctor -m`) reports any half left alone
+# (nagarkar/authorllm#639).
+FORM_RECORD_STATES = ("written", "proposed", "conversation")
+
+
+def unpaired_forms(db: Database, manuscript: dict, relpath: str,
+                   marked: str) -> dict:
+    """The halves of `relpath`'s forms that lost their partner, read from
+    the tab's marked markdown `marked`: {"forms": [form...] in the tab
+    with no open record, "records": [row...] open with no form in the
+    tab}. A replacement pairs on its old half, which the author never
+    edits and the export gives back byte for byte; an insertion has no
+    old half and the author may reword its new one, so insertions pair
+    by count, first with first."""
+    rows = db.all(
+        "SELECT id, origin_type, state, proposed_old, proposed_new, "
+        "created_at FROM doc_threads WHERE manuscript_id = ? AND file = ? "
+        f"AND state IN ({','.join('?' * len(FORM_RECORD_STATES))}) "
+        "ORDER BY created_at, id",
+        (manuscript["id"], relpath, *FORM_RECORD_STATES))
+    forms = form_grammar.pending_forms(marked or "")
+    lone_forms = []
+    rest = [dict(r) for r in rows]
+    for f in forms:
+        if f["kind"] == "replace":
+            hit = next((r for r in rest if (r["proposed_old"] or "")
+                        == f["old"]), None)
+        else:
+            hit = next((r for r in rest if not r["proposed_old"]), None)
+        if hit is None:
+            lone_forms.append(f)
+        else:
+            rest.remove(hit)
+    return {"forms": lone_forms, "records": rest}
+
+
+def form_pairs_check(db: Database, manuscript: dict, service,
+                     docs_service) -> dict:
+    """`authorlm doctor -m <manuscript>`: every tab of one manuscript read
+    back, and each form or record that lost its other half named by file
+    (nagarkar/authorllm#639). Reads the Doc; changes nothing."""
+    meta = _mapping(db, manuscript)
+    links = meta.get(manuscript_bridge(manuscript).meta_key, {})
+    files = sorted(f for f, e in links.items()
+                   if not f.startswith("_") and isinstance(e, dict)
+                   and e.get("tab_id"))
+    bad = []
+    for rel in files:
+        marked = tab_marked_markdown(db, manuscript, rel, service,
+                                     docs_service).get("marked") or ""
+        lone = unpaired_forms(db, manuscript, rel, marked)
+        if lone["forms"] or lone["records"]:
+            bad.append(f"{rel}: {len(lone['forms'])} form(s) with no "
+                       f"record, {len(lone['records'])} record(s) with no "
+                       f"form")
+    name = f"forms and records ({manuscript['name']})"
+    if not bad:
+        return {"name": name, "ok": True, "state": "paired",
+                "detail": f"every form in {len(files)} tab(s) has its "
+                          f"open record, and every open record its form",
+                "fix": ""}
+    return {"name": name, "ok": False, "state": "unpaired",
+            "detail": "; ".join(bad),
+            "fix": "take a form with no record out of its tab (keep the "
+                   "old text); restage or close a record with no form"}
+
+
 def critique_forms_pending(db: Database, manuscript_id: str,
                            relpath: str) -> bool:
     """True when the essay still has critique pending forms in the Doc

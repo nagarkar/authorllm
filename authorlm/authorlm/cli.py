@@ -10224,6 +10224,30 @@ def _style_provenance(db, manuscript: dict, element: dict) -> str:
     return line + (f" · was: {was}" if was else "")
 
 
+def _form_pairs_doctor_check(args) -> dict:
+    """`doctor -m <name>`: one manuscript's forms and records, read from
+    its Doc (gdocs.form_pairs_check). Only with -m: it reads every tab."""
+    from . import gdocs
+
+    db = _open_db(args)
+    manuscript = _manuscript(db, args)
+    name = f"forms and records ({manuscript['name']})"
+    if not gdocs.doc_status(db, manuscript).get("_master_id"):
+        return {"name": name, "ok": True, "state": "no Doc",
+                "detail": "the manuscript has no master Doc", "fix": ""}
+    config = _load_config(args)
+    try:
+        service = gdocs.get_service(config, args.workspace,
+                                    interactive=False)
+        docs_service = gdocs.get_docs_service(config, args.workspace,
+                                              interactive=False)
+        return gdocs.form_pairs_check(db, manuscript, service, docs_service)
+    except Exception as err:  # noqa: BLE001 — reported as the check's state
+        return {"name": name, "ok": False, "state": "unread",
+                "detail": f"could not read the Doc: {err}",
+                "fix": "authorlm doc auth"}
+
+
 def cmd_doctor(args):
     """Each check with its state, detail and fix; exit 1 when one fails.
     Needs no workspace, so it runs before `setup` too."""
@@ -10237,6 +10261,8 @@ def cmd_doctor(args):
                                           doc_tabs.doctor_check()]
     if getattr(args, "workspace", None):
         checks.append(promote.doctor_check(api.db_path(str(_workspace(args)))))
+    if getattr(args, "manuscript", None):
+        checks.append(_form_pairs_doctor_check(args))
     ok = all(c["ok"] for c in checks)
     if getattr(args, "as_json", False):
         print(json.dumps({"ok": ok, "checks": checks}, indent=2))
@@ -12558,7 +12584,7 @@ def build_parser() -> argparse.ArgumentParser:
              "exit 1 when one fails (now: each web page is built and not "
              "older than its sources, the claude-headless engine finds "
              "`claude`, and every workflow decision promoted to a style law "
-             "names a law that exists). Example: authorlm doctor --json")
+             "names a law that exists; with -m, every form in the manuscript's Doc tabs has its open record and every open record its form). Example: authorlm doctor -m SMSTTD --json")
     p.add_argument("--json", action="store_true", dest="as_json",
                    help="print the checks as JSON")
     p.set_defaults(func=cmd_doctor)

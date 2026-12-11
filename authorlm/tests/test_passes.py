@@ -5605,7 +5605,9 @@ def _an_outside_caller_keeps_its_settings_and_withdraws(root: Path) -> None:
           and api.outstanding_revisions(db, manuscript, "other-tool")
           == {"solo.md": 1}
           and api.outstanding_revisions(db, manuscript, "nobody") == {})
-    gone = api.withdraw_revisions(db, manuscript, "solo.md", "ytlm")
+    staged_tab = fake.tab_text("solo.md")
+    gone = api.withdraw_revisions(db, manuscript, "solo.md", "ytlm",
+                                  fake, fake)
     states = {r["id"]: r["state"] for r in db.all(
         "SELECT id, state FROM doc_threads WHERE manuscript_id = ?", (mid,))}
     check("withdraw closes the caller's own written threads on the file "
@@ -5617,16 +5619,38 @@ def _an_outside_caller_keeps_its_settings_and_withdraws(root: Path) -> None:
           and all(states[w["id"]] == "withdrawn" for w in staged["written"])
           and api.outstanding_revisions(db, manuscript, "ytlm") == {},
           str(gone))
+    tab = fake.tab_text("solo.md")
+    check("...and takes the caller's forms out of the tab in place, "
+          "keeping the old text, in the same step (nagarkar/authorllm#639)",
+          "{{Beta, replaced.}}" in staged_tab.replace("~~", "")
+          or "Beta, replaced." in staged_tab,
+          staged_tab)
+    check("...so the tab holds neither form afterwards, and the old text "
+          "stands",
+          "{{" not in tab and "<<" not in tab
+          and "Beta is to be replaced." in tab
+          and "An added close." not in tab, tab)
+    lone = gdocs.unpaired_forms(db, manuscript, "solo.md",
+                                gdocs.tab_marked_markdown(
+                                    db, manuscript, "solo.md", fake,
+                                    fake)["marked"])
+    check("the pairing check finds no form without a record, and names "
+          "the other caller's record, whose form was never in the tab",
+          lone["forms"] == []
+          and [r["id"] for r in lone["records"]] == [other["id"]],
+          str(lone))
     check("...leaves another caller's thread written, and the local file "
           "as it was",
           states[other["id"]] == "written"
           and (ms / "solo.md").read_text() == OUTSIDE_ESSAY)
     check("...and with nothing out, withdraw is an empty list, not an "
           "error",
-          api.withdraw_revisions(db, manuscript, "solo.md", "ytlm") == [])
+          api.withdraw_revisions(db, manuscript, "solo.md", "ytlm",
+                                 fake, fake) == [])
     check("an unknown file raises, as staging does",
           _refuses(lambda: api.withdraw_revisions(
-              db, manuscript, "no-such.md", "ytlm"), "no document matching"))
+              db, manuscript, "no-such.md", "ytlm", fake, fake),
+              "no document matching"))
 
 
 EXTENDS_ESSAY = (
