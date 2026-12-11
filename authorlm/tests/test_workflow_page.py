@@ -527,10 +527,10 @@ def test_wrapup_and_filters() -> None:
         # The owner, 2026-12-11, on wrap-up cards with only Discuss…: "I
         # don't see ... any input for me."
         check("the page gives an open wrap-up item its reason and one ruling "
-              "button (Leave it out / Keep as is)",
+              "button, Accept",
               'const wOpen = unit.state === "open" && unit.label.startsWith("w:")' in wf
               and '{wOpen && form?.reason && <div className="wf-reason">' in wf
-              and '"Leave it out" : "Keep as is"' in wf)
+              and "Accept keeps it out; Discuss… to bring it back." in wf)
         v = call(ws, "act", id=iid, label="w:removed:1", action="reject")
         check("a removed passage with no placement is dropped",
               v["wrapup"]["items"][0]["state"] == "rejected")
