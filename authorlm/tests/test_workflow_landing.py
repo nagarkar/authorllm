@@ -145,6 +145,10 @@ def test_owner_edits_between_turns() -> None:
             "# One\n\nA new opening the owner wrote.\n\n"
             "The first paragraph, edited by hand.\n\nThe second\nparagraph.\n\n"
             "The third paragraph.\n")
+        # The essay changed since the workflow saw it: the next model turn
+        # waits for the brief (workflow/attention.py, owner 2026-12-11).
+        raises(lambda: call(ws, "propose", id=iid), "has changed since")
+        call(ws, "brief", id=iid, brief="Tighten it; keep the owner's opening.")
         v = call(ws, "propose", id=iid)
         u2 = v["walk"]["units"][1]
         check("the walk is cut from the base text: p2 is still the second "

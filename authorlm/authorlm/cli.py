@@ -7398,6 +7398,12 @@ def _record_road(db, manuscript: dict, plan: dict) -> dict:
     elif out["how"] == "skipped-before":
         print(ui.dim(f"Outside the workflow, as skipped on {inst['id']}: "
                      f"{out['decision']['reason']}"))
+    # This run works on the file as it is, without the workflow's rulings
+    # not yet landed (workflow/attention.py).
+    from .workflow import attention
+
+    for line in attention.notes(db, manuscript, [inst["file"]])[:-1]:
+        print(ui.dim(f"  {line}"))
     return out
 
 
@@ -8908,6 +8914,33 @@ def _doc_share_access(args) -> None:
 
 
 def cmd_doc(args):
+    """The doc verbs; list, diff, push and pull end by naming the open
+    workflows of the essays they touched (workflow/attention.py)."""
+    try:
+        _cmd_doc(args)
+    finally:
+        if getattr(args, "action", "") in ("list", "diff", "push", "pull"):
+            _print_open_workflows(args, [args.name] if getattr(args, "name", None) else None)
+
+
+def _print_open_workflows(args, names=None) -> None:
+    """Name each open workflow instance (of the essays `names`, or all)
+    and what has not landed; never stops the verb it follows."""
+    try:
+        from .workflow import attention
+
+        db = _open_db(args)
+        lines = attention.notes(db, _manuscript(db, args), names)
+    except (Exception, SystemExit):  # a note must never fail the verb
+        return
+    if lines:
+        print()
+        print(ui.bold("Open workflows:"))
+        for line in lines:
+            print(f"  {line}")
+
+
+def _cmd_doc(args):
     from . import docs
 
     db = _open_db(args)
@@ -10251,6 +10284,7 @@ def cmd_status(args):
     open_tasks = imp.open_count(db)
     if open_tasks:
         print(ui.dim(f"Improvement tasks: {open_tasks} open (authorlm improve list)"))
+    _print_open_workflows(args)
 
 
 def cmd_requests(args):

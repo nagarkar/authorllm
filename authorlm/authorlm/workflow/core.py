@@ -94,7 +94,7 @@ def source_text(manuscript: dict, name: str) -> str | None:
 DECISION_KINDS = ("skip", "engine-switch", "unit-switch", "list-change",
                   "brief-change", "principle", "ruling", "letter-revision",
                   "abandon", "reopen-declined", "filters-base",
-                  "archive")
+                  "archive", "story-seen")
 # The steps at which the letter in force may be revised, ruled and edited
 # (owner, 2026-11-26: "if you have an existing workflow and you have a
 # letter and you've done the construction either partly or fully, and you
@@ -1056,7 +1056,13 @@ def set_brief(db: Database, instance: dict, brief: str) -> dict:
     brief = (brief or "").strip()
     if brief == (instance["brief"] or "").strip():
         raise ValueError("the brief is unchanged")
+    from . import attention
+
     with db.transaction():
+        # The brief is written on the essay as it now stands: this clears
+        # the brief check (attention.py).
+        attention.mark_seen(db, _manuscript_of(db, instance), instance,
+                            "brief updated")
         _record_decision(db, instance, "brief-change", detail={
             "from": instance["brief"] or "", "to": brief,
             "step": instance["step"]})
@@ -1285,9 +1291,10 @@ def ask(db: Database, manuscript: dict, instance: dict, action: str,
         as_step: str | None = None,
         fresh: bool = False) -> tuple[dict, str | None]:
     """Ask the instance's engine for its reply and record no turn: (the
-    normalized reply, the engine's session ref after it). The one write:
-    at the filters, the first turn drops the session ref
-    (`start_filter_session`). `context_extra`
+    normalized reply, the engine's session ref after it). It stops first
+    when the brief check is due (`attention.before_turn`, which records the
+    essay as seen on an instance's first turn). The other write: at the
+    filters, the first turn drops the session ref (`start_filter_session`). `context_extra`
     is merged over the instance context (a caller's working text of the
     essay as `essay`, its `workspace` and `manuscript` name). A caller that
     records more than the turn (a letter's findings) records the turn and
@@ -1309,6 +1316,10 @@ def ask(db: Database, manuscript: dict, instance: dict, action: str,
     # The record, not the caller's copy, holds the session ref to resume.
     instance = _instance(db.one("SELECT * FROM workflow_instances WHERE id = ?",
                                 (instance["id"],)))
+    # The brief check: an essay changed since the workflow last saw it
+    # waits for the brief to be updated (attention.py).
+    from . import attention
+    attention.before_turn(db, manuscript, instance, fresh=fresh)
     if as_step:
         instance = {**instance, "step": as_step}
     elif fresh:

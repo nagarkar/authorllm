@@ -56,6 +56,9 @@ The rules of this module:
 - **No file is special-cased.** `register = "protected"` does not block a
   landing; the toc's `edits = "owner"` (a general attribute: no automated
   pass writes to such a file) does, with its reason.
+- **What the workflow has seen.** A landing or a reopen onto the text the
+  workflow last saw records the result as seen; one over the author's
+  edits does not, so the brief check stays due (`attention`).
 - Idempotent: each unit's landing is keyed by its ruling turn, so landing
   again lands nothing twice.
 """
@@ -404,10 +407,19 @@ def land(db: Database, manuscript: dict, inst: dict, *, dry_run: bool = False,
     what would change and writes nothing. Returns {file, units, written,
     pushed, note, dry_run}. Then takes the filters' base when it is due
     (`take_filters_base`)."""
+    from . import attention
+
+    # A landing onto the text the workflow last saw moves what it has seen
+    # with it; one over the author's edits leaves the brief check due
+    # (attention.py).
+    onto_seen = not dry_run and attention.changed_since_seen(
+        db, manuscript, inst) is None
     result = _land(db, manuscript, inst, dry_run=dry_run, road=road,
                    trigger=trigger, actor=actor, workspace=workspace)
     if not dry_run:
         take_filters_base(db, manuscript, inst)
+        if onto_seen and result.get("written"):
+            attention.mark_seen(db, manuscript, inst, "landing")
     return result
 
 
@@ -629,6 +641,19 @@ def revert(db: Database, manuscript: dict, inst: dict, step: str, label: str,
     replaced by its original, matched by text. None when it never landed.
     When its landed text is gone from the file it is marked needs-owner
     and the file is left alone."""
+    from . import attention
+
+    onto_seen = attention.changed_since_seen(db, manuscript, inst) is None
+    out = _revert(db, manuscript, inst, step, label, road=road, actor=actor,
+                  workspace=workspace)
+    if out and out.get("reverted") and onto_seen:
+        attention.mark_seen(db, manuscript, inst, "a reopen took a landing out")
+    return out
+
+
+def _revert(db: Database, manuscript: dict, inst: dict, step: str, label: str,
+            *, road=None, actor: str = "page",
+            workspace: str | None = None) -> dict | None:
     def mine(r: str) -> bool:
         # The ruling's own pairs (`label~2`...) and, for a unit split into
         # changes, its changes' (`label:c1`...).

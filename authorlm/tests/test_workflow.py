@@ -760,7 +760,10 @@ def test_cli_end_to_end() -> None:
               inst["id"] == iid and inst["filters"] == ["concision", "copyedit"]
               and inst["engine"] == "openai-api" and inst["unit"] == "section",
               inst)
-        kinds = [d["kind"] for d in core.decisions(db, inst)]
+        # `story-seen` marks what the workflow has seen, not an author's
+        # change (workflow/attention.py).
+        kinds = [d["kind"] for d in core.decisions(db, inst)
+                 if d["kind"] != "story-seen"]
         check("every change is in the record",
               kinds == ["list-change", "engine-switch", "skip", "unit-switch",
                         "skip", "filters-base", "principle"], kinds)

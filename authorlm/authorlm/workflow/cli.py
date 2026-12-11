@@ -13,7 +13,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import context, core, drive, landing, promote
+from . import attention, context, core, drive, landing, promote
 
 READ_ONLY = ("list", "status", "show", "turns", "usage", "walk")
 
@@ -343,15 +343,23 @@ def cmd_workflow(args):
                     + f"  [{r['instance']}]")
                 if landing.status_line(st):
                     lines.append(f"  landing: {landing.status_line(st)}")
+                due = attention.check(db, manuscript, core.get_instance(
+                    db, manuscript, r["instance"]))
+                r["brief_check"] = due
+                if due:
+                    lines.append(f"  brief check due: {due}")
             _print(args, rows, lines or ["no workflow instances"])
         elif verb == "show":
             inst = core.get_instance(db, manuscript, args.instance)
+            due = attention.check(db, manuscript, inst)
             _print(args, {**inst, "gate": core.gate(db, inst),
+                          "brief_check": due,
                           "decisions": core.decisions(db, inst),
                           "since_last": core.since_last(db, inst),
                           "letter_findings": [core.finding_view(f) for f in
                                               core.letter_findings(db, inst)]},
-                   _show_lines(db, inst))
+                   _show_lines(db, inst) + ([f"  brief check due: {due}"]
+                                            if due else []))
         elif verb == "turns":
             inst = core.get_instance(db, manuscript, args.instance)
             rows = core.turns(db, inst)

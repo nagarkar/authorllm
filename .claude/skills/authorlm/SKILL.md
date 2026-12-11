@@ -917,6 +917,43 @@ decisions, with his words) and §12. The record and its gates, the engines
 and the Workflows page are in; model turns are sent from the page and
 from the walk verbs below.
 
+### Open workflows: remind the author, ask for the brief
+
+Rulings of an open instance live in the workflow's record and reach the
+file and the Doc tab only when they land. Until then the file, the tab,
+`doc diff` and every filter run show the essay without them. The owner,
+2026-12-11: "In cases where I forget that there is a workflow and you
+don't remind me, that is the real problem." Code:
+`authorlm/authorlm/workflow/attention.py`.
+
+- **Remind, once a session and whenever the essay is touched.** At
+  session start, and before working on an essay with an open instance
+  (a filter, a pull, a push, a merge, an edit), run `authorlm status`
+  or `workflow status` and tell the author each open instance: its
+  essay, step, when last touched, and what has not landed. Ask one
+  question: finish it, or close it? Offer to show what is in it first
+  (`workflow walk`, `workflow land --dry-run`). The answer is an
+  explicit decision: finishing goes on through the steps; closing is
+  `workflow archive <i> --reason "<the author's words>"` (the record is kept;
+  the file and tab are untouched). The doc verbs, `status` and the
+  filter roads print an "Open workflows:" note; never pass over it.
+- **No harm when rulings still land.** "When something has changed in
+  the document and the workflow is able to, after pulling, still apply
+  the changes from the workflow, no harm, no foul." A changed file is a
+  note. A ruling that can no longer land (`needs-owner`, WARNING in the
+  note) is put to the author with both texts.
+- **The brief check: always ask.** "It's better to always ask and to
+  update the brief as a least thing you can do." When the essay changed
+  since the workflow last saw it (the first model turn, a brief update,
+  or a landing onto the seen text), the next model turn stops with
+  "has changed since this workflow last saw it", and the page's brief
+  card says so. Talk it through with the author: does the brief still
+  point at what needs doing, given the essay as it now stands? Then
+  update it in the author's words (`workflow brief <i> --set`, or Edit on the
+  card); an unchanged brief does not clear the check. The author may
+  instead close the workflow or start over. Rulings already made stay; never
+  undo work done since the brief was written.
+
 - A workflow is one essay and one kind (`new`, `refine`, `re-review`); each
   run is an instance with three lists (`reference`: whole text, content
   binding; `voice`: whole text, style; `aware`: summaries), an engine and
