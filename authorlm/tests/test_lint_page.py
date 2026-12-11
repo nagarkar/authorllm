@@ -809,6 +809,26 @@ def one_by_one_writes_now_and_pushes_once(root: Path) -> None:
           and "Psy" not in tab, (pushes.files, tab))
 
 
+def a_spelling_finding_edited_as_its_paragraph(root: Path) -> None:
+    """Edit… on a spelling finding sends the whole paragraph (owner,
+    2026-12-11: "You don't give me an edit button, so there's no way for
+    me to edit what has been proposed"): a two-word fix lands as written."""
+    print("a spelling finding edited as its paragraph:")
+    ws, db, manuscript, ms, fake = _linked_two(root, "spell-edit-ws")
+    out = _lint(ws, "apply", fake, hold=True, fixes=[
+        {"id": "se", "kind": "paragraph", "file": "two.md", "line": 5,
+         "rule": "spelling", "old": "Psi closes the second tab.",
+         "new": "Psi closes the second tab gently."}])
+    text = (ms / "two.md").read_text()
+    check("the author's own wording is written to the file",
+          out["applied"] == 1 and "Psi closes the second tab gently." in text,
+          (out, text))
+    lint = (Path(__file__).resolve().parents[1] / "web/audiobook/src/Lint.tsx").read_text()
+    check("the spelling card has Edit…, and a paragraph card says to edit the box",
+          '!editing && <button className="btn" onClick={() => setEditing(true)}>Edit…</button>' in lint
+          and "Lint proposes no wording here: edit the paragraph in the box, then Apply." in lint)
+
+
 def a_split_paragraph_lands_pushes_and_undoes(root: Path) -> None:
     """A one-by-one edit that splits its paragraph in two is written,
     pushed to the tab, and put back whole by Undo (owner, 2026-11-28:
@@ -1004,6 +1024,7 @@ def main() -> None:
                apply_returns_before_the_doc, same_tab_fixes_are_serialized,
                a_stopped_sync_is_shown_and_kept,
                one_by_one_writes_now_and_pushes_once,
+               a_spelling_finding_edited_as_its_paragraph,
                a_split_paragraph_lands_pushes_and_undoes,
                doc_edits_come_down_before_the_first_write,
                paragraph_edits_survive_bulk_fixes,
