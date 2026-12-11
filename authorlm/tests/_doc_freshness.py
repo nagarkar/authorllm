@@ -11,6 +11,18 @@ the Doc line is the witness that survives a deleted log.
       or absent                      -> re-record live
     log missing, Doc line fresh      -> FAIL: something deleted the log
     no Google token (a cloud run)    -> skip the live step, print a SKIP line
+    another run is recording now     -> skip the live step (SKIP line)
+    log old, Doc line fresh          -> recorded from another checkout this
+                                        week: skip the live step (SKIP line)
+
+One fixture Doc serves every checkout and both Macs. Two live runs at once
+spoil each other: one run's scenarios leave comments while the other's
+setup pushes over the same tabs (2026-12-11: a run on the Mac mini was
+stopped by comments a run on the iMac had just made). So a recording
+writes `Recording since: <time> on run <id>` under the date line while it
+runs (`doc_road_live.py`), and no other run starts one for `BUSY_MAX`;
+and a checkout whose own log is old does not record again when the Doc
+says another checkout recorded within `MAX_AGE`.
 
 `decide` is pure (clock, log and Doc are handed in) so the rule is
 tested hermetically (test_doc_freshness.py); `ensure_fresh` wires it to
@@ -32,6 +44,8 @@ TOKEN = Path.home() / ".authorlm" / "gdocs_token.json"
 MAX_AGE = dt.timedelta(days=7)
 DOC_TAB = "fake-log"
 DOC_PREFIX = "Last recorded: "
+BUSY_PREFIX = "Recording since: "
+BUSY_MAX = dt.timedelta(minutes=45)
 
 
 class LogDeleted(AssertionError):
@@ -64,27 +78,39 @@ def parse(text: str | None) -> dt.datetime | None:
 
 def decide(now: dt.datetime, log_time: dt.datetime | None,
            log_exists: bool, has_token: bool,
-           read_doc_time) -> str:
-    """'fresh' | 'record' | 'skip'; raises LogDeleted. `read_doc_time`
-    is called only when the log does not settle it, and only with a
-    token: a fresh log never costs a Google call."""
+           read_doc_time, read_doc_busy=None) -> str:
+    """'fresh' | 'record' | 'skip' | 'busy' | 'elsewhere'; raises
+    LogDeleted. `read_doc_time` (and `read_doc_busy`, the start of a
+    recording under way) are called only when the log does not settle it,
+    and only with a token: a fresh log never costs a Google call."""
     if log_exists and log_time is not None and now - log_time < MAX_AGE:
         return "fresh"
     if not has_token:
         return "skip"
+    busy = read_doc_busy() if read_doc_busy else None
+    if busy is not None and now - busy < BUSY_MAX:
+        return "busy"
     doc_time = read_doc_time()
     if doc_time is None or now - doc_time >= MAX_AGE:
         return "record"
     if not log_exists:
         raise LogDeleted(deleted_message(doc_time))
-    return "record"      # the log is old (or unreadable) and the Doc newer
+    # The log is old (or unreadable) and the Doc was recorded this week
+    # from another checkout: recording again would only repeat it.
+    return "elsewhere"
 
 
 # ------------------------------------------------------------ the real one
 
 
-def read_doc_time() -> dt.datetime | None:
-    """The fixture Doc's 'Last recorded:' line, or None."""
+_LINES: dict[str, str] = {}
+
+
+def read_doc_lines() -> dict[str, str]:
+    """The fixture Doc's `fake-log` tab lines by prefix ({DOC_PREFIX:
+    text, BUSY_PREFIX: text}), read once per process."""
+    if _LINES:
+        return _LINES
     sys.path.insert(0, str(HERE.parent))
     from authorlm import gdocs, paths
 
@@ -103,9 +129,27 @@ def read_doc_time() -> dt.datetime | None:
             text = "".join(e.get("textRun", {}).get("content", "")
                            for e in (item.get("paragraph") or {}).get(
                                "elements", []))
-            if text.strip().startswith(DOC_PREFIX):
-                return parse(text)
-    return None
+            for prefix in (DOC_PREFIX, BUSY_PREFIX):
+                if text.strip().startswith(prefix):
+                    _LINES[prefix] = text.strip()
+    _LINES.setdefault("read", "yes")
+    return _LINES
+
+
+def read_doc_time() -> dt.datetime | None:
+    """The fixture Doc's 'Last recorded:' line, or None."""
+    return parse(read_doc_lines().get(DOC_PREFIX))
+
+
+def parse_busy(line: str | None) -> dt.datetime | None:
+    """The time in `Recording since: <time> on run <id>`, or None."""
+    if not line or not line.startswith(BUSY_PREFIX):
+        return None
+    return parse(line[len(BUSY_PREFIX):].split(" on ")[0])
+
+
+def read_doc_busy() -> dt.datetime | None:
+    return parse_busy(read_doc_lines().get(BUSY_PREFIX))
 
 
 def log_time() -> dt.datetime | None:
@@ -115,8 +159,16 @@ def log_time() -> dt.datetime | None:
 def ensure_fresh() -> str:
     now = dt.datetime.now(dt.timezone.utc).astimezone()
     action = decide(now, log_time(), LOG.exists(), TOKEN.exists(),
-                    read_doc_time)
-    if action == "skip":
+                    read_doc_time, read_doc_busy)
+    if action == "busy":
+        print(f"  SKIP: another run is recording the fixture Doc now "
+              f"({read_doc_lines().get(BUSY_PREFIX)}); using these "
+              "recordings as they are")
+    elif action == "elsewhere":
+        print(f"  SKIP: another checkout recorded the fixture Doc this week "
+              f"({read_doc_lines().get(DOC_PREFIX)}); this checkout's "
+              "recordings are older and used as they are")
+    elif action == "skip":
         print("  SKIP: the live check of the Doc recordings' age, no Google "
               "token (~/.authorlm/gdocs_token.json); using them as they are")
     elif action == "record":

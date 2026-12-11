@@ -11,7 +11,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-from _doc_freshness import LogDeleted, decide, deleted_message, parse  # noqa: E402
+from _doc_freshness import (BUSY_PREFIX, LogDeleted, decide,  # noqa: E402
+                             deleted_message, parse, parse_busy)
 
 PASSED = 0
 NOW = dt.datetime(2026, 10, 30, 18, 0, tzinfo=dt.timezone(
@@ -72,6 +73,31 @@ def main_test() -> None:
           and "find what deleted tests/doc_cache/fake.log" in msg
           and "only after a human approves" in msg
           and "Never rewrite that date automatically" in msg, msg)
+
+    # One fixture Doc for every checkout and both Macs (2026-12-11: two
+    # runs at once spoiled each other).
+    doc = Doc(days(2))
+    check("an old log, the Doc recorded this week from another checkout: "
+          "no second recording",
+          decide(NOW, days(9), True, True, doc) == "elsewhere")
+    doc = Doc(days(9))
+    check("another run recording now: no second run, the date not read",
+          decide(NOW, days(9), True, True, doc,
+                 lambda: NOW - dt.timedelta(minutes=10)) == "busy"
+          and doc.reads == 0)
+    check("a busy line 45 minutes old or more is a run that died: record",
+          decide(NOW, days(9), True, True, doc,
+                 lambda: NOW - dt.timedelta(minutes=50)) == "record")
+    check("the busy line parses; a run id, not a machine name",
+          parse_busy(f"{BUSY_PREFIX}2026-10-30T17:40:00-07:00 on run 1a2b3c4d")
+          == dt.datetime(2026, 10, 30, 17, 40, tzinfo=dt.timezone(
+              dt.timedelta(hours=-7)))
+          and parse_busy("") is None)
+    live = (HERE / "doc_road_live.py").read_text()
+    check("a recording marks the Doc busy, clears it in every outcome, and "
+          "leaves no comment open",
+          'busy=f"{now.isoformat' in live and "if not (finished and args.record):" in live
+          and 'SCENARIO[0] = "cleanup"' in live and "resolve_all_comments(svc, doc_id)" in live)
 
     doc = Doc(days(2))
     check("no Google token: skip, with no Doc read and no failure",
