@@ -277,6 +277,35 @@ def test_insert_anchored_to_a_paragraph_its_ruling_rewrites() -> None:
               (text, out))
 
 
+def test_an_insert_that_cannot_land_is_shown_as_added() -> None:
+    """The owner, 2026-12-11, on the not-landed card of an insert: "add
+    after in green instead of a crossed out swap with all the red
+    crossouts, because we're not actually removing anything." The card
+    gets the insert's anchor and its new text alone."""
+    tl.reset_road()
+    with world() as (ws, _root):
+        iid = _apply_findings(ws)
+        FAKE.queue.append({"changes": [change("replace", original="The first",
+                                              text="The opening")]})
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1", action="accept")
+        # A later unit anchors to the words p1 rewrote: it cannot land.
+        FAKE.queue.append({"changes": [change("insert", where="after",
+                                              quote="The first paragraph",
+                                              text="An added paragraph.")]})
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p2", action="accept")
+        need = call(ws, "instance", id=iid)["landing"]["needs_owner"]
+        check("the not-landed insert carries its anchor and only its new text",
+              len(need) == 1 and need[0]["insert"] == {"where": "after",
+                                                       "quote": "The first paragraph"}
+              and need[0]["new"] == "An added paragraph.", need)
+    src = (Path(__file__).resolve().parents[1] / "web" / "audiobook" / "src"
+           / "Workflows.tsx").read_text()
+    check("the page shows it as added, nothing removed",
+          "Added {whereWords(u.insert)}; nothing is removed:" in src)
+
+
 def test_a_change_filed_under_the_wrong_paragraph() -> None:
     """A change quoting another paragraph's words is never drawn as a
     rewrite of this one, and cannot be accepted here."""
