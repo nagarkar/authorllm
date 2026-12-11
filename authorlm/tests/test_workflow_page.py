@@ -521,6 +521,16 @@ def test_wrapup_and_filters() -> None:
         v = call(ws, "act", id=iid, label="w:placeholders:1", action="accept")
         check("a wrap-up item is accepted like a unit",
               v["wrapup"]["items"][1]["state"] == "accepted")
+        check("a removed passage with no placement waits open, its reason on it",
+              items[0]["state"] == "open" and items[0]["form"]["reason"], items[0])
+        wf = (Path(__file__).resolve().parents[1] / "web/audiobook/src/Workflows.tsx").read_text(encoding="utf-8")
+        # The owner, 2026-12-11, on wrap-up cards with only Discuss…: "I
+        # don't see ... any input for me."
+        check("the page gives an open wrap-up item its reason and one ruling "
+              "button (Leave it out / Keep as is)",
+              'const wOpen = unit.state === "open" && unit.label.startsWith("w:")' in wf
+              and '{wOpen && form?.reason && <div className="wf-reason">' in wf
+              and '"Leave it out" : "Keep as is"' in wf)
         v = call(ws, "act", id=iid, label="w:removed:1", action="reject")
         check("a removed passage with no placement is dropped",
               v["wrapup"]["items"][0]["state"] == "rejected")

@@ -882,6 +882,11 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
   // The author's own changes on a unit with an original (not a wrap-up item).
   const canCut = !!unit.before && !unit.label.startsWith("w:") && unit.kind !== "change" && ["pending", "open", "passed"].includes(unit.state);
   const kept = unit.kind === "leftover" || unit.kind === "cover";
+  // A wrap-up item with no proposed text (a removed passage the engine
+  // would leave out, a term to check) waits for the author's word: its
+  // reason shows and one click rules it (workflow_page.act allows reject
+  // on an open wrap-up item; it changes nothing in the essay).
+  const wOpen = unit.state === "open" && unit.label.startsWith("w:");
   // The engine's note on a split paragraph covers all its changes, and
   // each change's card shows the reason above its text, so the note folds
   // to its first line here and is not repeated on the changes.
@@ -904,7 +909,8 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
   </div>;
   return (
     <div className={`card wf-unit ${unit.state}${work ? " next" : ""}`} id={`unit-${unit.label}`}>
-      <div className="card-head"><span>{title}</span><span className={`state${resolved ? " done" : ""}`}>{STATE_WORDS[unit.state] || unit.state}</span>
+      <div className="card-head"><span>{title}</span><span className={`state${resolved ? " done" : ""}`}>{wOpen ? "waiting for you"
+        : unit.label.startsWith("w:removed:") && unit.state === "rejected" ? "left out" : STATE_WORDS[unit.state] || unit.state}</span>
         {form?.engine && <span className="muted">{form.engine}{form.model ? ` (${form.model})` : ""}</span>}</div>
       {pending && form && <>
         {/* The reason sits above the new text (Q16). */}
@@ -930,6 +936,10 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
       </>}
       {!pending && <>
         {unit.state === "open" && kept && <div className="muted wf-where">No beat's plan claimed this paragraph: keep it, cut it or move it.</div>}
+        {wOpen && <div className="muted wf-where">{unit.kind === "removed"
+          ? "Taken out of the story during construction. Leave it out, or Discuss… to bring it back."
+          : "Nothing is changed unless you say so. Keep as is, or Discuss… to change it."}</div>}
+        {wOpen && form?.reason && <div className="wf-reason"><b>Reason:</b> {form.reason}</div>}
         {(unit.state === "accepted" || unit.state === "edited") && byChanges ? <Changes unit={unit} changes={changes} />
           : resolved && unit.state !== "passed" && unit.before && unit.text !== unit.before ? <Diff before={unit.before} after={unit.text || ""} viewKey={`authorlm.wf.textView.${manuscript}.${inst}.${unit.label}`} />
           : <p className="devedit-diff">{unit.text || unit.before || <i className="muted">(empty)</i>}</p>}
@@ -1025,6 +1035,8 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
         {form?.previous && ["pending", "passed", "open"].includes(unit.state) && <button className="pill" disabled={busy}
           title={`Restore the proposal this discussion replaced${form.previous.reason ? ` (${form.previous.reason})` : ""}`}
           onClick={() => void run("act", { label: unit.label, action: "restore" })}>Back to the previous proposal</button>}
+        {wOpen && <button className="pill on" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "reject" })}>
+          {unit.kind === "removed" ? "Leave it out" : "Keep as is"}</button>}
         {unit.state === "open" && kept && <>
           <button className="pill on" disabled={busy} onClick={() => void run("act", { label: unit.label, action: "keep" })}>Keep it</button>
           <button className="pill" disabled={busy} onClick={() => void run("propose", { label: unit.label })}>Ask the engine</button>
