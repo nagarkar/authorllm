@@ -7,6 +7,8 @@ import { EDIT_RULE, applyEdit, backspace, deleteRange, forwardDelete, hasReserve
 import type { Edited } from "./formMarks";
 import { Lint } from "./Lint";
 import { markdownToHtml } from "./markdown";
+import { ping, pingMode, setPingMode } from "./ping";
+import type { PingMode } from "./ping";
 
 // Mirrors workflow_page.dispatch (authorlm/workflow_page.py): the per-essay
 // editing workflow (docs/plans/filter-lens-consolidation.md §11.9). Each
@@ -121,6 +123,9 @@ interface Blurb { text: string; last_used: string | null; hidden: number; }
 interface View {
   instance: Instance; gate: string | null; next_step: string | null; decisions: Decision[];
   since_last: { added: string[]; removed: string[] }; order: string[]; drafts?: string[]; protected: boolean;
+  // The essay changed since the workflow last saw it: the brief is updated
+  // before the next model turn (workflow/attention.py).
+  brief_check?: string | null;
   usage: { instance: Usage; essay: Usage; month: Usage; month_name: string; total: Usage };
   blurbs: Blurb[]; supported_tags: string[];
   letter: Letter; recommendations: { asked: boolean; items: Rec[]; text: string };
@@ -560,6 +565,22 @@ const VOICE_KEY = "authorlm.workflowVoice";
 const BROWSER = "browser";
 const VOICE_EVENT = "authorlm-workflow-voice";
 const workflowVoice = () => recall(VOICE_KEY);
+
+// Whether a model turn's end pings (ping.ts): a personal setting, kept in
+// browser storage (`authorlm.wf.ping`).
+export function WorkflowPingPicker() {
+  const [mode, setMode] = useState<PingMode>(pingMode());
+  const denied = mode === "notify" && typeof Notification !== "undefined" && Notification.permission === "denied";
+  return <>
+    <select className="voice-pick" value={mode} aria-label="Ping when a turn is ready"
+      onChange={e => { const m = e.target.value as PingMode; setPingMode(m); setMode(m); }}>
+      <option value="sound">Sound</option>
+      <option value="notify">Sound and notification</option>
+      <option value="off">Off</option>
+    </select>
+    {denied && <span className="muted"> Notifications are blocked for this site in the browser's settings.</span>}
+  </>;
+}
 
 export function WorkflowVoicePicker({ manuscript }: { manuscript: string }) {
   const [voices, setVoices] = useState<{ current: string; choices: string[]; missing: string[] } | null>(null);
@@ -1138,7 +1159,8 @@ function BriefCard({ v, run, asking, manuscript }: {
   // have to scroll through the whole thing, along with any other sections
   // that are not in the present stage"). Opening it is a personal setting
   // and survives a reload: browser storage, per instance and step.
-  const folds = inst.step !== "start" && !editing && !!inst.brief;
+  const due = open ? v.brief_check || "" : "";
+  const folds = inst.step !== "start" && !editing && !!inst.brief && !due;
   if (folds && !shown) return (
     <div className="card wf-brief wf-folded">
       <button className="wf-fold" aria-expanded={false} onClick={() => setShown(true)}>
@@ -1151,6 +1173,7 @@ function BriefCard({ v, run, asking, manuscript }: {
           ? <button className="wf-fold" aria-expanded={true} onClick={() => setShown(false)}><span className="wf-fold-title">▾ The brief</span></button>
           : <span>The brief</span>}
         {open && !editing && <button className="pill" onClick={() => setDraft(inst.brief || "")}>Edit</button>}</div>
+      {due && <div className="bad">The story has changed since this workflow last saw it. Update the brief before the next model turn: does it still point at what needs doing? Rulings already made stay as they are. (Or close the workflow, or start over.)</div>}
       {!editing && (inst.brief ? <p className="wf-brief-text">{inst.brief}</p>
         : <p className="muted">No brief yet: say what to build or improve, and what to take into account.</p>)}
       {!editing && last && <div className="muted">Edited {changes.length > 1 ? `${changes.length} times; last ` : ""}at the {STEP_WORDS[last.detail.step] || last.detail.step} step, {new Date(last.created_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}. Earlier turns kept the brief they had.</div>}
@@ -1842,6 +1865,19 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
     const t = window.setInterval(() => { void loadView(); }, 2000);
     return () => { window.clearInterval(t); void loadOv(); };
   }, [jobRunning, loadView, loadOv]);
+  // A model turn that ends while the author waits pings them (ping.ts):
+  // seen as the instance's running job giving way to a done or failed one.
+  const lastJob = useRef<{ id: string; instance: string } | null>(null);
+  useEffect(() => {
+    const job = view?.job;
+    const inst = view?.instance.id || "";
+    const was = lastJob.current;
+    if (job?.state === "running") { lastJob.current = { id: job.id, instance: inst }; return; }
+    lastJob.current = null;
+    if (was && was.instance === inst)
+      ping(job?.id !== was.id || job?.state !== "failed",
+           `${(view?.instance.file || "").replace(/\.md$/, "")}: ${job?.method || "the turn"} ${job?.state === "failed" ? "stopped" : "is ready"}`);
+  }, [view]);
   // While the next filter section is drafted ahead, look now and then, so
   // the progress line says when it is ready.
   const drafting = !jobRunning && view?.ahead?.state === "drafting";

@@ -1860,6 +1860,12 @@ The filters draft the next section ahead (issue #563).
 
 Exit and Archive on a workflow instance (core.archive).
 
+## `tests.test_workflow_attention`
+
+`authorlm/tests/test_workflow_attention.py`
+
+Open workflows named wherever the essay is touched, and the brief check (workflow/attention.py).
+
 ## `tests.test_workflow_changes`
 
 `authorlm/tests/test_workflow_changes.py`

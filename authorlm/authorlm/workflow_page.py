@@ -110,7 +110,7 @@ from typing import Any
 
 from . import api
 from .db import Database
-from .workflow import context, contract, core, edits
+from .workflow import attention, context, contract, core, edits
 
 METHODS = ("overview", "instance", "start", "recommend", "rec", "list",
            "letter", "letter_reply", "finding", "accept_letter", "propose",
@@ -1436,6 +1436,9 @@ def instance_view(db: Database, manuscript: dict, ref: str) -> dict:
                                      "usage", "requests", "created_at")}
                   for t in turns],
         "letter": _letter_view(db, inst, turns),
+        # The essay changed since the workflow last saw it: the brief is
+        # updated before the next model turn (workflow/attention.py).
+        "brief_check": attention.check(db, manuscript, inst),
     }
     out["recommendations"] = _recommendations(turns, inst)
     gone = core.abandoned(db, inst)
