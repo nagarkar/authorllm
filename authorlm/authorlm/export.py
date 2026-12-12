@@ -697,6 +697,10 @@ def publish_pages(manuscript: dict, variant: str,
             text = normalize_markdown("\n".join(lines)).rstrip("\n")
         if text:
             title = named.get(name) or page_title(text)
+            # Google wants every tab title unique: a heading another page
+            # already has gets its file's name beside it.
+            if title in {p.title for p in pages}:
+                title = f"{title} ({Path(name).stem})"
             text = namespace_footnotes(text, tokens[name])
             if semantic_sections:
                 role = ("authorlm-title-page" if name == "title.md"

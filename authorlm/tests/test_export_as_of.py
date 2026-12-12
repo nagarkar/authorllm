@@ -157,6 +157,14 @@ class AsOfTests(unittest.TestCase):
                          "--upload", "--as-doc")
         self.assertIn("Replaced on Drive", again)
 
+    @unittest.skipUnless(shutil.which("pandoc"), "pandoc is not on PATH")
+    def test_two_files_with_one_heading_get_two_tab_titles(self):
+        (self.ms / "lake.md").write_text("# The Wood\n\nA second wood.\n")
+        self.cli("collect")
+        self.cli("export", "docx", "--upload", "--as-doc")
+        doc = next(d for d, x in self.google.docs.items() if x["tabs"])
+        self.assertEqual(self.google.outline(doc)[:2],
+                         [(0, "The Wood"), (1, "The Wood (lake)")])
 
 if __name__ == "__main__":
     unittest.main()
