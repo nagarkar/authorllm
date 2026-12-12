@@ -6722,6 +6722,8 @@ def cmd_export(args):
         raise SystemExit(ui.yellow("--force goes with --upload --as-doc"))
     if args.doc_name and not args.as_doc:
         raise SystemExit(ui.yellow("--doc-name goes with --upload --as-doc"))
+    if args.as_of and args.action == "teleprompter":
+        raise SystemExit(ui.yellow("--as-of goes with md, docx, epub and pdf"))
     if args.page and args.action == "teleprompter":
         raise SystemExit(ui.yellow("--page goes with md, docx, epub and pdf"))
 
@@ -6744,13 +6746,66 @@ def cmd_export(args):
 
     import tempfile
 
+    if args.as_of:
+        _export_as_of(args, db, manuscript)
+        return
     with tempfile.TemporaryDirectory(prefix="authorlm-doc-") as build:
         _export_build(args, db, manuscript,
                       Path(build) if args.as_doc else None)
 
 
-def _export_build(args, db, manuscript: dict, doc_build: Path | None) -> None:
-    """Write one md, docx, epub or pdf, say what was written, upload it."""
+def _export_as_of(args, db, manuscript: dict) -> None:
+    """--as-of DAY: the same export, of the manuscript as it stood when
+    that day ended (as_of.py), written beside today's under a dated name."""
+    import datetime
+    import tempfile
+
+    from . import as_of
+    from . import export as ex
+
+    try:
+        day = datetime.date.fromisoformat(args.as_of)
+    except ValueError:
+        raise SystemExit(ui.yellow(f"--as-of takes a day as YYYY-MM-DD, "
+                                   f"not {args.as_of!r}"))
+    try:
+        past = as_of.manuscript_as_of(db, manuscript, day)
+    except LookupError as err:
+        raise SystemExit(ui.yellow(f"export failed: {err}"))
+
+    def local(moment: str) -> str:
+        return (datetime.datetime.fromisoformat(moment.replace("Z", "+00:00"))
+                .astimezone().strftime("%Y-%m-%d %H:%M %Z"))
+
+    print(f"{manuscript['name']} as of {day.isoformat()}: version "
+          f"{past.version_no}, recorded {local(past.recorded_at)}, "
+          f"{len(past.files)} file(s) in its table of contents.")
+    if past.next_version_at:
+        print(ui.dim(f"  next version recorded {local(past.next_version_at)}"
+                     f"; Google Doc edits made by {day.isoformat()} but pulled "
+                     "only then are not in this one"))
+    for name in past.missing:
+        print(ui.yellow(f"warning: the table of contents listed {name}, "
+                        "which that version does not hold; left out"))
+    if args.as_doc and not args.doc_name:
+        title = ex.load_settings(manuscript)["title"].strip() \
+            or manuscript["name"]
+        args.doc_name = f"{title} as of {day.isoformat()}"
+    with tempfile.TemporaryDirectory(prefix="authorlm-as-of-") as folder, \
+            tempfile.TemporaryDirectory(prefix="authorlm-doc-") as build:
+        as_of.write_folder(past, Path(manuscript["path"]), Path(folder))
+        _export_build(args, db, {**manuscript, "path": folder},
+                      Path(build) if args.as_doc else None,
+                      live_manuscript=manuscript, day=day)
+
+
+def _export_build(args, db, manuscript: dict, doc_build: Path | None,
+                  live_manuscript: dict | None = None,
+                  day=None) -> None:
+    """Write one md, docx, epub or pdf, say what was written, upload it.
+    With `day` (`--as-of`), `manuscript` is the past one in a scratch
+    folder: what it wrote moves into `live_manuscript`'s _exports/ under a
+    dated name, and the upload is recorded against `live_manuscript`."""
     from . import export as ex
 
     try:
@@ -6771,6 +6826,20 @@ def _export_build(args, db, manuscript: dict, doc_build: Path | None) -> None:
                                      doc_build=doc_build)
     except (RuntimeError, LookupError, ValueError) as err:
         raise SystemExit(ui.yellow(f"export failed: {err}"))
+    if day is not None:
+        import shutil
+
+        from . import as_of
+
+        live_exports = Path(live_manuscript["path"]) / ex.EXPORT_DIR
+        live_exports.mkdir(exist_ok=True)
+        for key in ("markdown", args.action):
+            if key in result and Path(result[key]).is_file():
+                moved = live_exports / as_of.dated_name(
+                    Path(result[key]).name, day)
+                shutil.move(result[key], moved)
+                result[key] = str(moved)
+        manuscript = live_manuscript
     print(f"Wrote {result['markdown']} (variant: {result['variant']}).")
     if result.get("publishing_format"):
         print(ui.dim(f"  publishing format: {result['publishing_format']}"))
@@ -11851,6 +11920,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="examples:\n"
                "  export docx --upload --as-doc      the book as a Google "
                "Doc, a tab per file, nested as in toc.toml\n"
+               "  export docx --as-of 2026-10-02 --upload --as-doc   the book as it stood that day, its own Google Doc\n"
                "  export docx --chapters title,preface,chapter1 "
                "--page _drafts/note.md:after=title \\\n"
                "      --watermark 'Review copy for X' --upload --as-doc   "
@@ -11932,6 +12002,14 @@ def build_parser() -> argparse.ArgumentParser:
                         "the export, nested as in toc.toml and named by its "
                         "heading (one tab with --file, teleprompter or "
                         "--publishing-format)")
+    p.add_argument("--as-of", metavar="YYYY-MM-DD",
+                   help="md, docx, epub, pdf: the manuscript as it stood "
+                        "when that day ended, from version history: its "
+                        "table of contents then and the files it listed, "
+                        "with today's export settings. Written beside "
+                        "today's export with the day in its name; with "
+                        "--upload --as-doc, its own Google Doc, named '<title> "
+                        "as of <day>' unless --doc-name is given")
     p.add_argument("--force", action="store_true",
                    help="with --upload --as-doc: replace the Doc even though "
                         "readers have left comments or suggestions on it")
