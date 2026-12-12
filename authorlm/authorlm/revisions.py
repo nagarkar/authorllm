@@ -332,6 +332,17 @@ def version_as_of(db: Database, manuscript_id: str,
         "ORDER BY version_no DESC LIMIT 1", (manuscript_id, moment)))
 
 
+def version_after(db: Database, manuscript_id: str,
+                  moment: str) -> dict | None:
+    """The first version recorded after `moment` (an ISO time, compared as
+    text like every `created_at`). None when none is later."""
+    _require_store(db)
+    return _row(db.one(
+        f"SELECT {VERSION_COLUMNS} FROM manuscript_versions "
+        "WHERE manuscript_id = ? AND created_at > ? "
+        "ORDER BY created_at LIMIT 1", (manuscript_id, moment)))
+
+
 def list_versions(db: Database, manuscript_id: str) -> list[dict]:
     """Every version of the manuscript, oldest first."""
     _require_store(db)

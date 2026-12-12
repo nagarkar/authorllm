@@ -110,6 +110,12 @@ Episode Analyzer — learn editorial judgment from the author's own edits (RFC C
 
 The application API — the single logic layer beneath every surface.
 
+## `authorlm.as_of`
+
+`authorlm/authorlm/as_of.py`
+
+The manuscript as it stood on a past day, rebuilt from version history.
+
 ## `authorlm.audio`
 
 `authorlm/authorlm/audio.py`
@@ -1025,6 +1031,12 @@ Engines and the read catalogue (authorlm/authorlm/engines/; design docs/plans/fi
 `authorlm/tests/test_essay_summaries.py`
 
 Summary hierarchy, step 4 (docs/summary-hierarchy-design.md §3.4, §4.5, §6.6, §11.4): the essay-summary pass. The essay is composed from its section summaries (never the text) and the prior essay summaries; the model writes FLOW, MOVES, MOTIFS, DOES NOT and code derives INTRODUCES, ASSUMES, PROMISES, DEBTS from the paragraph records and renders them under those labels; `sections_hash` tells "my sections changed"; `ensure(level="essay")` rebuilds the two lower levels first and prints one cost line per level; the structural coverage check replaces the paragraph citation parser. Fake LLMs throughout; the live recording is tests/test_live_llm.py's `essay-summary` section.
+
+## `tests.test_export_as_of`
+
+`authorlm/tests/test_export_as_of.py`
+
+`export --as-of DAY`: the manuscript as it stood when a day ended, from version history (as_of.py), exported beside today's under a dated name.
 
 ## `tests.test_export_doc_tabs`
 
