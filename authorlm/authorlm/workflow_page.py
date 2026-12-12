@@ -234,6 +234,35 @@ def sections(text: str) -> list[str]:
     return out
 
 
+# Blocks that are not prose, which the walk by paragraph passes over
+# without asking the engine (the author's walk of The Two Trees,
+# 2026-12-11: 47 stops for about 25 paragraphs of story): an illustration
+# line, a scene break, and everything between `[Omit…]` and `[/Omit]`
+# (notes the reader never sees). A skipped block keeps its label, so the
+# labels of a walk already under way do not move.
+_PICTURE = re.compile(r"^\[(?:Illustration|Figure|Image)\b.*\]$", re.S)
+_OMIT_OPEN = re.compile(r"^\[Omit\b[^\]]*\]")
+_OMIT_CLOSE = re.compile(r"\[/Omit\]\s*$")
+
+
+def not_prose(parts: list[str]) -> list[str]:
+    """For each paragraph, why the walk passes over it ("" for prose)."""
+    out, omit = [], False
+    for part in parts:
+        p = part.strip()
+        opens = bool(_OMIT_OPEN.match(p))
+        if omit or opens:
+            out.append("a note inside [Omit]")
+            omit = not _OMIT_CLOSE.search(p)
+        elif _BREAK.match(p):
+            out.append("a scene break")
+        elif _PICTURE.match(p):
+            out.append("an illustration")
+        else:
+            out.append("")
+    return out
+
+
 def units_of(text: str, unit: str) -> tuple[str, list[str]]:
     """(the unit actually used, the units). Section falls back to
     paragraph when the essay has neither subheadings nor scene breaks
@@ -603,12 +632,15 @@ def _walk_over(text: str, unit: str, mode: str, hist: dict,
         return _beats_walk(text, unit, hist)
     used, parts = units_of(text, unit)
     merge = merge and used == "paragraph"
+    skips = not_prose(parts) if used == "paragraph" else [""] * len(parts)
     units = []
     out = text
     for i, part in enumerate(parts, start=1):
         label = _label(used, i)
         h = hist.get(label, [])
         st = unit_state(h, part)
+        if skips[i - 1] and not h:
+            st.update(state="passed", skipped=skips[i - 1])
         u = {"label": label, "kind": used, "n": i, "before": part, **st}
         hit = edits.find(out, part)
         if hit is None and not h:

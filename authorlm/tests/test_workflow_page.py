@@ -2075,10 +2075,53 @@ def test_untouched_parts_fold_and_the_next_step_is_in_sight() -> None:
     check("moving on says it lands the step's changes",
           "landing this step's changes in the story and its Doc tab" in wf and 'doing === "advance"' in wf)
     check("the head card folds how the instance runs into its settings line",
-          "— switch, skip a step, or start over</summary>" in wf)
+          "— switch, skip a step, or start over</span></summary>" in wf)
     check("the lint view in a workflow: Run first, rules folded, only this essay's fixes",
           "{!scope && <>{rulePicker(" in lint and "Rules: {rules.length} ticked" in lint
           and "const shownLog = scope ? log.filter(b => b.changes.some(c => c.file === scope)) : log;" in lint)
+
+
+def test_walk_passes_over_what_is_not_prose() -> None:
+    """The walk by paragraph passes over an illustration line, a scene
+    break and everything inside [Omit]…[/Omit] without the engine, keeping
+    every label where it was (the author's walk of The Two Trees,
+    2026-12-11: 47 stops for about 25 paragraphs of story). By section
+    nothing is skipped: those blocks sit inside a scene."""
+    text = ("# T\n\nFirst para.\n\n[Illustration: a hill. | cast: maya]\n\n---\n\n"
+            "Second para.\n\n[Omit: all]\n\n**Intent.** A note.\n\n[/Omit]\n\nLast para.\n")
+    walk = workflow_page._walk_over(text, "paragraph", "walk", {})
+    states = {u["label"]: (u["state"], u.get("skipped", "")) for u in walk["units"]}
+    check("prose waits for the engine; the rest has passed, saying why",
+          states == {"p1": ("open", ""), "p2": ("passed", "an illustration"),
+                     "p3": ("passed", "a scene break"), "p4": ("open", ""),
+                     "p5": ("passed", "a note inside [Omit]"),
+                     "p6": ("passed", "a note inside [Omit]"),
+                     "p7": ("passed", "a note inside [Omit]"), "p8": ("open", "")}, states)
+    check("the walk's next unit is prose", walk["next"] == "p1")
+    check("a one-block [Omit]…[/Omit] closes itself",
+          workflow_page.not_prose(["[Omit: all] x [/Omit]", "Prose."]) == ["a note inside [Omit]", ""])
+    sec = workflow_page._walk_over(text, "section", "walk", {})
+    check("by section nothing is skipped", not any(u.get("skipped") for u in sec["units"]))
+
+
+def test_edit_box_and_rewrites() -> None:
+    """The Edit… box takes a typed-over selection and select-all itself
+    (the browser's DOM after select-all could keep a mark's empty span, and
+    the typing landed inside it); Write it fresh strikes the whole original;
+    a rewrite (under 40% of the words kept) shows Was and Now whole, and
+    opens in Edit… as one pair; the settings line is one span, so it does
+    not wrap into two columns on a phone."""
+    wf = (Path(__file__).resolve().parents[1] / "web/audiobook/src/Workflows.tsx").read_text(encoding="utf-8")
+    check("a selection typed over or deleted goes through the rule",
+          'a !== b && (t === "insertText" || t === "insertReplacementText")' in wf
+          and 'a !== b && t.startsWith("delete")' in wf)
+    check("select all selects the box, not the page", "r.selectNodeContents(el)" in wf)
+    check("Write it fresh strikes the original", ">Write it fresh</button>" in wf
+          and 'toMarked(diffWords(was, ""))' in wf)
+    check("a rewrite shows Was and Now, and edits as one pair",
+          "const REWRITE_KEPT = 0.4;" in wf and '<span className="muted">Was: </span>' in wf
+          and "editMarks(was, plain)" in wf)
+    check("a skipped unit says why", "`skipped: ${unit.skipped}`" in wf)
 
 
 def main() -> None:
