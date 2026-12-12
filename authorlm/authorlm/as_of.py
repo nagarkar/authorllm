@@ -75,21 +75,15 @@ def manuscript_as_of(db, manuscript: dict, day: date) -> AsOf:
     if version is None:
         raise LookupError(f"{manuscript['name']} has no version recorded "
                           f"on or before {day.isoformat()}")
-    later = db.one("SELECT created_at FROM manuscript_versions "
-                   "WHERE manuscript_id = ? AND created_at > ? "
-                   "ORDER BY created_at LIMIT 1",
-                   (manuscript["id"], moment))
-    held = revisions.files_at(db, version["id"])
-    names_in_order = [row["name"] for row in db.all(
-        "SELECT name FROM version_files WHERE version_id = ? "
-        "ORDER BY position", (version["id"],))]
+    later = revisions.version_after(db, manuscript["id"], moment)
+    held = revisions.files_at(db, version["id"])   # in recorded order
     if TOC_FILENAME in held:
         toc_text = held[TOC_FILENAME]
     elif OLD_TOC_FILENAME in held:
         toc_text = flat_toc_from_old(held[OLD_TOC_FILENAME])
     else:
         toc_text = "".join(f'[[chapter]]\nfile = "{name}"\n\n'
-                           for name in names_in_order
+                           for name in held
                            if name.endswith(".md"))
     listed = [name for name, _ in parse_toc_tree(toc_text)]
     return AsOf(day=day, version_no=version["version_no"],
