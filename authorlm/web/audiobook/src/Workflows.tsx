@@ -88,6 +88,9 @@ interface Form { seq: number; reason: string; proposed: string; text: string; en
 interface Said { seq: number; author: string; reply: string; at: string; earlier?: boolean; revised?: boolean; }
 interface Unit {
   label: string; kind: string; n?: number; beat?: number; before: string; state: string; text?: string; form?: Form; turns?: number; thread?: Said[];
+  // Why the walk passed over it without the engine: "an illustration",
+  // "a scene break", "a note inside [Omit]" (workflow_page.not_prose).
+  skipped?: string;
   anchor?: { where: string; quote: string }; placement?: Placement | null; applied?: Change[]; parent?: string; children?: string[]; unapplied?: string; file?: string;
   // The filters: the unit's changes are one form, shown as the unit's word
   // diff (workflow_page._walk_over, merge).
@@ -311,6 +314,21 @@ export { diffWords };
 // unit (`authorlm.wf.textView.<ms>.<instance>.<label>`), so it survives a
 // reload; the default, Changes, is stored as nothing.
 type TextView = "diff" | "final" | "original";
+
+// A rewrite, not an edit: less than 40% of the words stayed. Marked word by
+// word it reads as soup (the author's walk of The Two Trees, 2026-12-11),
+// so Changes shows the old text struck and the new text whole, one under
+// the other, and Edit… opens it as one <<old>>{{new}} pair.
+const REWRITE_KEPT = 0.4;
+export function isRewrite(pieces: [number, string][]): boolean {
+  let kept = 0, all = 0;
+  for (const [op, s] of pieces) { const n = s.trim().split(/\s+/).filter(Boolean).length; all += n; if (op === 0) kept += n; }
+  return all > 12 && kept / all < REWRITE_KEPT;
+}
+export function editMarks(before: string, after: string): string {
+  const pieces = diffWords(before, after);
+  return isRewrite(pieces) && before && after ? toMarked([[-1, before], [1, after]]) : toMarked(pieces);
+}
 const TEXT_VIEWS: [TextView, string][] = [["diff", "Changes"], ["final", "Final"], ["original", "Original"]];
 function Diff({ before, after, viewKey }: { before: string; after: string; viewKey?: string }) {
   const pieces = useMemo(() => diffWords(before, after), [before, after]);
@@ -325,6 +343,9 @@ function Diff({ before, after, viewKey }: { before: string; after: string; viewK
         className={`wf-textview-tab${shown === v ? " on" : ""}`} onClick={() => setView(v)}>{words}</button>)}</div>}
     {shown === "final" ? <p className="devedit-diff wf-diff">{after || <i className="muted">(empty)</i>}</p>
       : shown === "original" ? <p className="devedit-diff wf-diff">{before || <i className="muted">(empty)</i>}</p>
+      : isRewrite(pieces) && before && after ? <div className="wf-rewrite">
+          <p className="devedit-diff wf-diff"><span className="muted">Was: </span><del className="del">{before}</del></p>
+          <p className="devedit-diff wf-diff"><span className="muted">Now: </span><ins className="add">{after}</ins></p></div>
       : <p className="devedit-diff wf-diff">{pieces.map(([op, s], k) =>
           op === 0 ? <span key={k}>{s}</span> : op < 0 ? <del key={k} className="del">{s}</del> : <ins key={k} className="add">{s}</ins>)}</p>}
   </>;
@@ -460,6 +481,11 @@ function FormEditor({ value, onChange, label, onSave }: {
       else if (t === "insertFromPaste" || t === "insertFromDrop") put((e.dataTransfer?.getData("text/plain") || "").replace(/\r\n?/g, "\n"));
       else if (a === b && t === "deleteContentBackward") { e.preventDefault(); set(backspace(live.current, a)); }
       else if (a === b && t === "deleteContentForward") { e.preventDefault(); set(forwardDelete(live.current, a)); }
+      // A selection typed over or deleted is done by the rule here, not
+      // left to the browser: after select-all the browser's DOM could keep
+      // a mark's empty span, and the typing landed inside it.
+      else if (a !== b && (t === "insertText" || t === "insertReplacementText")) put(e.data || e.dataTransfer?.getData("text/plain") || "");
+      else if (a !== b && t.startsWith("delete")) { e.preventDefault(); set(deleteRange(live.current, a, b)); }
     };
     const onInput = () => {
       if (composing.current) return;
@@ -469,7 +495,12 @@ function FormEditor({ value, onChange, label, onSave }: {
     };
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); step(e.shiftKey ? redo : undo, e.shiftKey ? undo : redo); }
+      // Select all selects this box's text, never the page around it.
+      if (mod && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        const r = document.createRange(); r.selectNodeContents(el);
+        const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(r);
+      } else if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); step(e.shiftKey ? redo : undo, e.shiftKey ? undo : redo); }
       else if (mod && e.key === "Enter") { e.preventDefault(); cb.current.onSave(); }
     };
     const start = () => { composing.current = true; };
@@ -1023,6 +1054,13 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
       {mode === "edit" && <div className="wf-edit">
         {!inline && <textarea className="devedit-edit" autoFocus value={text} onChange={e => setText(e.target.value)}
           rows={Math.min(16, Math.max(4, Math.ceil(text.length / 70) + text.split("\n").length))} aria-label="Your text for this unit" />}
+        {/* Writing the unit oneself, from nothing: the old text stays in
+            sight, struck, and what is typed is the new text. */}
+        <div className="devedit-actions"><button className="pill" onClick={() => {
+          const was = form?.elsewhere ? form.elsewhere.before : unit.before;
+          setText(inline ? toMarked(diffWords(was, "")) : "");
+        }}>Write it fresh</button>
+          <span className="muted">{inline ? "Strikes the whole original; type your version after it." : "Empties the box for your version."}</span></div>
         <div className="muted">Tags: {tags.map(t => `[${t}: …]`).join(", ")}, or any [note] to the engine at that spot. {bracket
           ? "This text has a [bracket]. Keep it as written, or send it to the engine to answer the brackets (it keeps your text and changes only what they ask)."
           : "No bracket: this is your text, kept as is."}</div>
@@ -1054,7 +1092,7 @@ function UnitForm({ unit, newEssay, blurbs, tags, manuscript, busy, run, showHid
             // is edited on that paragraph (workflow_page._elsewhere).
             const was = form?.elsewhere ? form.elsewhere.before : unit.before;
             const plain = form?.elsewhere ? form.elsewhere.after : proposedText(unit.before, form);
-            setText(inline ? toMarked(diffWords(was, plain)) : plain); setMode("edit");
+            setText(inline ? editMarks(was, plain) : plain); setMode("edit");
           }}>Edit…</button>
         </>}
         {/* The form came from a discussion: the one it replaced is one
@@ -1573,7 +1611,7 @@ function WalkCard({ unit, expanded, openKey, children }: { unit: Unit; expanded:
     <div className="card wf-folded wf-unit-line" id={open ? undefined : `unit-${unit.label}`}>
       <button className="wf-fold" aria-expanded={open} onClick={() => set(!open)}>
         <span className="wf-fold-title"><span aria-hidden="true">{open ? "▾" : "▸"}</span> {unit.label}</span>
-        <span className={`state${done ? " done" : ""}`}>{STATE_WORDS[unit.state] || unit.state}</span>
+        <span className={`state${done ? " done" : ""}`}>{unit.skipped ? `skipped: ${unit.skipped}` : STATE_WORDS[unit.state] || unit.state}</span>
         {!open && peek && <span className="muted wf-fold-peek wf-line-peek">{peek}</span>}</button></div>
     {open && children}
   </>;
@@ -2166,7 +2204,7 @@ export function Workflows({ transport, lintTransport, manuscript, route, onRoute
           {inst.engine === "openai-api" && inst.step !== "done" && <CostEstimate transport={transport} engine={inst.engine} model={inst.model} id={inst.id} />}
           {inst.step === "done" && <div className="muted">{inst.engine}{inst.model ? ` (${inst.model})` : ""} · {walkLabel(inst.construction_mode, inst.unit)}; filters {UNIT_WORDS[inst.filter_unit] || `by ${inst.filter_unit}`}</div>}
           {inst.step !== "done" && <details className="wf-settings">
-            <summary><span className="muted">{inst.engine}{inst.model ? ` (${inst.model})` : ""} · {walkLabel(inst.construction_mode, inst.unit)}; filters {UNIT_WORDS[inst.filter_unit] || `by ${inst.filter_unit}`}</span> — switch, skip a step, or start over</summary>
+            <summary><span className="muted">{inst.engine}{inst.model ? ` (${inst.model})` : ""} · {walkLabel(inst.construction_mode, inst.unit)}; filters {UNIT_WORDS[inst.filter_unit] || `by ${inst.filter_unit}`} — switch, skip a step, or start over</span></summary>
             <div className="devedit-actions">
               <select value={sw.engine || inst.engine} onChange={e => setSw(s => ({ ...s, engine: e.target.value }))} aria-label="Engine">
                 {ov.engines.map(k => <option key={k} value={k}>{k}</option>)}</select>
