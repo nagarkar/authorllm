@@ -32,6 +32,8 @@ A stylesheet's keys (every key optional; absent = the export's default):
 - continuous: true = a file does not start a new page and its first
   heading is set like any other (a one-page document, not a book)
 - page_numbers: false = no page number
+- hyphenate: false = a PDF breaks no word at a line end and sets one
+  space after a full stop, as Word and a Doc tab do
 - clean_copy: true = a PDF is always the clean copy (no review notice,
   footer or watermark), without --print-ready
 
@@ -70,7 +72,7 @@ KEYS = {"title": str, "font": str, "size": float, "line_spacing": float,
         "margin_right_in": float, "h1": float, "h2": float, "h3": float,
         "space_after_pt": float, "heading_space_before_pt": float,
         "list_indent_in": float, "continuous": bool, "page_numbers": bool,
-        "clean_copy": bool}
+        "clean_copy": bool, "hyphenate": bool}
 TITLE_PAGES = ("shunn", "plain", "")
 PAGES = {"letter": (8.5, 11.0), "a4": (8.27, 11.69)}   # inches
 SIDES = ("top", "bottom", "left", "right")
@@ -275,7 +277,9 @@ def _latex_type(sheet: dict) -> list[str]:
     """Sizes, spacing, list indent and the face's files for a print PDF."""
     parts: list[str] = []
     size = sheet.get("size")
-    lead = 1.2 * float(sheet.get("line_spacing", 1))
+    # Single leading here: pandoc's linestretch (pdf_variables) multiplies
+    # it by line_spacing, so the sheet's spacing is applied once.
+    lead = 1.2
     after = sheet.get("space_after_pt")
     before = sheet.get("heading_space_before_pt")
     font = sheet.get("font")
@@ -288,7 +292,7 @@ def _latex_type(sheet: dict) -> list[str]:
                   ("BoldItalicFont", "z")) if low + sfx + ".ttf" in have]
         parts.append(f"\\setmainfont{{{have[low + '.ttf']}}}[Path={OFFICE_FONTS}/"
                      + "".join(f",{f}" for f in faces) + "]")
-    if size:
+    if size and size not in (10, 11, 12):
         # The class knows only 10, 11 and 12 points: set the size itself.
         parts.append("\\AtBeginDocument{\\fontsize{%g}{%g}\\selectfont}"
                      % (size, size * lead))
@@ -321,6 +325,11 @@ def _latex_type(sheet: dict) -> list[str]:
                   "\\setlength{\\parskip}{0pt}}}"]
     if sheet.get("continuous"):
         parts.append("\\renewcommand{\\AuthorLMEssayBreak}{}")
+    if sheet.get("hyphenate") is False:
+        # As Word and a Doc tab set it: no word broken at a line end, one
+        # space after a full stop.
+        parts += ["\\hyphenpenalty=10000", "\\exhyphenpenalty=10000",
+                  "\\frenchspacing"]
     if sheet.get("page_numbers") is False:
         parts.append("\\pagestyle{empty}")
     return parts

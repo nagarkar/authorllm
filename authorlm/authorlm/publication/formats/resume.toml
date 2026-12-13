@@ -28,4 +28,5 @@ plain_headings = true    # headings black, not the writer's accent colour
 bold_headings = true
 continuous = true        # no page break before a file's first heading
 page_numbers = false
+hyphenate = false        # a PDF breaks no word at a line end, as Word and a Doc do not
 clean_copy = true        # a PDF never carries the review notice or watermark

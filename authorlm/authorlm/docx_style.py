@@ -446,6 +446,9 @@ def apply(path: Path, watermark: str | None = None,
                 files["word/numbering.xml"].decode("utf-8"),
                 fmt["list-indent"]).encode("utf-8")
 
+    if layout.get("page") or layout.get("margin") or layout.get("margins"):
+        # An empty section element is opened, so what is added lands in it.
+        doc = re.sub(r"<w:sectPr([^>]*)/>", r"<w:sectPr\1></w:sectPr>", doc)
     if layout.get("page"):
         w, h = layout["page"]
         size = f'<w:pgSz w:w="{int(w)}" w:h="{int(h)}"/>'

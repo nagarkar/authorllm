@@ -22,7 +22,7 @@ sys.path.insert(0, str(HERE.parent))
 
 import test_passes  # noqa: E402,F401  (pins config/.env away from the real ones)
 
-from authorlm import export, gdocs, publishing_format as pubfmt, tab_format  # noqa: E402
+from authorlm import docx_style, export, gdocs, publishing_format as pubfmt, tab_format  # noqa: E402
 from test_export_docx_format import check, run  # noqa: E402
 
 RESUME = """# Ada Q. Writer
@@ -141,8 +141,31 @@ def main() -> int:
     check("Letter with the four margins",
           "geometry=top=0.5in,bottom=0.5in,left=0.6in,right=0.6in" in args
           and "papersize=letter" in args, args)
+    check("no word broken at a line end", "\\hyphenpenalty=10000" in tex
+          and "\\frenchspacing" in tex, tex)
+    shunn = pubfmt.load("shunn")
+    check("a double-spaced format's spacing is applied once: by linestretch, "
+          "with no leading of its own in the preamble",
+          "\\fontsize" not in pubfmt.latex_header(shunn, "", "")
+          and "linestretch=2" in pubfmt.pdf_variables(shunn))
     check("a size the class does not know is not passed to it",
           not any(a.startswith("fontsize=") for a in args), args)
+
+    print("Word: an empty section element")
+    with tempfile.TemporaryDirectory() as d:
+        bare = Path(d) / "bare.docx"
+        with zipfile.ZipFile(bare, "w") as z:
+            z.writestr("[Content_Types].xml", "<Types/>")
+            z.writestr("word/document.xml",
+                       "<w:document><w:body><w:p/><w:sectPr/></w:body>"
+                       "</w:document>")
+        docx_style.apply(bare, layout=pubfmt.docx_page(sheet))
+        with zipfile.ZipFile(bare) as z:
+            xml = z.read("word/document.xml").decode()
+        inside = xml[xml.index("<w:sectPr"):xml.index("</w:sectPr>")]
+        check("page size and margins land inside it",
+              "<w:pgSz " in inside and "<w:pgMar " in inside
+              and "<w:sectPr/>" not in xml, xml)
 
     print("a Google Doc tab")
     style = pubfmt.doc_tab_style(sheet)
