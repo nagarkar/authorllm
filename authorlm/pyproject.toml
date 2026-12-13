@@ -34,8 +34,8 @@ all = [
 ]
 
 [project.scripts]
-authorlm = "authorlm.cli:main"
-authorlm-mcp = "authorlm.mcp_server:main"
+authorlm = "authorlm.remote:cli_main"
+authorlm-mcp = "authorlm.remote:mcp_main"
 
 [tool.setuptools]
 packages = ["authorlm", "authorlm.adapters", "authorlm.engines", "authorlm.workflow"]

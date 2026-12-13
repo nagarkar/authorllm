@@ -9,6 +9,14 @@ AuthorLM (MCP server `authorlm`) is a Decision Learning Engine: it learns the
 author's editorial judgment from evidence. Your job as the conversational
 surface is to keep that evidence flowing while the author just talks.
 
+## A workspace on another machine
+When `AUTHORLM_REMOTE=<user>@<host>` is set in `authorlm/.env`, the workspace
+(database and manuscript folders) lives on that machine: `authorlm` and the
+MCP tools run there over a remote login, with stdin and output passed
+through, and a path in an argument names a file on that machine (send text
+on stdin, or copy the file there first). `authorlm doctor` says which
+machine and whether it answers. Unset, the workspace is local.
+
 ## Core loop
 1. When the author states a writing goal ("let's introduce gravity in
    preface.md") → `resolve_file` if a file is named, then `declare_intent`.
