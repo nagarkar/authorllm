@@ -2879,6 +2879,21 @@ out. `--format` keys win over the stylesheet's. The title page and header read
 `_exports/settings.toml` (`authorlm export set contact '…'`). A new format is
 one TOML file; `authorlm doctor` checks they all load.
 
+**A manuscript's own format (2026-12-13).** `authorlm export set
+publishing_format NAME` (`_exports/settings.toml`; empty = none) makes one
+format the manuscript's own: `export docx` and `export pdf` use it without
+the flag and keep their plain file names, and every `doc push` sets the
+file's Doc tab in it (page and margins, font, sizes, spacing, list indent;
+`tab_format.py`). A tab picks it up at its next push; `doc pull` is not
+affected. A format named on the line still wins. `resume` is the format
+for a resume manuscript: Letter, margins 0.5" top and bottom and 0.6"
+sides, Calibri, body 9.5 pt, name (`#`) 16 pt, section (`##`) 11.5 pt,
+role (`###`) 10.5 pt, single spacing, 1.5 pt after paragraphs and list
+items, 4 pt before headings, list text 0.25" in. Its PDF is always the
+clean copy (`clean_copy`), with no page number. The PDF loads Calibri from
+Microsoft Word's own font folder, so Word must be installed where the
+export runs.
+
 **Print geometry (2026-09-02).** Trim size and bleed are manuscript
 properties beside the ISBNs — `authorlm manuscript set --trim-size 6x9
 --bleed no` (inches; MCP `set_manuscript_metadata(trim_size=, bleed=)`).

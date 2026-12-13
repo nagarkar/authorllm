@@ -1,0 +1,30 @@
+# A resume: one dense page per file, set small in one face.
+# The owner's rules of 2026-12-13: Letter, margins 0.5" top and bottom and
+# 0.6" left and right; Calibri, body and bullets 9.5 pt, name 16 pt,
+# section headings 11.5 pt, role headings 10.5 pt; single spacing;
+# paragraphs and bullets 1.5 pt after and none before; headings 4 pt
+# before; bullet indent about 0.25".
+# In a resume file the name is the level-1 heading, a section a level-2
+# heading and a role a level-3 heading.
+title = "Resume"
+page = "letter"
+margin_top_in = 0.5
+margin_bottom_in = 0.5
+margin_left_in = 0.6
+margin_right_in = 0.6
+font = "Calibri"
+size = 9.5
+h1 = 16
+h2 = 11.5
+h3 = 10.5
+line_spacing = 1
+space_after_pt = 1.5
+heading_space_before_pt = 4
+list_indent_in = 0.25
+indent_in = 0            # no first-line indent
+align = "left"
+# Not in the owner's rules; AuthorLM's choices for a resume:
+plain_headings = true    # headings black, not the writer's accent colour
+continuous = true        # no page break before a file's first heading
+page_numbers = false
+clean_copy = true        # a PDF never carries the review notice or watermark

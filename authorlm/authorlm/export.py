@@ -441,6 +441,10 @@ SETTINGS_KEYS = {
                "default: the last word of the manuscript's author",
     "short_title": "short title in a publishing format's running header; "
                    "default: the title",
+    "publishing_format": "the manuscript's own publishing format (a name "
+                         "from 'publication/formats', e.g. resume): docx "
+                         "and pdf exports use it without the flag, and doc "
+                         "push sets each Doc tab in it; empty = none",
     "doc_template": "id of the Google Doc whose blank tabs carry the page "
                     "number and the diagonal mark of a watermarked Google "
                     "Doc export; 'export doc-template' makes it; empty = "
@@ -452,7 +456,7 @@ _SETTINGS_DEFAULTS = {"title": "", "variant": "images",
                       "pdf_font": "", "pdf_mathfont": "STIX Two Math",
                       "continuation_level": "", "contact": "",
                       "surname": "", "short_title": "",
-                      "doc_template": ""}
+                      "doc_template": "", "publishing_format": ""}
 
 
 def continuation_level(manuscript: dict) -> int | None:
@@ -496,6 +500,9 @@ def set_setting(manuscript: dict, key: str, value: str) -> dict:
             "", "1", "2", "3", "4", "5", "6"):
         raise ValueError("continuation_level must be a heading level "
                          "1-6, or empty to turn it off")
+    if key == "publishing_format" and value.strip():
+        from . import publishing_format as pubfmt
+        value = pubfmt.load(value.strip().lower())["name"]
     settings = load_settings(manuscript)
     settings[key] = value
     path = _settings_path(manuscript)
@@ -967,9 +974,21 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         from . import docx_style
         parsed_format = docx_style.parse_format(docx_format)
     sheet = None
+    # The manuscript's own format (export setting `publishing_format`)
+    # stands in when the call names none; its exports keep their plain names.
+    own_format = False
+    if not publishing_format and fmt in ("docx", "pdf") and profile != "book":
+        publishing_format = load_settings(manuscript)["publishing_format"]
+        own_format = bool(publishing_format)
     if publishing_format:
         from . import publishing_format as pubfmt
         sheet = pubfmt.load(publishing_format.strip().lower())
+        if (fmt == "pdf" and sheet.get("clean_copy") and profile is None
+                and not notice and not watermark):
+            print_ready = True
+        if own_format and fmt == "pdf" and not print_ready:
+            sheet = None  # a review copy keeps its own page style
+    if sheet:
         if fmt not in ("docx", "pdf", "epub"):
             raise ValueError("--publishing-format is only valid for docx, "
                              "epub or pdf exports")
@@ -1032,7 +1051,7 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         title = f"{title} - with {selection_slug([p.path for p in added])}"
     if book:
         title = f"{title} - book"  # never overwrites the review copy
-    if sheet:
+    if sheet and not own_format:
         title = f"{title} - {sheet['name']}"  # never overwrites the plain export
     # A copy marked for one reader is its own file (and its own Drive
     # upload): the next reader's copy never overwrites it, nor the clean one.
@@ -1066,6 +1085,7 @@ def export_published(db: Database, manuscript: dict, fmt: str,
                                       "title": book_title, "author": author,
                                       "contact": contact, "words": words}
                                      if sheet.get("title_page") else None)}
+            layout.update(pubfmt.docx_page(sheet))
         elif fmt == "pdf":
             text = pubfmt.latex_title_page(sheet, book_title, author,
                                            contact, words) + text
@@ -1135,6 +1155,8 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         if settings["pdf_engine"]:
             command += ["--pdf-engine", settings["pdf_engine"]]
         main_font = (sheet or {}).get("font") or settings["pdf_font"]
+        if sheet and pubfmt.office_font(sheet.get("font")):
+            main_font = ""  # the format's header loads it by file
         if main_font:
             command += ["-V", f"mainfont={main_font}"]
         if sheet:

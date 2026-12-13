@@ -5385,6 +5385,20 @@ def doc_spacing(manuscript: dict) -> dict:
     spacing = dict(DOC_SPACING)
     spacing.update((load_settings(manuscript).get("gdocs") or {})
                    .get("spacing") or {})
+    # The manuscript's own publishing format (export setting
+    # `publishing_format`) sets the whole tab (tab_format.py), its body
+    # spacing included.
+    name = str(load_settings(manuscript).get("publishing_format") or "").strip()
+    if name:
+        from . import publishing_format as pubfmt
+
+        style = pubfmt.doc_tab_style(pubfmt.load(name))
+        if style.get("line_spacing"):
+            spacing["line_spacing"] = style["line_spacing"]
+        if style.get("space_after") is not None:
+            spacing["space_above"] = 0
+            spacing["space_below"] = style["space_after"]
+        spacing["format"] = style
     return spacing
 
 
@@ -5464,6 +5478,11 @@ def apply_tab_spacing(docs_service, master_id: str, tab_id: str,
             documentId=master_id, body=body))
         if chain is not None:
             chain["rev"] = _written_revision(reply) if chain.get("rev") else None
+    if spacing.get("format"):
+        from . import tab_format
+
+        return len(requests) + tab_format.apply(
+            docs_service, master_id, tab_id, spacing["format"], chain)
     return len(requests)
 
 
