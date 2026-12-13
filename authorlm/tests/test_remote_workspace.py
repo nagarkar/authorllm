@@ -64,8 +64,10 @@ class _Setup:
 
 def _remote_words(cmd: list[str]) -> list[str]:
     """The program and arguments the other machine ends up running."""
-    shell = shlex.split(cmd[-1])            # exec $SHELL -lic '<inner>'
-    return shlex.split(shell[-1])           # AUTHORLM_REMOTE= exec prog args
+    shell = shlex.split(cmd[-1])            # … exec $SHELL -lic '<inner>'
+    words = shlex.split(shell[-1])          # AUTHORLM_REMOTE= exec prog args >&3 3>&-
+    assert words[-2:] == [">&3", "3>&-"], words
+    return words[:-2]
 
 
 def test_cli_forwards_with_arguments_intact():
@@ -78,6 +80,8 @@ def test_cli_forwards_with_arguments_intact():
         check("never asks for a password", "BatchMode=yes" in cmd, cmd)
         words = _remote_words(cmd)
         check("the key is emptied there", words[0] == "AUTHORLM_REMOTE=", words)
+        check("the shell's startup output is kept off the command's",
+              cmd[-1].startswith('exec 3>&1 1>&2; exec "$SHELL" -lic '), cmd[-1])
         check("every argument arrives as typed",
               words[1:] == ["exec", "authorlm", *args], words)
 
@@ -100,6 +104,15 @@ def test_what_runs_here():
               remote.runs_here(["-w", "/tmp/x", "status"]))
         check("a named workspace after the verb is local",
               remote.runs_here(["status", "--workspace=/tmp/x"]))
+        for spelled in (["-w/tmp/x", "status"], ["--work", "/tmp/x", "status"],
+                        ["status", "--works=/tmp/x"]):
+            check(f"a named workspace is local: {spelled}",
+                  remote.runs_here(spelled))
+        check("--words is another flag, not the workspace",
+              not remote.runs_here(["workflow", "decide", "1", "--words", "x"]))
+        check("a manuscript called doctor, the flag cut short, is not the verb",
+              not remote.runs_here(["--manu", "doctor", "status"])
+              and not remote.runs_here(["-mdoctor", "status"]))
         check("a manuscript called doctor is not the verb",
               not remote.runs_here(["-m", "doctor", "status"]))
         check("an ordinary verb goes there", not remote.runs_here(["status"]))

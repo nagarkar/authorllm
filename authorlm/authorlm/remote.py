@@ -45,8 +45,6 @@ from . import paths
 REMOTE_ENV = "AUTHORLM_REMOTE"
 # Verbs about this machine: they run here whatever the key says.
 LOCAL_VERBS = frozenset({"setup", "doctor"})
-# Global flags that take a value, so the word after one is not the verb.
-_VALUE_FLAGS = frozenset({"-w", "--workspace", "-m", "--manuscript"})
 
 # Replaces this process with the forwarded one. A module attribute so a
 # test can record the command without running it.
@@ -59,13 +57,37 @@ def target() -> str:
     return os.environ.get(REMOTE_ENV, "").strip()
 
 
+def _flag(word: str, short: str, long: str, unique: int) -> str | None:
+    """How `word` spells the global flag `short`/`long`, as the parser
+    reads it: 'bare' (its value is the next word), 'valued' (the value is
+    attached: `-wDIR`, `--workspace=DIR`), or None when it is another
+    word. A long flag may be cut short down to `unique` letters, the
+    shortest spelling no other flag of any verb shares."""
+    if word == short:
+        return "bare"
+    if word.startswith(short) and not word.startswith("--"):
+        return "valued"
+    name, eq, _ = word.partition("=")
+    if name.startswith("--") and long.startswith(name) and len(name) >= unique:
+        return "valued" if eq else "bare"
+    return None
+
+
+def _workspace_flag(word: str) -> str | None:
+    return _flag(word, "-w", "--workspace", len("--work"))
+
+
+def _manuscript_flag(word: str) -> str | None:
+    return _flag(word, "-m", "--manuscript", len("--manu"))
+
+
 def verb(argv: list[str]) -> str:
     """The first word of `argv` that is not a global flag or its value."""
     skip = False
     for word in argv:
         if skip:
             skip = False
-        elif word in _VALUE_FLAGS:
+        elif "bare" in (_workspace_flag(word), _manuscript_flag(word)):
             skip = True
         elif not word.startswith("-"):
             return word
@@ -73,8 +95,7 @@ def verb(argv: list[str]) -> str:
 
 
 def names_workspace(argv: list[str]) -> bool:
-    return any(word in ("-w", "--workspace") or word.startswith("--workspace=")
-               for word in argv)
+    return any(_workspace_flag(word) for word in argv)
 
 
 def runs_here(argv: list[str]) -> bool:
@@ -91,9 +112,15 @@ def ssh_command(host: str, program: str, argv: list[str], *,
     is for a terminal, because that is where its PATH is set. The key is
     emptied for the command there: a machine whose own `.env` named a third
     one (or this one) would otherwise forward again without end.
+
+    Whatever that shell's startup files print would land in front of the
+    command's output and break anything that parses it (the MCP server's
+    messages first of all). So standard output is kept aside as descriptor
+    3 while the shell starts, with the shell's own pointed at standard
+    error, and handed back to the command alone.
     """
-    inner = f"{REMOTE_ENV}= exec {shlex.join([program, *argv])}"
-    remote = f'exec "$SHELL" -lic {shlex.quote(inner)}'
+    inner = f"{REMOTE_ENV}= exec {shlex.join([program, *argv])} >&3 3>&-"
+    remote = f'exec 3>&1 1>&2; exec "$SHELL" -lic {shlex.quote(inner)}'
     return ["ssh", "-o", "BatchMode=yes", *(["-t"] if tty else []),
             host, remote]
 
@@ -140,8 +167,10 @@ def doctor_check() -> dict:
     try:
         done = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host,
-             'exec "$SHELL" -lic "command -v authorlm authorlm-mcp"'],
-            capture_output=True, text=True, timeout=30, check=False)
+             'exec "$SHELL" -lic "command -v authorlm authorlm-mcp" '
+             ">/dev/null"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=30, check=False)
         ok, why = done.returncode == 0, done.stderr.strip().splitlines()[-1:]
     except subprocess.TimeoutExpired:
         ok, why = False, ["no answer in 30 seconds"]
