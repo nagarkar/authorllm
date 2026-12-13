@@ -6694,7 +6694,10 @@ def cmd_export(args):
     if args.action == "set":
         if not args.key or args.value is None:
             raise SystemExit("usage: authorlm export set <key> <value>")
-        settings = ex.set_setting(manuscript, args.key, args.value)
+        try:
+            settings = ex.set_setting(manuscript, args.key, args.value)
+        except (LookupError, ValueError) as err:
+            raise SystemExit(f"error: {err}") from None
         print(f"{args.key} = {settings[args.key]}")
         return
 
@@ -11977,8 +11980,10 @@ def build_parser() -> argparse.ArgumentParser:
                    dest="publishing_format", metavar="NAME",
                    help="docx, epub or print PDF (--print-ready): lay the "
                         "book out by a named stylesheet — shunn (Shunn "
-                        "manuscript format) or chicago (a Chicago-style "
-                        "manuscript); files in authorlm/publication/"
+                        "manuscript format), chicago (a Chicago-style "
+                        "manuscript) or resume; default: the manuscript's "
+                        "own ('export set publishing_format NAME'); "
+                        "files in authorlm/publication/"
                         "formats/. Layout only; the words are untouched. "
                         "Output is named '<title> - <format>'")
     p.add_argument("--print-ready", action="store_true",

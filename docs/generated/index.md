@@ -628,6 +628,12 @@ Essay summaries — the editor's working memory (critique-pass design §4).
 
 Sweep framework vanguards (design: docs/sweep-framework.md).
 
+## `authorlm.tab_format`
+
+`authorlm/authorlm/tab_format.py`
+
+A Google Doc tab set in the manuscript's own publishing format.
+
 ## `authorlm.teleprompter`
 
 `authorlm/authorlm/teleprompter.py`
@@ -1625,6 +1631,12 @@ Doc export can wrap a struck old half in emphasis (`<<*term*>>` for a staged `te
 `authorlm/tests/test_resolve_pointers.py`
 
 `lenses.resolve_pointers` decides which other chapters a lens INPUTS payload may pull in as pointed-to essays.
+
+## `tests.test_resume_format`
+
+`authorlm/tests/test_resume_format.py`
+
+The `resume` publishing format, and a manuscript's own format (export setting `publishing_format`): the stylesheet's values reach the Word file, the print PDF's preamble and a Google Doc tab; the manuscript's exports use it without the flag and keep their plain names.
 
 ## `tests.test_retired_roads`
 

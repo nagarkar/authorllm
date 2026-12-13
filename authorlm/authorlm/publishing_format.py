@@ -20,6 +20,28 @@ A stylesheet's keys (every key optional; absent = the export's default):
 - word_count_round: the title page's word count is rounded to this
 - plain_headings: headings in the text's own colour (black), not the
   writer's accent colour
+- bold_headings: headings bold in Word and in a Doc tab (a print PDF's
+  always are)
+- page: "letter" or "a4"
+- margin_top_in, margin_bottom_in, margin_left_in, margin_right_in: one
+  side each; a side not named takes margin_in
+- h1, h2, h3 (pt): heading sizes
+- space_after_pt: space after every paragraph, list item and heading
+- heading_space_before_pt: space before a heading
+- list_indent_in: how far a list item's text sits from the margin
+- continuous: true = a file does not start a new page and its first
+  heading is set like any other (a one-page document, not a book)
+- page_numbers: false = no page number
+- hyphenate: false = a PDF breaks no word at a line end and sets one
+  space after a full stop, as Word and a Doc tab do
+- clean_copy: true = a PDF is always the clean copy (no review notice,
+  footer or watermark), without --print-ready
+
+A manuscript makes one format its own with the export setting
+`publishing_format` (`authorlm export set publishing_format NAME`, in
+`_exports/settings.toml`): its docx and pdf exports then use it without
+the flag and keep their plain file names, and `doc push` sets each Doc tab
+in it (`doc_tab_style`: page, margins, font, sizes, spacing, list indent).
 
 Each output takes what it can express. Docx and PDF take all of it; a
 PDF takes it only as a clean print copy (`--print-ready`), since the
@@ -45,8 +67,18 @@ KEYS = {"title": str, "font": str, "size": float, "line_spacing": float,
         "footnote_spacing": float, "margin_in": float, "indent_in": float,
         "align": str, "chapter_drop_in": float, "scene_break": str,
         "running_header": str, "title_page": str, "word_count_round": int,
-        "plain_headings": bool}
+        "plain_headings": bool, "bold_headings": bool, "page": str, "margin_top_in": float,
+        "margin_bottom_in": float, "margin_left_in": float,
+        "margin_right_in": float, "h1": float, "h2": float, "h3": float,
+        "space_after_pt": float, "heading_space_before_pt": float,
+        "list_indent_in": float, "continuous": bool, "page_numbers": bool,
+        "clean_copy": bool, "hyphenate": bool}
 TITLE_PAGES = ("shunn", "plain", "")
+PAGES = {"letter": (8.5, 11.0), "a4": (8.27, 11.69)}   # inches
+SIDES = ("top", "bottom", "left", "right")
+# Where Microsoft Office keeps its faces on a Mac: they are not installed
+# for other programs, so a PDF loads them from here by file name.
+OFFICE_FONTS = Path("/Applications/Microsoft Word.app/Contents/Resources/DFonts")
 
 
 def names() -> list[str]:
@@ -74,19 +106,74 @@ def load(name: str) -> dict:
             raise ValueError(f"{path.name}: '{key}' must be "
                              + ("text" if kind is str else "a number"))
         sheet[key] = kind(value)
+    if sheet.get("page", "letter") not in PAGES:
+        raise ValueError(f"{path.name}: page must be one of "
+                         + ", ".join(PAGES))
     if sheet.get("title_page", "") not in TITLE_PAGES:
         raise ValueError(f"{path.name}: title_page must be one of "
                          + ", ".join(t for t in TITLE_PAGES if t))
     return sheet
 
 
+def margins(sheet: dict) -> dict | None:
+    """Each side's margin in inches, or None when the sheet names none."""
+    if not any(k in sheet for k in ("margin_in",
+                                    *(f"margin_{s}_in" for s in SIDES))):
+        return None
+    return {s: float(sheet.get(f"margin_{s}_in", sheet.get("margin_in", 1)))
+            for s in SIDES}
+
+
 def docx_format(sheet: dict) -> dict:
     """The keys `docx_style.format_styles` already takes."""
     out = {}
     for key, name in (("font", "font"), ("size", "size"),
-                      ("line_spacing", "line-spacing")):
+                      ("line_spacing", "line-spacing"), ("h1", "h1"),
+                      ("h2", "h2"), ("h3", "h3"),
+                      ("space_after_pt", "space-after"),
+                      ("heading_space_before_pt", "heading-space-before"),
+                      ("list_indent_in", "list-indent"),
+                      ("continuous", "continuous"),
+                      ("bold_headings", "bold-headings")):
         if key in sheet:
             out[name] = sheet[key]
+    return out
+
+
+def docx_page(sheet: dict) -> dict:
+    """Page size and margins for `docx_style.apply`'s layout, in twips."""
+    out: dict = {}
+    sides = margins(sheet)
+    if sides:
+        out["margins"] = {s: round(1440 * v) for s, v in sides.items()}
+    if "page" in sheet:
+        w, h = PAGES[sheet["page"]]
+        out["page"] = (round(1440 * w), round(1440 * h))
+    if sheet.get("page_numbers") is False:
+        out["no_page_numbers"] = True
+    return out
+
+
+def doc_tab_style(sheet: dict) -> dict:
+    """What `gdocs.apply_tab_format` sets on a Google Doc tab, in points:
+    the page, the named styles' face, sizes and spacing, the list indent."""
+    out: dict = {"font": sheet.get("font"), "size": sheet.get("size"),
+                 "line_spacing": round(100 * sheet["line_spacing"])
+                 if sheet.get("line_spacing") else None,
+                 "bold_headings": bool(sheet.get("bold_headings")),
+                 "plain_headings": bool(sheet.get("plain_headings")),
+                 "space_after": sheet.get("space_after_pt"),
+                 "heading_space_before": sheet.get("heading_space_before_pt"),
+                 "headings": {n: sheet[f"h{n}"] for n in (1, 2, 3)
+                              if f"h{n}" in sheet},
+                 "list_indent": 72 * sheet["list_indent_in"]
+                 if "list_indent_in" in sheet else None}
+    sides = margins(sheet)
+    if sides:
+        out["margins"] = {s: 72 * v for s, v in sides.items()}
+    if "page" in sheet:
+        w, h = PAGES[sheet["page"]]
+        out["page"] = (72 * w, 72 * h)
     return out
 
 
@@ -177,7 +264,75 @@ def latex_header(sheet: dict, surname: str, short_title: str) -> str:
     if sheet.get("indent_in"):
         parts += ["\\usepackage{indentfirst}",  # the first paragraph too
                   f"\\setlength{{\\parindent}}{{{sheet['indent_in']:g}in}}"]
+    parts += _latex_type(sheet)
     return "\n".join(parts)
+
+
+def office_font(font: str | None) -> bool:
+    """True when `font` is one of Office's own faces on this machine."""
+    return bool(font) and (OFFICE_FONTS / f"{font}.ttf").is_file()
+
+
+def _latex_type(sheet: dict) -> list[str]:
+    """Sizes, spacing, list indent and the face's files for a print PDF."""
+    parts: list[str] = []
+    size = sheet.get("size")
+    # Single leading here: pandoc's linestretch (pdf_variables) multiplies
+    # it by line_spacing, so the sheet's spacing is applied once.
+    lead = 1.2
+    after = sheet.get("space_after_pt")
+    before = sheet.get("heading_space_before_pt")
+    font = sheet.get("font")
+    if office_font(font):
+        # Not installed for other programs: load the four files by name.
+        low = font.lower()
+        have = {p.name.lower(): p.name for p in OFFICE_FONTS.iterdir()}
+        faces = [f"{k}={have[low + sfx + '.ttf']}" for k, sfx in
+                 (("BoldFont", "b"), ("ItalicFont", "i"),
+                  ("BoldItalicFont", "z")) if low + sfx + ".ttf" in have]
+        parts.append(f"\\setmainfont{{{have[low + '.ttf']}}}[Path={OFFICE_FONTS}/"
+                     + "".join(f",{f}" for f in faces) + "]")
+    if size and size not in (10, 11, 12):
+        # The class knows only 10, 11 and 12 points: set the size itself.
+        parts.append("\\AtBeginDocument{\\fontsize{%g}{%g}\\selectfont}"
+                     % (size, size * lead))
+        parts.append("\\renewcommand{\\normalsize}{\\fontsize{%g}{%g}"
+                     "\\selectfont}" % (size, size * lead))
+    heads = {n: sheet[f"h{n}"] for n in (1, 2, 3) if f"h{n}" in sheet}
+    if heads or before is not None or sheet.get("continuous"):
+        parts.append("\\usepackage{titlesec}")
+        for n, cmd in ((1, "section"), (2, "subsection"),
+                       (3, "subsubsection")):
+            pt = heads.get(n)
+            face = ("\\fontsize{%g}{%g}\\selectfont" % (pt, pt * lead)
+                    if pt else "")
+            parts.append(f"\\titleformat{{\\{cmd}}}{{\\normalfont{face}"
+                         "\\bfseries}{}{0pt}{}")
+            parts.append(f"\\titlespacing*{{\\{cmd}}}{{0pt}}"
+                         f"{{{before or 0:g}pt}}{{{after or 0:g}pt}}")
+    if after is not None:
+        parts += [f"\\setlength{{\\parskip}}{{{after:g}pt}}",
+                  "\\setlength{\\parindent}{0pt}"]
+    if "list_indent_in" in sheet or after is not None:
+        gap = f"{after or 0:g}pt"
+        left = (f"leftmargin={sheet['list_indent_in']:g}in,"
+                if "list_indent_in" in sheet else "")
+        parts += ["\\usepackage{enumitem}",
+                  f"\\setlist{{{left}itemsep={gap},parsep=0pt,topsep=0pt,"
+                  "partopsep=0pt}",
+                  "\\AtBeginDocument{\\renewcommand{\\tightlist}{"
+                  f"\\setlength{{\\itemsep}}{{{gap}}}"
+                  "\\setlength{\\parskip}{0pt}}}"]
+    if sheet.get("continuous"):
+        parts.append("\\renewcommand{\\AuthorLMEssayBreak}{}")
+    if sheet.get("hyphenate") is False:
+        # As Word and a Doc tab set it: no word broken at a line end, one
+        # space after a full stop.
+        parts += ["\\hyphenpenalty=10000", "\\exhyphenpenalty=10000",
+                  "\\frenchspacing"]
+    if sheet.get("page_numbers") is False:
+        parts.append("\\pagestyle{empty}")
+    return parts
 
 
 def latex_title_page(sheet: dict, title: str, author: str,
@@ -207,12 +362,16 @@ def latex_title_page(sheet: dict, title: str, author: str,
 
 def pdf_variables(sheet: dict) -> list[str]:
     out = []
-    if sheet.get("size"):
+    if sheet.get("size") in (10, 11, 12):
         out += ["-V", f"fontsize={sheet['size']:g}pt"]
     if sheet.get("line_spacing"):
         out += ["-V", f"linestretch={sheet['line_spacing']:g}"]
-    if sheet.get("margin_in"):
-        out += ["-V", f"geometry=margin={sheet['margin_in']:g}in"]
+    sides = margins(sheet)
+    if sides:
+        out += ["-V", "geometry=" + ",".join(
+            f"{s}={v:g}in" for s, v in sides.items())]
+    if "page" in sheet:
+        out += ["-V", f"papersize={sheet['page']}"]
     if sheet.get("indent_in"):
         out += ["-V", "indent=true"]
     return out

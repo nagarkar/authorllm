@@ -138,9 +138,34 @@ def cli_main(argv: list[str] | None = None) -> None:
         _forward("authorlm", sys.argv[1:],
                  tty=sys.stdin.isatty() and sys.stdout.isatty())
         return
-    from .cli import main
+    try:
+        from .cli import main
+    except ModuleNotFoundError as err:
+        if argv is not None or not target():
+            raise
+        _forwarding_only(verb(sys.argv[1:]), err.name or "")
+        return
 
     main(argv)
+
+
+def _forwarding_only(name: str, missing: str) -> None:
+    """A verb that runs here, on a machine installed without dependencies
+    (it only forwards). `doctor` still says where the workspace is."""
+    need = ("this machine has the forwarding install only (no "
+            f"'{missing}'); the full one is: pip install -e ../../llmlm "
+            "-e '.[all]' in authorlm/")
+    if name != "doctor":
+        sys.exit(f"error: '{name or 'authorlm'}' runs on this machine, and "
+                 + need)
+    check = doctor_check()
+    print(f"[{'ok' if check['ok'] else 'FAIL'}] {check['name']}: "
+          f"{check['state']} — {check['detail']}")
+    if check["fix"]:
+        print(f"       fix: {check['fix']}")
+    print(f"[--] every other check: not run — {need}")
+    if not check["ok"]:
+        sys.exit(1)
 
 
 def mcp_main() -> None:

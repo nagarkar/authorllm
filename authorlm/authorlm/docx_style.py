@@ -96,12 +96,19 @@ def format_styles(styles: str, fmt: dict) -> str:
     plain_headings = bool(fmt.get("plain-headings"))
     line = str(round(240 * spacing)) if spacing else None
     line_xml = (f'w:line="{line}" w:lineRule="auto"' if line else "")
+    # From a publishing format: space after every paragraph, list item
+    # and heading, space before a heading (points), and `continuous`
+    # (a first-level heading is set like any other: no new page, no drop).
+    after = str(round(20 * fmt.get("space-after", 0)))
+    head_before = str(round(20 * fmt["heading-space-before"])
+                      if "heading-space-before" in fmt else 240)
+    continuous = bool(fmt.get("continuous"))
 
     if font:
         styles = re.sub(r"<w:rFonts [^>]*/>", _fonts(font), styles)
     rpr = (_fonts(font) if font else "") + (
         f'<w:sz w:val="{half}"/><w:szCs w:val="{half}"/>' if half else "")
-    ppr = f'<w:spacing w:after="0" {line_xml}/>' if line else ""
+    ppr = f'<w:spacing w:after="{after}" {line_xml}/>' if line else ""
     defaults = (f"<w:docDefaults><w:rPrDefault><w:rPr>{rpr}</w:rPr>"
                 f"</w:rPrDefault><w:pPrDefault><w:pPr>{ppr}</w:pPr>"
                 "</w:pPrDefault></w:docDefaults>")
@@ -145,6 +152,13 @@ def format_styles(styles: str, fmt: dict) -> str:
                      if "</w:rPr>" in block else
                      block.replace("</w:style>",
                                    f"<w:rPr>{sizes}</w:rPr></w:style>"))
+        if heading and fmt.get("bold-headings") and "<w:b/>" not in block:
+            block = re.sub(r"<w:b [^>]*/>|<w:bCs[^>]*/>", "", block)
+            bold = "<w:b/><w:bCs/>"
+            block = (block.replace("<w:rPr>", "<w:rPr>" + bold, 1)
+                     if "<w:rPr>" in block else
+                     block.replace("</w:style>",
+                                   f"<w:rPr>{bold}</w:rPr></w:style>"))
         if half and not heading:
             block = re.sub(r'<w:sz w:val="\d+"/>', f'<w:sz w:val="{half}"/>',
                            block)
@@ -153,14 +167,20 @@ def format_styles(styles: str, fmt: dict) -> str:
         if line:
             block = re.sub(
                 r"<w:spacing [^>]*/>",
-                (f'<w:spacing w:before="240" w:after="0" {line_xml}/>'
-                 if heading else f'<w:spacing w:after="0" {line_xml}/>'),
+                (f'<w:spacing w:before="{head_before}" w:after="{after}" '
+                 f'{line_xml}/>' if heading else
+                 f'<w:spacing w:before="0" w:after="{after}" {line_xml}/>'),
                 block)
+            if heading and "heading-space-before" in fmt \
+                    and "<w:spacing " not in block:
+                block = _ppr_insert(
+                    block, f'<w:spacing w:before="{head_before}" '
+                    f'w:after="{after}" {line_xml}/>')
         if gap is not None and sid in ("BodyText", "FirstParagraph"):
             block = re.sub(r"<w:spacing [^>]*/>", "", block)
             block = _ppr_insert(block, '<w:spacing w:before="0" '
                                 f'w:after="{round(20 * gap)}" {line_xml}/>')
-        if sid in ("Heading1", "Title"):
+        if sid in ("Heading1", "Title") and not continuous:
             single = 'w:line="240" w:lineRule="auto"'
             block = re.sub(r"<w:pageBreakBefore[^>]*/>|<w:jc [^>]*/>"
                            r"|<w:spacing [^>]*/>", "", block)
@@ -376,12 +396,32 @@ def space_after_lists(doc: str, gap: float) -> str:
     return "".join(out) + doc[at:]
 
 
+def list_indent(numbering: str, inches: float) -> str:
+    """Set every list level's indent in numbering.xml: the text of level
+    n sits `inches` × (n + 1) from the margin, its marker hanging before
+    it."""
+    step = round(1440 * inches)
+    hang = min(step, 260)
+
+    def level(match: re.Match) -> str:
+        left = step * (int(match.group(1)) + 1)
+        ind = f'<w:ind w:left="{left}" w:hanging="{hang}"/>'
+        block = match.group(0)
+        if "<w:ind " in block:
+            return re.sub(r"<w:ind [^>]*/>", ind, block)
+        return _ppr_insert(block, ind) if "<w:pPr" in block else \
+            block.replace("</w:lvl>", f"<w:pPr>{ind}</w:pPr></w:lvl>")
+
+    return re.sub(r'<w:lvl w:ilvl="(\d+)"[^>]*>.*?</w:lvl>', level,
+                  numbering, flags=re.S)
+
+
 def apply(path: Path, watermark: str | None = None,
           fmt: dict | None = None, layout: dict | None = None) -> None:
     """Rewrite the docx at `path` in place. No-op when all are empty.
 
     `layout` (from a publishing format) may hold `margin` (twips, all four
-    sides), `header` ((text before, text after) the page number, top
+    sides) or `margins` (twips, by side), `page` ((width, height) in twips), `header` ((text before, text after) the page number, top
     right, not on the first page) and `title_page` (see title_page_xml)."""
     layout = layout or {}
     if not watermark and not fmt and not layout:
@@ -401,11 +441,29 @@ def apply(path: Path, watermark: str | None = None,
             doc = space_after_lists(doc, fmt["paragraph-space"])
         files["word/styles.xml"] = format_styles(
             files["word/styles.xml"].decode("utf-8"), fmt).encode("utf-8")
+        if "list-indent" in fmt and "word/numbering.xml" in files:
+            files["word/numbering.xml"] = list_indent(
+                files["word/numbering.xml"].decode("utf-8"),
+                fmt["list-indent"]).encode("utf-8")
 
-    if layout.get("margin"):
-        m = int(layout["margin"])
-        mar = (f'<w:pgMar w:top="{m}" w:right="{m}" w:bottom="{m}" w:left="{m}" '
-               'w:header="720" w:footer="720" w:gutter="0"/>')
+    if layout.get("page") or layout.get("margin") or layout.get("margins"):
+        # An empty section element is opened, so what is added lands in it.
+        doc = re.sub(r"<w:sectPr([^>]*)/>", r"<w:sectPr\1></w:sectPr>", doc)
+    if layout.get("page"):
+        w, h = layout["page"]
+        size = f'<w:pgSz w:w="{int(w)}" w:h="{int(h)}"/>'
+        doc = re.sub(r"<w:pgSz [^>]*/>", "", doc)
+        doc, n = re.subn(r"(<w:sectPr[^>]*>)", lambda mm: mm.group(1) + size, doc)
+        if n == 0:
+            doc = doc.replace("</w:body>", f"<w:sectPr>{size}</w:sectPr></w:body>")
+    if layout.get("margin") or layout.get("margins"):
+        sides = layout.get("margins") or {
+            k: int(layout["margin"]) for k in ("top", "right", "bottom", "left")}
+        # The header and footer sit inside a margin narrower than theirs.
+        edge = min(720, sides["top"] // 2, sides["bottom"] // 2)
+        mar = (f'<w:pgMar w:top="{sides["top"]}" w:right="{sides["right"]}" '
+               f'w:bottom="{sides["bottom"]}" w:left="{sides["left"]}" '
+               f'w:header="{edge}" w:footer="{edge}" w:gutter="0"/>')
         doc = re.sub(r"<w:pgMar [^>]*/>", "", doc)
         doc, n = re.subn(r"(<w:sectPr[^>]*>)", lambda mm: mm.group(1) + mar, doc)
         if n == 0:

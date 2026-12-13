@@ -143,6 +143,35 @@ def test_python_dash_m_is_never_forwarded():
               text[-400:])
 
 
+def test_doctor_on_a_forwarding_only_install():
+    """No dependency installed: `doctor` still reports the machine."""
+    import builtins
+
+    real = builtins.__import__
+
+    def no_cli(name, globals=None, locals=None, fromlist=(), level=0):
+        if level == 1 and fromlist == ("main",) and name == "cli":
+            raise ModuleNotFoundError("No module named 'llmlm'", name="llmlm")
+        return real(name, globals, locals, fromlist, level)
+
+    with _Setup("me@elsewhere", ["doctor"]) as s:
+        saved, remote.doctor_check = remote.doctor_check, lambda: {
+            "name": "Workspace machine", "ok": True, "state": "me@elsewhere",
+            "detail": "d", "fix": ""}
+        builtins.__import__ = no_cli
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                remote.cli_main()
+        finally:
+            builtins.__import__ = real
+            remote.doctor_check = saved
+        check("nothing is forwarded", s.calls == [], s.calls)
+        check("the machine is reported, and what was not checked",
+              "[ok] Workspace machine: me@elsewhere" in out.getvalue()
+              and "forwarding install only" in out.getvalue(), out.getvalue())
+
+
 def test_entry_points_are_the_forwarders():
     scripts = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"]
     check("authorlm", scripts["authorlm"] == "authorlm.remote:cli_main", scripts)
@@ -162,6 +191,7 @@ def main() -> None:
         test_what_runs_here,
         test_a_caller_in_this_process_is_never_forwarded,
         test_python_dash_m_is_never_forwarded,
+        test_doctor_on_a_forwarding_only_install,
         test_entry_points_are_the_forwarders,
         test_doctor_reports_the_machine,
     ]
