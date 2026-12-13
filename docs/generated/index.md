@@ -556,6 +556,12 @@ Shared readings — one whole-essay reading for a family of global filters (issu
 
 The register of settled choices: every choice the author has made about a book, kept with the author's words verbatim and the machine's reading of them side by side.
 
+## `authorlm.remote`
+
+`authorlm/authorlm/remote.py`
+
+A workspace that lives on another machine.
+
 ## `authorlm.revisions`
 
 `authorlm/authorlm/revisions.py`
@@ -1595,6 +1601,12 @@ Shared readings: one reading per essay per filter family (readings.py, issue #41
 `authorlm/tests/test_register.py`
 
 The register of settled choices (register.py): every choice the author settles is an entry holding the author's words verbatim and the machine's reading of them, and every piece of work that rests on an entry records a use labelled applies or infers. These tests enforce the rules the module docstring states: no entry is settled without both words and reading; a settled entry is never edited in place (a change makes a new entry that supersedes the old one and returns the work that rested on it); an entry can be reopened; a key is unique among the live entries of its kind.
+
+## `tests.test_remote_workspace`
+
+`authorlm/tests/test_remote_workspace.py`
+
+`AUTHORLM_REMOTE`: the installed commands forward to the workspace's machine, and nothing else does (`authorlm/remote.py`).
 
 ## `tests.test_reply_records`
 

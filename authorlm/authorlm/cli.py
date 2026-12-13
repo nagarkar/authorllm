@@ -10324,10 +10324,11 @@ def cmd_doctor(args):
     from .engines import claude_headless
     from .workflow import promote
 
-    from . import doc_tabs, publishing_format
+    from . import doc_tabs, publishing_format, remote
     checks = web_pages.doctor_checks() + [claude_headless.doctor_check(),
                                           publishing_format.doctor_check(),
-                                          doc_tabs.doctor_check()]
+                                          doc_tabs.doctor_check(),
+                                          remote.doctor_check()]
     if getattr(args, "workspace", None):
         checks.append(promote.doctor_check(api.db_path(str(_workspace(args)))))
     if getattr(args, "manuscript", None):
