@@ -56,13 +56,19 @@ class FakeRoad:
         self.doc_text: str | None = None  # the tab moved: pulled on check
         self.pulled = False
 
-    def check(self, db, manuscript, rel):
+    def check(self, db, manuscript, rel, *, pull: bool = True):
         self.checks += 1
-        if self.block is None and self.doc_text is not None:
+        if self.block is not None:
+            return self.block
+        if self.doc_text is not None:
+            # Land pulls; reopen must not rewrite the file then refuse.
+            if not pull:
+                return (f"the Doc tab of {rel} has edits that are not in the "
+                        f"file; pull them first, then take it back again")
             (Path(manuscript["path"]) / rel).write_text(self.doc_text,
                                                        encoding="utf-8")
             self.doc_text, self.pulled = None, True
-        return self.block
+        return None
 
     def push(self, db, manuscript, rel):
         if self.fail:
@@ -427,6 +433,28 @@ def test_land_pulls_a_tab_that_moved() -> None:
         need = [u["label"] for u in v["landing"]["needs_owner"]]
         check("p2, whose original the author changed in the Doc, waits for "
               "the author", need == ["p2"], v["landing"])
+
+
+def test_reopen_does_not_pull_a_moved_tab() -> None:
+    """Reopen must not pull Doc edits into the file then refuse: that left
+    the pull on disk after a failed reopen (2026-12-13)."""
+    reset_road()
+    with world() as (ws, root):
+        iid = _to_construction(ws)
+        call(ws, "propose", id=iid)
+        call(ws, "act", id=iid, label="p1", action="accept")
+        call(ws, "land", id=iid)
+        before = (root / "one.md").read_text()
+        check("landed so far", "A tightened paragraph." in before)
+        ROAD.doc_text = ("# One\n\nA tightened paragraph, edited in the Doc.\n\n"
+                         "The second paragraph.\n\nThe third paragraph.\n")
+        err = raises(lambda: call(ws, "reopen", id=iid, label="p1"),
+                     "edits that are not in the file")
+        text = (root / "one.md").read_text()
+        check("reopen refuses without rewriting the file",
+              text == before and err, (text, err, ROAD.pulled))
+        check("the Doc's edits were not pulled",
+              ROAD.pulled is False and ROAD.doc_text is not None)
 
 
 def main() -> None:

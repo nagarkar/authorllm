@@ -105,8 +105,12 @@ class GoogleDocRoad:
                                        interactive=False))
         return self._services
 
-    def check(self, db: Database, manuscript: dict, rel: str) -> str | None:
-        """Why nothing may be written now, or None."""
+    def check(self, db: Database, manuscript: dict, rel: str, *,
+              pull: bool = True) -> str | None:
+        """Why nothing may be written now, or None. Land pulls a tab that
+        only the Doc moved (`pull=True`, the default). Reopen must not:
+        a pull would rewrite the file and then refuse, leaving Doc edits
+        on disk after a failed reopen (2026-12-13)."""
         from .. import gdocs
         if not self._linked(db, manuscript, rel):
             return None
@@ -122,6 +126,10 @@ class GoogleDocRoad:
         state = gdocs.doc_side_state(db, manuscript, rel, service,
                                      docs_service)["state"]
         if state == "doc_ahead":
+            if not pull:
+                return (f"the Doc tab of {rel} has edits that are not in the "
+                        f"file; pull them first ('authorlm doc pull {rel}'), "
+                        f"then take it back again")
             return self._pull(db, manuscript, rel, service, docs_service)
         if state == "conflict":
             return (f"the Doc tab of {rel} and the file both changed since "
@@ -693,11 +701,10 @@ def _revert(db: Database, manuscript: dict, inst: dict, step: str, label: str,
         i, j, _how = hit
         text = text[:i] + row["original"] + text[j:]
     road = road or make_road(db, manuscript, workspace)
-    why = road.check(db, manuscript, rel)
-    if why is None and getattr(road, "pulled", False):
-        road.pulled = False
-        why = ("the Doc tab's edits were pulled into the file first; "
-               "take it back again")
+    # Reopen never pulls: Land may bring a moved tab down first, but a
+    # reopen that pulled and then refused left Doc edits in the file
+    # after reporting failure (2026-12-13).
+    why = road.check(db, manuscript, rel, pull=False)
     if why:
         with db.transaction():
             db.insert("workflow_land_runs", _run_row(
