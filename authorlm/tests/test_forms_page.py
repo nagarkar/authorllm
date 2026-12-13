@@ -525,6 +525,36 @@ def deleted_footnote_is_flagged(root: Path) -> None:
           and any("[^R3]" in w for w in r["warnings"]), (r, text))
 
 
+def deletion_refuses_a_passage_that_stands_twice(root: Path) -> None:
+    """A deletion whose head+old+tail stands twice must not take out the
+    first copy: after decline both look the same, and a blind find would
+    delete the wrong paragraph (2026-12-13)."""
+    print("merge, deletion of a duplicated passage:")
+    before = ("# Topic\n\nThe refrain stands.\n\nMiddle stays.\n\n"
+              "The refrain stands.\n")
+    path = root / "dup-delete.md"
+    path.write_text(before, encoding="utf-8")
+    ruling = {"verdict": "delete", "old": "The refrain stands.",
+              "context": {"head": "", "tail": ""}, "keep": ""}
+    thread = {"id": "t-dup",
+              "metadata": json.dumps({forms_page.RULING_KEY: ruling})}
+    lost, dangling = forms_page._take_out_deletions(
+        path, [thread], {"t-dup": True})
+    text = path.read_text(encoding="utf-8")
+    check("both copies stay, and the passage is reported as not taken out",
+          text == before and lost == ["The refrain stands."]
+          and dangling == [], (text, lost, dangling))
+    # One copy alone is still deleted.
+    path.write_text("# Topic\n\nThe refrain stands.\n\nMiddle stays.\n",
+                    encoding="utf-8")
+    lost, dangling = forms_page._take_out_deletions(
+        path, [thread], {"t-dup": True})
+    text = path.read_text(encoding="utf-8")
+    check("a unique passage is still deleted",
+          "The refrain stands." not in text and "Middle stays." in text
+          and lost == [] and dangling == [], (text, lost))
+
+
 def widened_edit_over_another_form(root: Path) -> None:
     print("decide, widened edit over another form:")
     essay = ("# Topic\n\nAlpha stays and Omega waits as it is.\n\n"
@@ -1182,6 +1212,7 @@ def main() -> None:
                merge_lands_the_rulings, edit_splits_a_paragraph, widened_edit_lands,
                widened_edit_over_another_form, deletion_lands,
                deleted_footnote_is_flagged,
+               deletion_refuses_a_passage_that_stands_twice,
                widened_edit_after_accepting_a_neighbour,
                summary_counts_open_and_ruled, merge_declines_everything,
                merge_stops_on_a_doc_edit_after_ruling,
