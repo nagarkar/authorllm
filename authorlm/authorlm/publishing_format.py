@@ -20,6 +20,8 @@ A stylesheet's keys (every key optional; absent = the export's default):
 - word_count_round: the title page's word count is rounded to this
 - plain_headings: headings in the text's own colour (black), not the
   writer's accent colour
+- bold_headings: headings bold in Word and in a Doc tab (a print PDF's
+  always are)
 - page: "letter" or "a4"
 - margin_top_in, margin_bottom_in, margin_left_in, margin_right_in: one
   side each; a side not named takes margin_in
@@ -63,7 +65,7 @@ KEYS = {"title": str, "font": str, "size": float, "line_spacing": float,
         "footnote_spacing": float, "margin_in": float, "indent_in": float,
         "align": str, "chapter_drop_in": float, "scene_break": str,
         "running_header": str, "title_page": str, "word_count_round": int,
-        "plain_headings": bool, "page": str, "margin_top_in": float,
+        "plain_headings": bool, "bold_headings": bool, "page": str, "margin_top_in": float,
         "margin_bottom_in": float, "margin_left_in": float,
         "margin_right_in": float, "h1": float, "h2": float, "h3": float,
         "space_after_pt": float, "heading_space_before_pt": float,
@@ -129,7 +131,8 @@ def docx_format(sheet: dict) -> dict:
                       ("space_after_pt", "space-after"),
                       ("heading_space_before_pt", "heading-space-before"),
                       ("list_indent_in", "list-indent"),
-                      ("continuous", "continuous")):
+                      ("continuous", "continuous"),
+                      ("bold_headings", "bold-headings")):
         if key in sheet:
             out[name] = sheet[key]
     return out
@@ -155,6 +158,8 @@ def doc_tab_style(sheet: dict) -> dict:
     out: dict = {"font": sheet.get("font"), "size": sheet.get("size"),
                  "line_spacing": round(100 * sheet["line_spacing"])
                  if sheet.get("line_spacing") else None,
+                 "bold_headings": bool(sheet.get("bold_headings")),
+                 "plain_headings": bool(sheet.get("plain_headings")),
                  "space_after": sheet.get("space_after_pt"),
                  "heading_space_before": sheet.get("heading_space_before_pt"),
                  "headings": {n: sheet[f"h{n}"] for n in (1, 2, 3)

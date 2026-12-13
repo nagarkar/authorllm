@@ -25,6 +25,7 @@ indent_in = 0            # no first-line indent
 align = "left"
 # Not in the owner's rules; AuthorLM's choices for a resume:
 plain_headings = true    # headings black, not the writer's accent colour
+bold_headings = true
 continuous = true        # no page break before a file's first heading
 page_numbers = false
 clean_copy = true        # a PDF never carries the review notice or watermark

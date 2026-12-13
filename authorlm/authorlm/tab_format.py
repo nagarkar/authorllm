@@ -72,10 +72,9 @@ def _named_requests(tab: dict, tab_id: str, style: dict) -> list[dict]:
                                               "weight": 400}
         if points and not _near(_pt(text.get("fontSize")), points):
             new_text["fontSize"] = _dim(points)
-        if heading:
-            # As the Word and PDF copies set them: bold, in the text's colour.
-            if not text.get("bold"):
-                new_text["bold"] = True
+        if heading and style.get("bold_headings") and not text.get("bold"):
+            new_text["bold"] = True
+        if heading and style.get("plain_headings"):
             colour = text.get("foregroundColor", {}).get("color", {}).get(
                 "rgbColor")
             if colour is None or any(colour.values()):

@@ -244,6 +244,10 @@ def main() -> int:
             check(f"{sid}: 4 pt before, 1.5 pt after",
                   'w:before="80" w:after="30"' in part(styles, sid),
                   part(styles, sid))
+        check("headings are bold and black",
+              all("<w:b/>" in part(styles, sid)
+                  and "<w:color " not in part(styles, sid)
+                  for sid in ("Heading1", "Heading2", "Heading3")))
         check("the name is not pushed to a new page or centered",
               "pageBreakBefore" not in part(styles, "Heading1")
               and "w:jc" not in part(styles, "Heading1"), part(styles, "Heading1"))

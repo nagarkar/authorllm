@@ -152,6 +152,13 @@ def format_styles(styles: str, fmt: dict) -> str:
                      if "</w:rPr>" in block else
                      block.replace("</w:style>",
                                    f"<w:rPr>{sizes}</w:rPr></w:style>"))
+        if heading and fmt.get("bold-headings") and "<w:b/>" not in block:
+            block = re.sub(r"<w:b [^>]*/>|<w:bCs[^>]*/>", "", block)
+            bold = "<w:b/><w:bCs/>"
+            block = (block.replace("<w:rPr>", "<w:rPr>" + bold, 1)
+                     if "<w:rPr>" in block else
+                     block.replace("</w:style>",
+                                   f"<w:rPr>{bold}</w:rPr></w:style>"))
         if half and not heading:
             block = re.sub(r'<w:sz w:val="\d+"/>', f'<w:sz w:val="{half}"/>',
                            block)
