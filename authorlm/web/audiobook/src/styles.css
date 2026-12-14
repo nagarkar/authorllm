@@ -646,3 +646,52 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .stitched-row audio{flex:1 1 0;min-width:0;margin-top:0}
 .stitched-row .pill{display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
 .job.running .btn{float:right;min-height:40px;padding:6px 12px;margin-left:8px}
+
+/* Boards (Boards.tsx): an essay beside its past versions. The colours are the
+   prototype merge board's: green a subject also in another version, blue a
+   subject only in this one, plain not classified. The open board takes the
+   whole width (columns side by side); under 900 px they stack. */
+:root{--bd-g:#1a7f37;--bd-gt:rgba(26,127,55,.10);--bd-b:#0969da;--bd-bt:rgba(9,105,218,.09)}
+@media (prefers-color-scheme: dark){:root{--bd-g:#3fb950;--bd-gt:rgba(63,185,80,.13);--bd-b:#58a6ff;--bd-bt:rgba(88,166,255,.13)}}
+.page.wide{max-width:none}
+.page.wide header{max-width:none}
+.boards .muted{color:var(--muted)} .boards .small{font-size:13px}
+.boards-list{max-width:640px;margin:0 auto}
+.boards .card{display:block;width:calc(100% - 20px);text-align:left;font:inherit;color:inherit}
+.board-card{display:grid!important;gap:2px;cursor:pointer}
+.board-card .display{font-size:18px}
+.empty-note{color:var(--muted);font-size:14px;padding:12px 0}
+.new-board{display:grid!important;gap:10px}
+.new-board .field{display:grid;gap:4px;font-size:14px}
+.new-board select,.new-board input[type=date]{flex:none;width:100%;background:var(--ground);color:var(--ink);border:1.5px solid var(--line)}
+.new-board input[type=date]{min-height:44px;font:inherit;padding:6px 10px;border-radius:10px}
+.board-tools,.board-match{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px 0}
+.board-tools select{flex:0 1 auto;max-width:min(26rem,100%);background:var(--panel);color:var(--ink);border:1.5px solid var(--line)}
+.board-tools .btn[aria-pressed="true"]{outline:2px solid var(--ink)}
+.board-match .bar.confirm{position:static;flex:1 1 100%;margin:4px 0 0}
+.board-legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--muted);padding:10px 14px;border-bottom:1px solid var(--line);font-weight:500}
+.board-legend .sw{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.sw.g{background:var(--bd-g)} .sw.b{background:var(--bd-b)} .sw.n{background:var(--muted)}
+.topic-bar{display:flex;gap:10px;align-items:center;padding:8px 14px;background:var(--bd-gt);border-bottom:1px solid var(--line);font-size:14px}
+.board .cols{display:grid;grid-template-columns:repeat(var(--n,3),minmax(0,1fr))}
+.board .col{padding:4px 14px 40px;border-right:1px solid var(--line);min-width:0}
+.board .col:last-child{border-right:0}
+.board .vh{position:sticky;top:var(--board-hh,64px);z-index:2;background:var(--ground);font-size:13px;color:var(--muted);padding:10px 0 6px;border-bottom:1px solid var(--line);margin-bottom:8px;display:flex;justify-content:space-between}
+.board h3{font:600 17px/1.25 "Source Serif 4",Georgia,serif;margin:22px 0 8px}
+.board .para{display:grid;grid-template-columns:30px 1fr;gap:4px;margin:0 0 10px;padding:8px 8px 8px 4px;border-left:3px solid transparent;border-radius:3px}
+.board .para.g{border-left-color:var(--bd-g);background:var(--bd-gt)}
+.board .para.b{border-left-color:var(--bd-b);background:var(--bd-bt)}
+.board .para input{width:22px;height:22px;margin:2px 0 0 2px;accent-color:var(--muted);cursor:pointer}
+.board .topic-line{font-size:12.5px;line-height:1.35;color:var(--muted);margin-bottom:4px;font-weight:500}
+.board .topic-line a{color:inherit;text-decoration:underline dotted;cursor:pointer}
+.board .topic-line .g{color:var(--bd-g)} .board .topic-line .b{color:var(--bd-b)}
+.board .tx{font:400 16.5px/1.6 "Source Serif 4",Georgia,serif;overflow-wrap:anywhere}
+.board .para.note .tx,.board .para.tag .tx{font:500 13.5px/1.5 Quicksand,system-ui,sans-serif;color:var(--muted)}
+.board .para.done{background:none}
+.board details.run{margin:0 0 10px;border:1px dashed var(--line);border-radius:4px;padding:0 8px}
+.board details.run>summary{cursor:pointer;font-size:13px;line-height:1.4;color:var(--muted);padding:8px 0;list-style-position:inside}
+.board details.run[open]>summary{border-bottom:1px dashed var(--line);margin-bottom:8px}
+.board details.run .para.done .tx{opacity:.7}
+.board.hide-done details.run{display:none}
+.board-foot{padding:20px 14px}
+@media (max-width:899px){.board .cols{grid-template-columns:minmax(0,1fr)}.board .col{border-right:0;border-bottom:4px solid var(--line);padding-bottom:30px}}

@@ -4,7 +4,8 @@ import { ParaNav } from "./ParaNav";
 import { chapterHash, loadDraft, loadTime, parseChapterHash, retryUrl, saveDraft, saveTime, seekWhenReady, watchLoad, type Clip, type Draft, type Source } from "./listenPlace";
 import { recall, remember } from "./remember";
 import { VoicePicker } from "./ListenVoice";
-import { deveditTransport, formsTransport, request, runsTransport, setManuscript, styleTransport, workbenchTransport, workflowTransport } from "./transport";
+import { boardsTransport, deveditTransport, formsTransport, request, runsTransport, setManuscript, styleTransport, workbenchTransport, workflowTransport } from "./transport";
+import { Boards } from "./Boards";
 import { Workflows, WorkflowPingPicker, WorkflowVoicePicker, parseRoute, routeItem } from "./Workflows";
 import { StyleLaws } from "./StyleLaws";
 import { Workbench } from "./Workbench";
@@ -48,11 +49,12 @@ const when = (iso: string | null | undefined) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 const mmss = (s: number | null | undefined) => s == null ? "" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-type PageMode = "chapters" | "narration" | "pron" | "devedit" | "forms" | "runs" | "style" | "workflows";
+type PageMode = "chapters" | "narration" | "pron" | "devedit" | "forms" | "runs" | "style" | "workflows" | "boards";
 // #<manuscript>/<stem>, #<manuscript>/narration[:voices] (Narration.tsx), #<manuscript>/pron:<term>, #<manuscript>/devedit, #<manuscript>/forms or
 // #<manuscript>/runs[:<filter|lens>:<name>] (Filters & lenses, with the open one),
 // #<manuscript>/style[:<level>] (Style laws: all, guide:<name>, file:<name>, defaults),
-// #<manuscript>/workflows[:<essay>/<instance>/<step>] (Workflows); a bare #<stem> opens
+// #<manuscript>/workflows[:<essay>/<instance>/<step>] (Workflows),
+// #<manuscript>/boards[:<board>[/<topic>]] (Boards, Boards.tsx); a bare #<stem> opens
 // on the server's -m manuscript.
 // Every view, in menu order: its name and one line of what is inside.
 const MODES: [PageMode, string, string][] = [
@@ -64,6 +66,7 @@ const MODES: [PageMode, string, string][] = [
   ["runs", "Filters", "Browse and edit the filters and lenses, and ask for runs on tabs"],
   ["style", "Style", "Style laws: browse, edit, add and retire, by level"],
   ["workflows", "Workflows", "The per-essay editing workflow: lists, letter, construction, wrap-up, filters"],
+  ["boards", "Boards", "An essay beside its past versions, coloured by shared topic, to merge from"],
 ];
 const modeLabel = (m: PageMode) => MODES.find(x => x[0] === m)?.[1] ?? m;
 const parseHash = (): {ms: string; mode: PageMode; stem: string; term: string; tab?: string; item?: string; clip?: Clip | null} => {
@@ -78,6 +81,7 @@ const parseHash = (): {ms: string; mode: PageMode; stem: string; term: string; t
   if (h === "forms" || h.startsWith("forms:")) return {ms, mode: "forms", stem: "", term: "", tab: h.slice(6)};
   if (h === "style" || h.startsWith("style:")) return {ms, mode: "style", stem: "", term: "", item: h.slice(6)};
   if (h === "workflows" || h.startsWith("workflows:")) return {ms, mode: "workflows", stem: "", term: "", item: h.slice(10)};
+  if (h === "boards" || h.startsWith("boards:")) return {ms, mode: "boards", stem: "", term: "", item: h.slice(7)};
   // #<manuscript>/<stem>[/<preview|take>:<id>]: the clip being listened to (listenPlace.ts).
   const {stem, clip} = parseChapterHash(h);
   return {ms, mode: "chapters", stem, term: "", clip};
@@ -126,6 +130,8 @@ export function App() {
   const [styleLevel, setStyleLevel] = useState<string>(parseHash().mode === "style" ? parseHash().item || "" : "");
   // The Workflows essay, instance and step name what is looked at: the hash.
   const [wfItem, setWfItem] = useState<string>(parseHash().mode === "workflows" ? parseHash().item || "" : "");
+  // The open board and its topic filter name what is looked at: the hash.
+  const [boardItem, setBoardItem] = useState<string>(parseHash().mode === "boards" ? parseHash().item || "" : "");
   const [formsActions, setFormsActions] = useState<FormsActions | null>(null);
   const onFormsTabs = useCallback((tabs: FormsTab[], actions: FormsActions) => {
     setFormsTabs(tabs); setFormsActions(actions);
@@ -199,10 +205,11 @@ export function App() {
       : mode === "forms" ? (formsTab ? `forms:${formsTab}` : "forms")
       : mode === "runs" ? (runsItem ? `runs:${runsItem}` : "runs")
       : mode === "style" ? (styleLevel ? `style:${styleLevel}` : "style")
-      : mode === "workflows" ? (wfItem ? `workflows:${wfItem}` : "workflows") : chapterHash(stem, now);
+      : mode === "workflows" ? (wfItem ? `workflows:${wfItem}` : "workflows")
+      : mode === "boards" ? (boardItem ? `boards:${boardItem}` : "boards") : chapterHash(stem, now);
     history.replaceState(null, "", `#${encodeURIComponent(ms)}/${rest}`);
     if (mode === "chapters" && stem) remember(`authorlm.lastStem.${ms}`, stem);
-  }, [ms, stem, mode, term, formsTab, runsItem, styleLevel, wfItem, narTab, now]);
+  }, [ms, stem, mode, term, formsTab, runsItem, styleLevel, wfItem, boardItem, narTab, now]);
   const switchManuscript = useCallback((name: string) => {
     audioRef.current?.pause();
     setNow(null);
@@ -212,6 +219,7 @@ export function App() {
     latestStem.current = "";
     setStem("");
     setRunsItem("");
+    setBoardItem("");
     setStyleLevel("");
     setWfItem("");
     setMs(name);
@@ -385,7 +393,7 @@ export function App() {
   const cur = book.chapters.find(c => c.stem === stem);
 
   return (
-    <div className="page">
+    <div className={mode === "boards" && boardItem ? "page wide" : "page"}>
       <header>
         {/* One compact bar on every width (owner's ask 2026-11-26, "Use standard
             UI controls like drop-downs, … menus, etc."): the view's name opens a
@@ -505,6 +513,7 @@ export function App() {
         onLevel={l => { setStyleLevel(l); window.scrollTo({top: 0}); }} />}
       {mode === "workflows" && <Workflows key={ms} transport={workflowTransport} lintTransport={runsTransport} manuscript={ms} route={parseRoute(wfItem)}
         onRoute={r => setWfItem(routeItem(r))} />}
+      {mode === "boards" && <Boards key={ms} transport={boardsTransport} manuscript={ms} route={boardItem} onRoute={setBoardItem} />}
       {mode === "runs" && <FiltersLenses key={ms} transport={runsTransport} manuscript={ms} open={runsItem} onOpen={setRunsItem} />}
       {mode === "chapters" && <JobStrip jobs={jobs} held={status.held || []} onForms={openForms} onStop={() => act("stop", {})} />}
       {mode === "narration" && <Narration key={ms} manuscript={ms} tab={narTab} onTab={setNarTab}

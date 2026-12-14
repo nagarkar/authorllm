@@ -2180,6 +2180,18 @@ only keeps lenses off a file's voice. The style laws `se-ef3dbcd6d7bf`
 (aphorisms) and `se-ef7624b77c75` ("Name the thing itself") are displaced
 for the Sermons by `se-e873158f4ff0` and `se-1d2ea6a4d111`.
 
+### The Boards page (merge boards)
+The audiobook page's **Boards** view
+(`#<manuscript>/boards[:<board>[/<topic>]]`,
+`boards.py`, `/api/boards`) sets one essay's current text beside one or two
+past versions of it from version history, frozen when the board is made.
+"Match topics" is one billed model call (`[boards] model`, default
+`anthropic/claude-sonnet-5`), run in the background, with its estimate on
+the button and a second tap above the `[usage] expensive_usd` line; then
+each paragraph is green (a topic another version shares), blue (only in
+this version) or plain. Done ticks live in `board_marks`, so they follow
+the author between devices. A board changes no manuscript file.
+
 ### The Filters page and run requests (`authorlm requests`)
 The audiobook page's **Filters** view (`#<manuscript>/runs`, `runs_page.py`,
 `/api/runs`) lists every filter and lens the manuscript sees, with where

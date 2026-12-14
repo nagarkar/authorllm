@@ -113,6 +113,9 @@ NAME_COLUMNS = (
     ("edit_events", "file"),
     ("workflows", "file"),
     ("workflow_instances", "file"),
+    # A merge board names its essay by its present name; its frozen texts
+    # keep the names they had (inside boards.versions).
+    ("boards", "file"),
 )
 _DEVEDIT_TABLES = ("devedit_items", "edit_events")
 
