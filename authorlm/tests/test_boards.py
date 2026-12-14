@@ -321,6 +321,25 @@ def background_run_states(root: Path) -> None:
 
     boards.run_match = fake
     try:
+        calls: list[int] = []
+        counted = fake
+
+        def fake(db_, m, bid, config):  # noqa: F811 — counts the runs
+            calls.append(1)
+            return counted(db_, m, bid, config)
+        boards.run_match = fake
+        # A slow estimate holds every tap between reading the board and
+        # claiming it, where two taps used to both see it idle.
+        quick = boards.estimate
+        boards.estimate = lambda v, c: (time.sleep(0.3), quick(v, c))[1]
+        taps = [threading.Thread(target=boards.start_match,
+                                 args=(str(ws), manuscript, board_id, {}))
+                for _ in range(4)]
+        for t in taps:
+            t.start()
+        for t in taps:
+            t.join()
+        boards.estimate = quick
         out = boards.start_match(str(ws), manuscript, board_id, {})
         check("a start returns at once, running", out["state"] == "running")
         check("while it runs the board says running",
@@ -333,6 +352,7 @@ def background_run_states(root: Path) -> None:
                 break
             time.sleep(0.05)
         g = _call(ws, "get", board=board_id)
+        check("four taps at once start one billed run", len(calls) == 1, calls)
         check("then it is done and the paragraphs are coloured",
               g["match"]["state"] == "done"
               and next(p for p in g["units"][2]["paras"] if p["id"] == "t.2")["c"] == "g")

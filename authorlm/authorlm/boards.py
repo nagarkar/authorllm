@@ -576,16 +576,27 @@ def start_match(workspace: str | None, manuscript: dict, board_id: str,
                 "match_error": f"{type(err).__name__}: {err}"[:600]})
         finally:
             with _LOCK:
-                _LIVE.pop(board_id, None)
+                if _LIVE.get(board_id) is thread:
+                    _LIVE.pop(board_id, None)
 
     thread = threading.Thread(target=work, name=f"board-match-{board_id}", daemon=True)
-    # Registered before the row says running, so a read in between never
-    # takes the run for an orphan.
+    # One run per board, whatever the taps: the claim is one conditional
+    # UPDATE, so of two requests at once only the first changes the row.
+    # The thread is registered under the lock before the claim, so a read
+    # in between never takes the run for an orphan.
     with _LOCK:
+        if board_id in _LIVE:
+            return {"state": "running"}
         _LIVE[board_id] = thread
-    db.update("boards", board_id, {"match_state": "running", "match_error": "",
-                                   "match_owner": OWNER,
-                                   "match_started_at": now_iso()})
+        claimed = db.conn.execute(
+            "UPDATE boards SET match_state = 'running', match_error = '', "
+            "match_owner = ?, match_started_at = ?, version = version + 1 "
+            "WHERE id = ? AND match_state != 'running'",
+            (OWNER, now_iso(), board_id)).rowcount
+        db.conn.commit()
+        if not claimed:
+            _LIVE.pop(board_id, None)
+            return {"state": "running"}
     thread.start()
     return {"state": "running"}
 

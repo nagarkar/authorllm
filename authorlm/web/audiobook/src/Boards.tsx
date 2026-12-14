@@ -287,13 +287,16 @@ function BoardView({transport, manuscript, boardId, topic, list, onRoute, onChan
     return () => document.removeEventListener("copy", onCopy);
   }, []);
 
+  const [starting, setStarting] = useState(false);
   const match = async (confirmed: boolean) => {
-    setConfirm(null); setError("");
+    if (starting) return;
+    setConfirm(null); setError(""); setStarting(true);
     try {
       const out = await transport.request<{state: string; needs_confirm?: boolean; estimate?: Estimate}>("match", {board: boardId, confirm: confirmed});
       if (out.needs_confirm && out.estimate) { setConfirm(out.estimate); return; }
       await load();
     } catch (e) { setError((e as Error).message); }
+    finally { setStarting(false); }
   };
   const mark = async (id: string, on: boolean) => {
     setDone(d => { const n = new Set(d); if (on) n.add(id); else n.delete(id); return n; });
@@ -301,7 +304,12 @@ function BoardView({transport, manuscript, boardId, topic, list, onRoute, onChan
     try {
       const out = await transport.request<{done: string[]}>("mark", {board: boardId, para: id, done: on});
       setDone(new Set(out.done)); setSave("saved"); onChanged();
-    } catch (e) { setSave(`not saved: ${(e as Error).message}`); }
+    } catch (e) {
+      // Put the box back as it was: a tick the database does not hold
+      // would not be there on another device.
+      setDone(d => { const n = new Set(d); if (on) n.delete(id); else n.add(id); return n; });
+      setSave(`not saved: ${(e as Error).message}`);
+    }
   };
   const removeBoard = async () => {
     if (!board || !window.confirm(`Remove the board for ${board.title}? Its done marks go with it from the list.`)) return;
@@ -320,12 +328,16 @@ function BoardView({transport, manuscript, boardId, topic, list, onRoute, onChan
   if (!board) return <div className="boards-list">{error ? <div className="status bad">{error}</div> : <div className="boot">Loading the board…</div>}
     <button className="btn" onClick={() => onRoute("")}>← All boards</button></div>;
 
+  const matched = Object.keys(board.topics).length > 0;
+  // What counts as work: coloured paragraphs, or before a match every one
+  // but tags (the same rule as the handled count).
+  const isWork = (p: Para) => matched ? p.c !== "n" : p.k !== "tag";
   const labelOf = Object.fromEntries(board.versions.map(v => [v.key, shortLabel(v.label)]));
   const visible = (p: Para, unit: string) => {
     if (topic && !(p.tp || []).includes(topic)) return false;
     if (show === "b") return p.c === "b";
     if (show === "g") return p.c === "g";
-    if (show === "open") return !done.has(p.id) && p.c !== "n";
+    if (show === "open") return !done.has(p.id) && isWork(p);
     if (show === "nt") return p.c !== "n" && unit !== "t" && !(p.in || []).includes("t");
     return true;
   };
@@ -338,6 +350,9 @@ function BoardView({transport, manuscript, boardId, topic, list, onRoute, onChan
   const column = (u: Unit) => {
     const out: JSX.Element[] = [];
     let pend: Para | null = null;
+    // A section heading that went into a closed card is shown again above
+    // the section's first open paragraph, so open text never loses its heading.
+    let folded: Para | null = null;
     let run: {ids: string[]; heads: string[]; cards: JSX.Element[]} | null = null;
     let any = false;
     const flush = () => {
@@ -358,8 +373,13 @@ function BoardView({transport, manuscript, boardId, topic, list, onRoute, onChan
       if (pend) {
         const t = pend.x.replace(/^#+\s*/, "");
         hh = <h3 key={`h-${pend.id}`} dangerouslySetInnerHTML={{__html: md(t)}} />;
-        if (isDone) { run = run || {ids: [], heads: [], cards: []}; run.heads.push(t.replace(/\*+/g, "")); }
+        if (isDone) { run = run || {ids: [], heads: [], cards: []}; run.heads.push(t.replace(/\*+/g, "")); folded = pend; }
+        else folded = null;
         pend = null;
+      } else if (!isDone && folded) {
+        const t = folded.x.replace(/^#+\s*/, "");
+        hh = <h3 key={`h-${folded.id}-again`} dangerouslySetInnerHTML={{__html: md(t)}} />;
+        folded = null;
       }
       if (!isDone) flush();
       any = true;
@@ -404,7 +424,7 @@ function BoardView({transport, manuscript, boardId, topic, list, onRoute, onChan
       {m.state === "running"
         ? <span><span className="spin" /> Matching topics with {board.estimate.model} … {elapsed}s (usually one to three minutes)</span>
         : <>
-            <button className="btn take" onClick={() => match(false)}>
+            <button className="btn take" disabled={starting} onClick={() => match(false)}>
               {m.state === "done" ? "Match topics again" : "Match topics"} · about {usd(board.estimate.usd)}
             </button>
             <span className="muted small">
@@ -416,7 +436,7 @@ function BoardView({transport, manuscript, boardId, topic, list, onRoute, onChan
       {board.missing.length > 0 && <div className="warn small">{board.missing.length} paragraph(s) came back without topics; they show plain.</div>}
       {confirm && <div className="bar confirm">
         <span>This run is estimated at {usd(confirm.usd)}, above the {usd(confirm.line_usd)} line. Run it?</span>
-        <button className="btn take" onClick={() => match(true)}>Run it</button>
+        <button className="btn take" disabled={starting} onClick={() => match(true)}>Run it</button>
         <button className="btn" onClick={() => setConfirm(null)}>Cancel</button>
       </div>}
     </div>
