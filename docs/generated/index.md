@@ -146,6 +146,12 @@ Session-start backups of the SQLite store (OPS-4).
 
 Learning Engine (RFC AuthorLM §17.8, Chapter 8).
 
+## `authorlm.boards`
+
+`authorlm/authorlm/boards.py`
+
+Merge boards: one essay's current text beside up to two past versions of it, paragraph by paragraph, coloured by the topics they share.
+
 ## `authorlm.book`
 
 `authorlm/authorlm/book.py`
@@ -851,6 +857,12 @@ Offline checks for tools/author_watch.py: the one watcher for the Dev edit and M
 `authorlm/tests/test_beat_repetition.py`
 
 Beat-by-beat repetition: the drafter is shown what earlier essays already say about the beat's concepts, the critic and the lint read only the book (never the files toc.toml declares outside), and a borrowed term set in italics once stays italic.
+
+## `tests.test_boards`
+
+`authorlm/tests/test_boards.py`
+
+Merge boards (`boards.py`, `/api/boards`): an essay beside one or two past versions of it, coloured by the topics the versions share.
 
 ## `tests.test_book_changes`
 

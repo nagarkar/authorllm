@@ -915,6 +915,43 @@ CREATE TABLE IF NOT EXISTS style_snapshot_laws (
     file TEXT,                    -- carried on a rename, as style_laws.file
     UNIQUE (snapshot_id, law_id)
 );
+
+-- A merge board (boards.py): one essay's current text beside up to two
+-- past versions of it, frozen when the board is made, with the topic
+-- match that colours its paragraphs. Removing a board stamps removed_at;
+-- nothing is deleted.
+CREATE TABLE IF NOT EXISTS boards (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    manuscript_id TEXT NOT NULL,
+    file TEXT NOT NULL,           -- the essay, as the table of contents names it
+    title TEXT NOT NULL,
+    versions TEXT NOT NULL,       -- JSON list, oldest first, of objects with
+                                  --   key, label, as_of, file, version_no,
+                                  --   recorded_at, text
+    topics TEXT NOT NULL DEFAULT '{{}}',   -- JSON object: topics (id, label)
+                                  --   and paras (para id to topic ids);
+                                  --   empty until matched
+    match_state TEXT NOT NULL DEFAULT '',  -- '' | running | done | failed
+    match_error TEXT NOT NULL DEFAULT '',
+    match_owner TEXT NOT NULL DEFAULT '',  -- "<pid>:<token>" of the server running it
+    match_started_at TEXT,
+    matched_at TEXT,
+    model TEXT NOT NULL DEFAULT '',
+    cost_usd REAL,                -- the last run's estimated spend
+    removed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_boards_manuscript
+    ON boards (manuscript_id, created_at);
+
+-- A paragraph ticked done on a board; untick sets done = 0 (the row stays).
+CREATE TABLE IF NOT EXISTS board_marks (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    board_id TEXT NOT NULL,       -- boards.id
+    para_id TEXT NOT NULL,        -- e.g. a.12 (boards.segment)
+    done INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL,
+    UNIQUE (board_id, para_id)
+);
 CREATE INDEX IF NOT EXISTS idx_triage_runs_lookup
     ON triage_runs (manuscript_id, triage_type, profile_id, profile_version, created_at);
 CREATE INDEX IF NOT EXISTS idx_triage_assessments_lookup

@@ -1,0 +1,32 @@
+{
+ "model": "anthropic/claude-sonnet-5",
+ "temperature": null,
+ "messages": [
+  {
+   "role": "system",
+   "content": [
+    {
+     "type": "text",
+     "text": "You are a careful editor of a philosophy book. The author is merging older versions of one essay into today's text. They want a colour-coded view: paragraphs that cover the same subject in more than one version (green), paragraphs whose subject appears only in that one version (blue), and paragraphs that are neither (plain). Your job is the matching. You change no text.\n\nINPUT. Every version's paragraphs in reading order. Each paragraph starts with its id in brackets, like [a.12]; the letter before the dot names the version (its header line says which). Headings are shown as \"## Heading [id]\": do not classify headings. Some paragraphs are marked (note) (a footnote) or (tag) (an image, illustration or editing tag).\n\nOUTPUT. One compact JSON object on as few lines as you like, nothing else:\n{\"topics\": [{\"id\": \"T1\", \"label\": \"The burning house: choosing whom to save\", \"paras\": [\"a.3\", \"b.2\", \"t.7\"]}, ...],\n \"none\": [\"a.9\", \"t.12\"]}\n\n- Every non-heading paragraph id appears exactly once: under the topic it is mainly about, or in \"none\". A paragraph that plainly covers two subjects may appear under a second topic as well.\n- A topic is a subject or subtopic: roughly what one paragraph or a short run of paragraphs is about (\"Epictetus's lamp\", \"why a rule is a hypothesis\"). Not a whole essay's theme, and not a single sentence. Label it in plain words, at most about 10 words, so the author recognises it at a glance.\n- The match is approximate, on purpose. Two paragraphs share a topic when they are about roughly the same subject or subtopic, even if the wording, argument or examples differ a lot. Do not require the same claim. Do not split hairs.\n- Footnotes get the topic of what they annotate, or a topic of their own if they carry new material.\n- Every paragraph marked (tag) goes in \"none\". Otherwise put in \"none\" only paragraphs with no subject to match: one-line scraps, captions and the like.\n- A topic that appears in only one version is fine: that is exactly what the author needs to see (new in that version). Do not stretch a match to avoid it.\n- A topic's paragraphs come from any versions; that is the whole point. Think briefly: the match is approximate.\n\nReply with the JSON object only."
+    }
+   ]
+  },
+  {
+   "role": "user",
+   "content": [
+    {
+     "type": "text",
+     "text": "\n===== VERSION 2 Aug 2026 (a) =====\n\n\n## Morals   [a.0]\n\n[a.1] The burning house: whom do you save, the child or the painting?\n\n[a.2] A rule is a hypothesis, tested by the life that keeps it.\n\n[a.3] (tag) ![A house on fire](house.png)\n\n\n===== VERSION 2 Oct 2026 (b) =====\n\n\n## Ethics   [b.0]\n\n[b.1] The burning house: you can carry out one, the child or the Rembrandt.\n\n[b.2] A rule is only a hypothesis; a life is the experiment.\n\n[b.3] Epictetus kept an iron lamp so that a thief would not take much.[^1]\n\n[b.4] (note) [^1]: Discourses, book one.\n\n\n===== VERSION today (t) =====\n\n\n## Ethics   [t.0]\n\n\n## The house   [t.1]\n\n[t.2] You can save the child or the Rembrandt from the burning house.\n\n[t.3] Epictetus and his iron lamp: own what no thief wants.\n\n\n## Kindness   [t.4]\n\n[t.5] Kindness is the shortest road between two people.\n"
+    }
+   ]
+  }
+ ],
+ "reply": "{\"topics\": [\n{\"id\": \"T1\", \"label\": \"The burning house: choosing whom to save\", \"paras\": [\"a.1\", \"b.1\", \"t.2\"]},\n{\"id\": \"T2\", \"label\": \"A rule is a hypothesis tested by life\", \"paras\": [\"a.2\", \"b.2\"]},\n{\"id\": \"T3\", \"label\": \"Epictetus's lamp\", \"paras\": [\"b.3\", \"b.4\", \"t.3\"]},\n{\"id\": \"T4\", \"label\": \"Kindness between people\", \"paras\": [\"t.5\"]}\n],\n\"none\": [\"a.3\"]}",
+ "tokens_in": 1,
+ "tokens_out": 192,
+ "cache_read": 0,
+ "cache_write": 1142,
+ "finish_reason": "stop",
+ "cost_usd": 0.006490000000000001,
+ "requested_at": "2026-12-14T05:09:46Z"
+}
