@@ -495,15 +495,16 @@ def settings(config: dict) -> dict:
 
 def estimate(versions: list[dict], config: dict) -> dict:
     """The run's expected spend before it is sent: input at four
-    characters a token; output at 20 tokens a paragraph plus 4,000 for
-    the model's thinking. A guess on the high side, from llmlm's prices."""
+    characters a token; output at 60 tokens a paragraph (the reply and
+    the model's thinking: a 414-paragraph board used 26,000) plus 4,000.
+    From llmlm's prices."""
     from . import usage
 
     s = settings(config)
     paras = sum(1 for v in versions for p in segment(v["text"], v["key"])
                 if not p.get("head"))
     tokens_in = (len(MATCH_SYSTEM) + len(match_input(versions))) // 4
-    tokens_out = 20 * paras + 4000
+    tokens_out = 60 * paras + 4000
     usd = usage.estimate(s["model"], tokens_in, tokens_out, 0, 0)
     return {"model": s["model"], "paragraphs": paras, "input_tokens": tokens_in,
             "output_tokens": tokens_out,
@@ -565,10 +566,6 @@ def start_match(workspace: str | None, manuscript: dict, board_id: str,
     cost = estimate(loads(board["versions"], []), config)
     if cost["over_line"] and not confirm:
         return {"state": "", "needs_confirm": True, "estimate": cost}
-    db.update("boards", board_id, {"match_state": "running", "match_error": "",
-                                   "match_owner": OWNER,
-                                   "match_started_at": now_iso()})
-
     def work() -> None:
         own = open_db(workspace)
         try:
@@ -582,8 +579,13 @@ def start_match(workspace: str | None, manuscript: dict, board_id: str,
                 _LIVE.pop(board_id, None)
 
     thread = threading.Thread(target=work, name=f"board-match-{board_id}", daemon=True)
+    # Registered before the row says running, so a read in between never
+    # takes the run for an orphan.
     with _LOCK:
         _LIVE[board_id] = thread
+    db.update("boards", board_id, {"match_state": "running", "match_error": "",
+                                   "match_owner": OWNER,
+                                   "match_started_at": now_iso()})
     thread.start()
     return {"state": "running"}
 

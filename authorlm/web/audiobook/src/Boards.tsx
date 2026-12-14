@@ -409,7 +409,7 @@ function BoardView({transport, manuscript, boardId, topic, list, onRoute, onChan
             </button>
             <span className="muted small">
               {board.estimate.paragraphs} paragraphs, {board.estimate.model}
-              {m.state === "done" && ` · last matched ${dayLabel((m.matched_at || "").slice(0, 10))}, ${Object.keys(board.topics).length} topics, ${usd(m.cost_usd)}`}
+              {m.state === "done" && ` · last matched ${m.matched_at ? new Date(m.matched_at).toLocaleDateString(undefined, {day: "numeric", month: "short", year: "numeric"}) : ""}, ${Object.keys(board.topics).length} topics, ${usd(m.cost_usd)}`}
             </span>
           </>}
       {m.state === "failed" && <div className="bad small">The topic match failed: {m.error}</div>}
