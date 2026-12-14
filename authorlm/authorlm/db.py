@@ -938,7 +938,9 @@ CREATE TABLE IF NOT EXISTS boards (
     matched_at TEXT,
     model TEXT NOT NULL DEFAULT '',
     cost_usd REAL,                -- the last run's estimated spend
-    removed_at TEXT
+    removed_at TEXT,
+    para_ids TEXT NOT NULL DEFAULT 'text'  -- how paragraph ids are made:
+                                  --   text, a hash of the paragraph (boards.para_id)
 );
 CREATE INDEX IF NOT EXISTS idx_boards_manuscript
     ON boards (manuscript_id, created_at);
@@ -947,7 +949,7 @@ CREATE INDEX IF NOT EXISTS idx_boards_manuscript
 CREATE TABLE IF NOT EXISTS board_marks (
     {KNOWLEDGE_OBJECT_COLUMNS},
     board_id TEXT NOT NULL,       -- boards.id
-    para_id TEXT NOT NULL,        -- e.g. a.12 (boards.segment)
+    para_id TEXT NOT NULL,        -- e.g. t:3f9a0c12b7 (boards.para_id)
     done INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     UNIQUE (board_id, para_id)
@@ -1168,6 +1170,8 @@ class Database:
             self.conn.execute(
                 "ALTER TABLE workflow_jobs ADD COLUMN result TEXT "
                 "NOT NULL DEFAULT '{}'")
+        if "para_ids" not in self._columns("boards"):
+            self._migrate_board_para_ids()
         if "law_id" not in self._columns("workflow_decisions"):
             self.conn.execute(
                 "ALTER TABLE workflow_decisions ADD COLUMN law_id TEXT "
@@ -1212,6 +1216,36 @@ class Database:
             self.conn.execute(
                 f"UPDATE {table} SET {column} = ? WHERE {column} = ?",
                 (new, old))
+
+    def _migrate_board_para_ids(self) -> None:
+        """boards: a paragraph's id was its place ("t.12"); it is now a
+        hash of its text (boards.para_id). Every board's texts are frozen,
+        so each old id maps to exactly one new one: the stored topic match
+        and the done marks are rewritten through that map, and the
+        para_ids column, added here, marks the move done."""
+        import json
+
+        from .boards import place_to_text_ids
+
+        for board in self.conn.execute(
+                "SELECT id, versions, topics FROM boards").fetchall():
+            ids = place_to_text_ids(json.loads(board["versions"] or "[]"))
+            topics = json.loads(board["topics"] or "{}")
+            if topics.get("paras"):
+                topics["paras"] = {ids.get(k, k): v
+                                   for k, v in topics["paras"].items()}
+                self.conn.execute("UPDATE boards SET topics = ? WHERE id = ?",
+                                  (json.dumps(topics, ensure_ascii=False),
+                                   board["id"]))
+            for mark in self.conn.execute(
+                    "SELECT id, para_id FROM board_marks WHERE board_id = ?",
+                    (board["id"],)).fetchall():
+                if mark["para_id"] in ids:
+                    self.conn.execute(
+                        "UPDATE board_marks SET para_id = ? WHERE id = ?",
+                        (ids[mark["para_id"]], mark["id"]))
+        self.conn.execute("ALTER TABLE boards ADD COLUMN para_ids TEXT "
+                          "NOT NULL DEFAULT 'text'")
 
     def _migrate_thread_origins(self) -> None:
         """doc_threads: comment_id → (origin_type, origin_id). Every

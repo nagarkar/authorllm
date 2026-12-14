@@ -12,9 +12,15 @@ text. A board sets the versions side by side so that is easy to see:
 A board is made from a manuscript, an essay (a file the table of contents
 lists) and one or two past days. Each past text comes from version
 history (`revisions.file_as_of`, which follows renames); the current text
-is read from disk. All of them are frozen into the board when it is made,
-so paragraph ids (`segment`) never move under the done marks and the
-topics; a later text needs a new board.
+is read from disk. All of them are frozen into the board when it is made;
+a later text needs a new board.
+
+**Paragraph ids** (owner): a paragraph is named by its version's key and
+a hash of its text (`para_id`), never by its place, so a done mark or a
+topic stays on the paragraph it was given to wherever that paragraph
+stands, and a paragraph whose words changed is a new paragraph. The
+model is shown short place labels (`ref`, like a.12), which cost fewer
+tokens and are hard to mistype; `check_reply` turns them back into ids.
 
 **Topic matching** (`run_match`) is one billed model call: every version's
 numbered paragraphs go to the model with `MATCH_SYSTEM` (from the brief
@@ -39,10 +45,12 @@ server), as `forms_page.dispatch` is Merge forms'.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import threading
+import unicodedata
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -69,33 +77,53 @@ _TAG = re.compile(r"^(!\[|\[(Omit|Only|Illustration|Image|Caption)\b|<)")
 
 # ------------------------------------------------------------ paragraphs
 
+def normalize(block: str) -> str:
+    """A block's text as its id reads it: Unicode NFC, every run of
+    white space one space, no space at either end. A rewrapped line or a
+    trailing space is the same paragraph; any other change is not."""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFC", block)).strip()
+
+
+def para_id(key: str, block: str, seen: dict[str, int]) -> str:
+    """`<key>:<first 10 hex of sha1 of the normalized text>`. The second
+    and later blocks of one version with the same text (a repeated "* * *"
+    say) get `:2`, `:3`… in reading order; `seen` counts them."""
+    base = f"{key}:{hashlib.sha1(normalize(block).encode('utf-8')).hexdigest()[:10]}"
+    seen[base] = seen.get(base, 0) + 1
+    return base if seen[base] == 1 else f"{base}:{seen[base]}"
+
+
 def segment(text: str, key: str) -> list[dict]:
-    """A version's text as numbered blocks, split on blank lines:
-    `{id: "<key>.<n>", head: True, x}` for a one-line heading, else
-    `{id, k, h, x}` with kind `k` p (paragraph), note (a footnote body) or
-    tag (an image, illustration or editing tag) and `h` the heading it
-    sits under."""
+    """A version's text as blocks, split on blank lines:
+    `{id, ref, head: True, x}` for a one-line heading, else
+    `{id, ref, k, h, x}` with kind `k` p (paragraph), note (a footnote
+    body) or tag (an image, illustration or editing tag) and `h` the
+    heading it sits under. `id` is `para_id`; `ref` is the block's place,
+    "<key>.<n>", for the model only."""
     out: list[dict] = []
     heading = ""
     n = 0
+    seen: dict[str, int] = {}
     for block in re.split(r"\n\s*\n", text or ""):
         block = block.strip()
         if not block:
             continue
         if block.startswith("#") and "\n" not in block:
             heading = re.sub(r"[*_#]", "", block).strip()
-            out.append({"id": f"{key}.{n}", "head": True, "x": block})
+            out.append({"id": para_id(key, block, seen), "ref": f"{key}.{n}",
+                        "head": True, "x": block})
         else:
             kind = ("note" if _NOTE.match(block)
                     else "tag" if _TAG.match(block) else "p")
-            out.append({"id": f"{key}.{n}", "k": kind, "h": heading, "x": block})
+            out.append({"id": para_id(key, block, seen), "ref": f"{key}.{n}",
+                        "k": kind, "h": heading, "x": block})
         n += 1
     return out
 
 
 def match_input(versions: list[dict]) -> str:
     """The text the matching model reads: every version's blocks in
-    reading order, each with its id in brackets; headings shown but not
+    reading order, each with its place label in brackets; headings shown but not
     to be classified, notes and tags marked."""
     lines: list[str] = []
     for v in versions:
@@ -106,11 +134,11 @@ def match_input(versions: list[dict]) -> str:
         for p in segment(v["text"], v["key"]):
             if p.get("head"):
                 plain = re.sub(r"[*_#]", "", p["x"]).strip()
-                lines.append(f"\n## {plain}   [{p['id']}]\n")
+                lines.append(f"\n## {plain}   [{p['ref']}]\n")
             elif p["k"] == "p":
-                lines.append(f"[{p['id']}] {p['x']}\n")
+                lines.append(f"[{p['ref']}] {p['x']}\n")
             else:
-                lines.append(f"[{p['id']}] ({p['k']}) {p['x'][:200]}\n")
+                lines.append(f"[{p['ref']}] ({p['k']}) {p['x'][:200]}\n")
     return "\n".join(lines)
 
 
@@ -202,8 +230,9 @@ def colour(versions: list[dict], topics: dict) -> dict:
 
 def check_reply(reply: Any, versions: list[dict]) -> dict:
     """The model's reply as a stored match: topics with ids and labels,
-    paras limited to the board's own non-heading ids. ValueError when it
-    is not the shape asked for."""
+    and paras keyed by paragraph id (`para_id`), from the place labels the
+    model was shown, limited to the board's own non-heading paragraphs.
+    ValueError when it is not the shape asked for."""
     if not isinstance(reply, dict) or not isinstance(reply.get("topics"), list):
         raise ValueError("the model's reply was not {topics, none}")
     if not isinstance(reply.get("paras"), dict):
@@ -221,17 +250,26 @@ def check_reply(reply: Any, versions: list[dict]) -> dict:
               for t in reply["topics"]
               if isinstance(t, dict) and t.get("id") and t.get("label")]
     known = {t["id"] for t in topics}
-    kinds = {p["id"]: p["k"] for v in versions for p in segment(v["text"], v["key"])
-             if not p.get("head")}
+    by_ref = {p["ref"]: p for v in versions for p in segment(v["text"], v["key"])
+              if not p.get("head")}
     # A tag (an image, an illustration, an editing tag) is never matched,
     # whatever the model said: it has no subject of its own to merge.
-    paras = {pid: ([] if kinds[pid] == "tag"
-                   else list(dict.fromkeys(str(t) for t in tp if str(t) in known)))
-             for pid, tp in reply["paras"].items()
-             if pid in kinds and isinstance(tp, list)}
+    paras = {by_ref[ref]["id"]: ([] if by_ref[ref]["k"] == "tag"
+                                 else list(dict.fromkeys(str(t) for t in tp
+                                                         if str(t) in known)))
+             for ref, tp in reply["paras"].items()
+             if ref in by_ref and isinstance(tp, list)}
     used = {t for tp in paras.values() for t in tp}
     topics = [t for t in topics if t["id"] in used]
     return {"topics": topics, "paras": paras}
+
+
+def place_to_text_ids(versions: list[dict]) -> dict[str, str]:
+    """Each block's place label (`ref`, the id boards stored before ids
+    were made from the text) to its `para_id`; for the one-time move in
+    `Database._migrate_board_para_ids`."""
+    return {p["ref"]: p["id"] for v in versions
+            for p in segment(v.get("text") or "", v["key"])}
 
 
 # ------------------------------------------------------------ the essay

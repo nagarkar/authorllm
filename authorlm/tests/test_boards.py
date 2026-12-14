@@ -8,7 +8,9 @@ button to run the topic matching algorithm and prompt against a topic
 matching agent. 4. Once completed, show as we presently do in the claude
 artifact. Same color codes, etc."
 
-These checks pin: the paragraph split (kinds and ids), the colouring
+These checks pin: the paragraph split (kinds, and ids made from the
+text so a mark stays on its paragraph; the one-time move of boards that
+stored place ids), the colouring
 (green shared, blue only here, plain unclassified), the reply check, the
 storage (texts frozen at creation from version history, renames followed,
 done marks kept in the database, removal), the background run (running,
@@ -90,6 +92,13 @@ Kindness is the shortest road between two people.
 """
 
 
+# A board made by `_board` holds AUG, OCT and NOW as versions a, b and t;
+# ID turns a place label ("t.2", what the model sees) into the paragraph's
+# id on that board.
+ID = boards.place_to_text_ids([{"key": "a", "text": AUG}, {"key": "b", "text": OCT},
+                               {"key": "t", "text": NOW}])
+
+
 def _toc(name: str) -> str:
     return f'[[chapter]]\nfile = "{name}"\n'
 
@@ -132,8 +141,20 @@ def _board(ws: Path) -> str:
 
 def segment_names_kinds_and_ids() -> None:
     paras = boards.segment(OCT, "b")
-    check("blocks are numbered within the version, headings included",
-          [p["id"] for p in paras] == [f"b.{n}" for n in range(5)])
+    check("blocks carry place labels within the version, headings included",
+          [p["ref"] for p in paras] == [f"b.{n}" for n in range(5)])
+    check("an id is the version's key and a hash of the text",
+          all(p["id"].startswith("b:") and len(p["id"]) == 12 for p in paras), paras[0]["id"])
+    moved = boards.segment("# Ethics\n\nA new opening paragraph.\n\n" + OCT.split("\n\n", 1)[1], "b")
+    check("a paragraph keeps its id when another is put in before it",
+          moved[2]["id"] == paras[1]["id"] and moved[2]["ref"] == "b.2")
+    rewrapped = boards.segment(OCT.replace("one, the child", "one,\nthe child  "), "b")
+    check("rewrapping a paragraph keeps its id", rewrapped[1]["id"] == paras[1]["id"])
+    reworded = boards.segment(OCT.replace("Rembrandt", "Vermeer"), "b")
+    check("changing its words makes it a new paragraph", reworded[1]["id"] != paras[1]["id"])
+    twice = boards.segment("* * *\n\nOne.\n\n* * *", "t")
+    check("a repeated block gets :2, so ids stay unique",
+          twice[2]["id"] == twice[0]["id"] + ":2")
     check("a one-line # block is a heading", paras[0].get("head") is True)
     check("a footnote body is a note", paras[4]["k"] == "note")
     check("an image is a tag", boards.segment(AUG, "a")[3]["k"] == "tag")
@@ -158,15 +179,16 @@ def colour_marks_shared_only_here_and_plain() -> None:
     versions = [{"key": "a", "label": "2 Aug 2026", "text": AUG},
                 {"key": "b", "label": "2 Oct 2026", "text": OCT},
                 {"key": "t", "label": "Current", "text": NOW}]
+    given = {"a.1": ["T1"], "a.2": ["T2"], "a.3": [],
+             "b.1": ["T1"], "b.2": ["T2"], "b.3": ["T3"], "b.4": ["T3", "T9"],
+             "t.2": ["T1"], "t.5": ["T4"]}
     topics = {"topics": [{"id": "T1", "label": "The burning house"},
                          {"id": "T2", "label": "Rules as hypotheses"},
                          {"id": "T3", "label": "Epictetus's lamp"},
                          {"id": "T4", "label": "Kindness"}],
-              "paras": {"a.1": ["T1"], "a.2": ["T2"], "a.3": [],
-                        "b.1": ["T1"], "b.2": ["T2"], "b.3": ["T3"], "b.4": ["T3", "T9"],
-                        "t.2": ["T1"], "t.5": ["T4"]}}
+              "paras": {ID[ref]: tp for ref, tp in given.items()}}
     view = boards.colour(versions, topics)
-    by = {p["id"]: p for v in view["versions"] for p in v["paras"]}
+    by = {p["ref"]: p for v in view["versions"] for p in v["paras"]}
     check("a topic in three versions is green, naming the others in board order",
           by["b.1"]["c"] == "g" and by["b.1"]["in"] == ["a", "t"])
     check("a topic in two older versions is green", by["a.2"]["c"] == "g"
@@ -177,7 +199,7 @@ def colour_marks_shared_only_here_and_plain() -> None:
     check("an unknown topic id is dropped", by["b.4"]["tp"] == ["T3"])
     check("headings are not coloured", "c" not in by["t.1"])
     check("a paragraph the match left out is named and plain",
-          view["missing"] == ["t.3"] and by["t.3"]["c"] == "n")
+          view["missing"] == [ID["t.3"]] and by["t.3"]["c"] == "n")
     check("before any match nothing is missing and all is plain",
           boards.colour(versions, {})["missing"] == []
           and all(p.get("c") == "n" for v in boards.colour(versions, {})["versions"]
@@ -190,12 +212,12 @@ def check_reply_keeps_only_the_boards_ids() -> None:
                               "paras": {"a.1": ["T1", "T7"], "a.0": ["T1"], "z.4": ["T1"]}},
                              versions)
     check("a topic without an id is dropped", got["topics"] == [{"id": "T1", "label": "House"}])
-    check("heading ids and foreign ids are dropped; unknown topics too",
-          got["paras"] == {"a.1": ["T1"]})
+    check("place labels become ids; headings, foreign labels and unknown topics go",
+          got["paras"] == {ID["a.1"]: ["T1"]}, got["paras"])
     got = boards.check_reply({"topics": [{"id": "T1", "label": "House"}, {"id": "T2", "label": "Picture"}],
                               "paras": {"a.1": ["T1"], "a.3": ["T2"]}}, versions)
     check("a tag is unclassified whatever the model said, and a topic left unused goes",
-          got["paras"]["a.3"] == [] and [t["id"] for t in got["topics"]] == ["T1"])
+          got["paras"][ID["a.3"]] == [] and [t["id"] for t in got["topics"]] == ["T1"])
     try:
         boards.check_reply({"topics": "no"}, versions)
         check("a reply of the wrong shape is a ValueError", False)
@@ -240,21 +262,21 @@ def a_board_freezes_texts_from_history(root: Path) -> None:
 def done_marks_live_in_the_database(root: Path) -> None:
     ws, db, _ = _book(root, "marks")
     board_id = _board(ws)
-    _call(ws, "mark", board=board_id, para="t.2", done=True)
-    _call(ws, "mark", board=board_id, para="a.1", done=True)
-    out = _call(ws, "mark", board=board_id, para="a.1", done=False)
-    check("a tick and an untick land; the answer is the done set", out["done"] == ["t.2"])
+    _call(ws, "mark", board=board_id, para=ID["t.2"], done=True)
+    _call(ws, "mark", board=board_id, para=ID["a.1"], done=True)
+    out = _call(ws, "mark", board=board_id, para=ID["a.1"], done=False)
+    check("a tick and an untick land; the answer is the done set", out["done"] == [ID["t.2"]])
     fresh = Database(ws / ".authorlm" / "authorlm.db")
     check("another connection (another device) reads the same marks",
-          boards.done_ids(fresh, board_id) == ["t.2"])
+          boards.done_ids(fresh, board_id) == [ID["t.2"]])
     check("an untick keeps its row", db.one(
-        "SELECT done FROM board_marks WHERE board_id = ? AND para_id = 'a.1'",
-        (board_id,))["done"] == 0)
+        "SELECT done FROM board_marks WHERE board_id = ? AND para_id = ?",
+        (board_id, ID["a.1"]))["done"] == 0)
     try:
-        _call(ws, "mark", board=board_id, para="q.9", done=True)
-        check("a paragraph the board lacks is a LookupError", False)
+        _call(ws, "mark", board=board_id, para="t.2", done=True)
+        check("a place label is not an id: a LookupError", False)
     except LookupError:
-        check("a paragraph the board lacks is a LookupError", True)
+        check("a place label is not an id: a LookupError", True)
     listed = _call(ws, "list")
     check("the list counts handled paragraphs (tags left out before a match)",
           listed[0]["handled"] == 1 and listed[0]["total"] == 9, listed)
@@ -262,6 +284,33 @@ def done_marks_live_in_the_database(root: Path) -> None:
     check("a removed board leaves the list; its row stays",
           _call(ws, "list") == [] and db.one("SELECT removed_at FROM boards WHERE id = ?",
                                              (board_id,))["removed_at"])
+
+
+def boards_with_place_ids_move_once(root: Path) -> None:
+    """A board stored before ids came from the text: its topic match and
+    marks name places ("t.2"); opening the workspace rewrites them."""
+    ws, db, _ = _book(root, "move")
+    board_id = _board(ws)
+    db.update("boards", board_id, {"topics": json.dumps(
+        {"topics": [{"id": "T1", "label": "House"}], "paras": {"t.2": ["T1"], "a.1": ["T1"]}}),
+        "match_state": "done"})
+    db.insert("board_marks", {**boards.ko_fields("bmk"), "board_id": board_id,
+                              "para_id": "t.5", "done": 1, "updated_at": "x"})
+    db.conn.execute("ALTER TABLE boards DROP COLUMN para_ids")
+    db.conn.commit()
+    db.conn.close()
+    moved = Database(ws / ".authorlm" / "authorlm.db")
+    row = moved.one("SELECT topics, para_ids FROM boards WHERE id = ?", (board_id,))
+    check("the stored match is keyed by text ids, the column marks the move",
+          json.loads(row["topics"])["paras"] == {ID["t.2"]: ["T1"], ID["a.1"]: ["T1"]}
+          and row["para_ids"] == "text")
+    check("a done mark moves to its paragraph's id",
+          boards.done_ids(moved, board_id) == [ID["t.5"]])
+    g = _call(ws, "get", board=board_id)
+    check("the moved board still shows its colours",
+          next(p for p in g["units"][2]["paras"] if p["ref"] == "t.2")["c"] == "g")
+    again = Database(ws / ".authorlm" / "authorlm.db")
+    check("the move runs once", boards.done_ids(again, board_id) == [ID["t.5"]])
 
 
 # ------------------------------------------------------------ the model
@@ -274,7 +323,7 @@ def match_replays_its_recording(root: Path) -> None:
     out = _call(ws, "match", config=config, board=board_id)
     check("the match is stored", out["state"] == "done" and out["topics"] >= 3, out)
     g = _call(ws, "get", config=config, board=board_id)
-    by = {p["id"]: p for u in g["units"] for p in u["paras"]}
+    by = {p["ref"]: p for u in g["units"] for p in u["paras"]}
     check("the burning house is green in every version",
           all(by[i]["c"] == "g" for i in ("a.1", "b.1", "t.2")),
           {i: by[i].get("tp") for i in ("a.1", "b.1", "t.2")})
@@ -315,7 +364,8 @@ def background_run_states(root: Path) -> None:
         if config.get("fail"):
             raise RuntimeError("vendor said no")
         db_.update("boards", bid, {"topics": json.dumps(
-            {"topics": [{"id": "T1", "label": "House"}], "paras": {"t.2": ["T1"], "a.1": ["T1"]}}),
+            {"topics": [{"id": "T1", "label": "House"}],
+             "paras": {ID["t.2"]: ["T1"], ID["a.1"]: ["T1"]}}),
             "match_state": "done", "model": "fake"})
         return {}
 
@@ -355,7 +405,7 @@ def background_run_states(root: Path) -> None:
         check("four taps at once start one billed run", len(calls) == 1, calls)
         check("then it is done and the paragraphs are coloured",
               g["match"]["state"] == "done"
-              and next(p for p in g["units"][2]["paras"] if p["id"] == "t.2")["c"] == "g")
+              and next(p for p in g["units"][2]["paras"] if p["ref"] == "t.2")["c"] == "g")
         boards.start_match(str(ws), manuscript, board_id, {"fail": True})
         for _ in range(50):
             if _call(ws, "get", board=board_id)["match"]["state"] != "running":
@@ -398,11 +448,11 @@ def http_road(root: Path) -> None:
         listed = post("list")
         check("/api/boards lists the manuscript's boards (the -m default)",
               listed["ok"] and listed["result"][0]["id"] == board_id)
-        marked = post("mark", board=board_id, para="b.1", done=True)
-        check("/api/boards marks a paragraph done", marked["result"]["done"] == ["b.1"])
+        marked = post("mark", board=board_id, para=ID["b.1"], done=True)
+        check("/api/boards marks a paragraph done", marked["result"]["done"] == [ID["b.1"]])
         got = post("get", board=board_id)
         check("/api/boards serves the board with its done marks",
-              got["ok"] and got["result"]["done"] == ["b.1"]
+              got["ok"] and got["result"]["done"] == [ID["b.1"]]
               and len(got["result"]["units"]) == 3)
         bad = post("nope")
         check("an unknown method is a 400 with the reason",
@@ -422,6 +472,7 @@ def main() -> int:
         root = Path(tmp)
         a_board_freezes_texts_from_history(root)
         done_marks_live_in_the_database(root)
+        boards_with_place_ids_move_once(root)
         match_replays_its_recording(root)
         estimate_and_the_spend_line(root)
         background_run_states(root)
