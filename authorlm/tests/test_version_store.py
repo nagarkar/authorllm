@@ -186,6 +186,22 @@ class ReaderTests(Fresh):
         self.assertEqual(revisions.version_as_of(
             db, "m-1", "9999-01-01")["id"], self.v3["id"])
 
+    def test_version_after_a_time(self):
+        """The door `export --as-of` uses for `AsOf.next_version_at`: the
+        first version recorded strictly after a moment (#654)."""
+        db = self.db
+        self.assertEqual(revisions.version_after(
+            db, "m-1", self.v1["created_at"])["id"], self.v2["id"])
+        self.assertEqual(revisions.version_after(
+            db, "m-1", self.v2["created_at"])["id"], self.v3["id"])
+        # At the newest version's own timestamp there is nothing later.
+        self.assertIsNone(revisions.version_after(
+            db, "m-1", self.v3["created_at"]))
+        self.assertIsNone(revisions.version_after(db, "m-1", "9999-01-01"))
+        # Before any version: the earliest is the first after that moment.
+        self.assertEqual(revisions.version_after(
+            db, "m-1", "2000-01-01")["id"], self.v1["id"])
+
     def test_texts(self):
         db = self.db
         self.assertEqual(revisions.files_at(db, self.v3["id"]),
