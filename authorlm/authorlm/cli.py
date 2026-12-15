@@ -7032,7 +7032,7 @@ def cmd_audio(args):
         raise SystemExit(f"error: audio {args.action} takes no --live; only "
                          f"{', '.join(AUDIO_LIVE_ACTIONS)} do. "
                          "Rerun without it.")
-    if args.dry_run and args.action not in AUDIO_LIVE_ACTIONS:
+    if args.dry_run and args.action not in (*AUDIO_LIVE_ACTIONS, "edges"):
         raise SystemExit(f"error: audio {args.action} takes no --dry-run; only "
                          f"{', '.join(AUDIO_LIVE_ACTIONS)} do. "
                          "Rerun without it.")
@@ -7300,6 +7300,30 @@ def cmd_audio(args):
             from .audiobook_server import run
             run(args.workspace, manuscript["name"], host=args.host,
                 port=args.port, open_browser=not args.no_open)
+            return
+
+        if args.action == "edges":
+            from . import generation
+            if not rest and not args.all:
+                raise SystemExit("usage: audio edges <chapter> | --all  [--dry-run]")
+            result = generation.clean_edges(
+                manuscript, None if args.all else rest[0], dry_run=args.dry_run,
+                progress=None if args.dry_run else (lambda m: print(ui.dim(f"  {m}"))))
+            blips = [c for c in result["cleaned"] if c["blipMs"]]
+            sounding = [c for c in result["cleaned"] if c["endsSounding"]]
+            verb = "would clean" if result["dry_run"] else "cleaned"
+            print(f"{verb} {len(result['cleaned'])} take(s) · {len(blips)} end blip(s) "
+                  f"cut · {result['already']} already clean")
+            for c in blips:
+                print(f"  {c['stem']} ¶ {c['ordinal']}: {c['blipMs']} ms blip, "
+                      f"{c['trimmedSecs']:.2f} s off the end")
+            for c in sounding:
+                print(ui.yellow(f"  ! {c['stem']} ¶ {c['ordinal']} ends mid-sound "
+                                f"(cut off): retake it"))
+            for f in result["failed"]:
+                print(ui.yellow(f"  ! {f['stem']} ¶ {f['ordinal']}: {f['error']}"))
+            if result["dry_run"]:
+                print("Nothing written. Rerun without --dry-run to clean them (free).")
             return
 
         if args.action == "stitch":
@@ -12152,6 +12176,9 @@ def build_parser() -> argparse.ArgumentParser:
                "paragraphs (paid); a done one is skipped\n"
                "  audio retake becker -p 14 --live   re-render a paragraph that "
                "has a take (paid)\n"
+               "  audio edges becker | --all [--dry-run]   cut the blip "
+               "ElevenLabs leaves after the last word, fade each take's edges "
+               "(free; raw takes kept)\n"
                "  audio stitch becker                one file, ffmpeg, "
                "loudness-normalised (free)\n"
                "  audio stitch becker --preview [--json]   the free stand-in "
@@ -12163,12 +12190,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("action",
                    choices=["init", "export", "check", "voices", "audition",
                             "cast", "dictionary", "say", "generate", "retake",
-                            "stitch", "status", "preview", "serve"])
+                            "edges", "stitch", "status", "preview", "serve"])
     p.add_argument("rest", nargs="*",
                    help="cast set <key>; dictionary push; say <term>; "
                         "generate/retake/stitch/status <chapter stem>")
     p.add_argument("--all", action="store_true",
-                   help="preview: every chapter of the book")
+                   help="preview, edges: every chapter of the book")
     p.add_argument("--host", default="127.0.0.1",
                    help="serve: bind address (default 127.0.0.1; the phone "
                         "comes in through tailscale serve)")
@@ -12189,7 +12216,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="generate: every paragraph of the chapter without a take")
     p.add_argument("--dry-run", action="store_true", dest="dry_run",
                    help="generate/retake/say/audition/dictionary push: "
-                        "preview only, the same as leaving out --live")
+                        "preview only, the same as leaving out --live; "
+                        "edges: count what would be cleaned, write nothing")
     p.add_argument("--find", metavar="WORDS",
                    help="status: list the paragraphs whose text contains WORDS")
     p.add_argument("--verbose", "-v", action="store_true",

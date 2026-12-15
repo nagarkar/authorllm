@@ -640,6 +640,12 @@ Sweep framework vanguards (design: docs/sweep-framework.md).
 
 A Google Doc tab set in the manuscript's own publishing format.
 
+## `authorlm.take_edges`
+
+`authorlm/authorlm/take_edges.py`
+
+Clean the edges of a paid take: the blip ElevenLabs leaves after the last word, and the click of a clip that starts or stops mid-wave.
+
 ## `authorlm.teleprompter`
 
 `authorlm/authorlm/teleprompter.py`
@@ -1805,6 +1811,12 @@ Summary hierarchy, step 1 (docs/summary-hierarchy-design.md §4, §7, §11.1): p
 `authorlm/tests/test_tab_is_empty.py`
 
 `gdocs._tab_is_empty` chooses full rewrite vs surgical Doc push.
+
+## `tests.test_take_edges`
+
+`authorlm/tests/test_take_edges.py`
+
+Take edges: the blip after the last word is cut, no word ever is.
 
 ## `tests.test_threads_reply_unstrike`
 
