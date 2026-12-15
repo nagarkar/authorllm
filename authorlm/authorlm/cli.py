@@ -7273,6 +7273,9 @@ def cmd_audio(args):
             for r in result["rendered"]:
                 print(f"  ¶ {r['ordinal']} {r['id'][:8]}… {r['characters']:,} chars"
                       f" · request {(r['requestId'] or '?')[:10]}")
+                if (r.get("edges") or {}).get("endsSounding"):
+                    print(ui.yellow(f"  ! ¶ {r['ordinal']} ends mid-sound (cut off): "
+                                    "listen, and retake it if a word is clipped"))
             acct = result["account"]
             print(f"spent {result['characters']:,} characters"
                   + (f" · {acct['remaining']:,} remaining on the account"
@@ -7310,7 +7313,7 @@ def cmd_audio(args):
                 manuscript, None if args.all else rest[0], dry_run=args.dry_run,
                 progress=None if args.dry_run else (lambda m: print(ui.dim(f"  {m}"))))
             blips = [c for c in result["cleaned"] if c["blipMs"]]
-            sounding = [c for c in result["cleaned"] if c["endsSounding"]]
+            sounding = result["sounding"]
             verb = "would clean" if result["dry_run"] else "cleaned"
             print(f"{verb} {len(result['cleaned'])} take(s) · {len(blips)} end blip(s) "
                   f"cut · {result['already']} already clean")
@@ -7319,7 +7322,7 @@ def cmd_audio(args):
                       f"{c['trimmedSecs']:.2f} s off the end")
             for c in sounding:
                 print(ui.yellow(f"  ! {c['stem']} ¶ {c['ordinal']} ends mid-sound "
-                                f"(cut off): retake it"))
+                                f"(cut off): listen, and retake it if a word is clipped"))
             for f in result["failed"]:
                 print(ui.yellow(f"  ! {f['stem']} ¶ {f['ordinal']}: {f['error']}"))
             if result["dry_run"]:

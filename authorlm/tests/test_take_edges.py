@@ -137,6 +137,36 @@ class FileTests(unittest.TestCase):
         again = generation.clean_edges(ms, "c")
         self.assertEqual((again["cleaned"], again["already"]), ([], 1))
 
+    def test_cut_off_take_is_listed_on_every_run(self) -> None:
+        sid = "b" * 32
+        rel = f"audio/{sid}.{self.Q}.mp3"
+        self.write_mp3(rel, clip(quiet(50), tone(900)))
+        (self.root / "chapters").mkdir()
+        (self.root / "audiobook.json").write_text(json.dumps(
+            {"schema": 1, "quality": self.Q, "chapters": [{"stem": "c", "file": "chapters/c.json"}]}))
+        (self.root / "chapters" / "c.json").write_text(json.dumps(
+            {"schema": 1, "stem": "c", "sections": [{"type": "speech", "id": sid, "text": "Hi."}]}))
+        state = generation.empty_state()
+        state["sections"][sid] = {"audioFiles": {self.Q: rel}}
+        generation.save_state(self.root, "c", state)
+        orig = generation.audio.audio_dir
+        generation.audio.audio_dir = lambda m: self.root
+        self.addCleanup(setattr, generation.audio, "audio_dir", orig)
+        first = generation.clean_edges({"name": "T"}, "c")
+        again = generation.clean_edges({"name": "T"}, "c")
+        self.assertEqual([x["id"] for x in first["sounding"]], [sid])
+        self.assertEqual([x["id"] for x in again["sounding"]], [sid])
+
+    def test_cleaning_failure_keeps_the_paid_take(self) -> None:
+        from unittest import mock
+        with mock.patch.object(te.os, "replace", side_effect=OSError("disk")):
+            rel = f"audio/cc.{self.Q}.mp3"
+            self.write_mp3(rel, clip(tone(500), quiet(400), tone(20)))
+            with self.assertRaises(OSError):
+                te.clean_take(self.ffmpeg, self.root, rel, self.Q)
+        self.assertEqual(sorted(p.name for p in (self.root / "audio").iterdir()),
+                         [f"cc.{self.Q}.mp3"])
+
 
 if __name__ == "__main__":
     unittest.main()

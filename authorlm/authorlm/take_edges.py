@@ -162,5 +162,9 @@ def clean_take(ffmpeg: str, root: Path, rel: str, quality: str,
         tmp.unlink(missing_ok=True)
         raise AudioError(f"ffmpeg edges on {rel} exited {proc.returncode}: "
                          f"{proc.stderr.strip()[-300:]}")
-    os.replace(tmp, dest)
+    try:
+        os.replace(tmp, dest)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
     return info
