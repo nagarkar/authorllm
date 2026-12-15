@@ -2550,7 +2550,12 @@ def reopen(db: Database, manuscript: dict, inst: dict, label: str) -> dict:
         raise ValueError(f"{label} is not ruled yet; nothing to reopen"
                          if unit["state"] != "gone" else
                          f"{label} was taken out by an earlier change; reopen that")
-    landing.revert(db, manuscript, inst, step, label, road=_road(db, manuscript))
+    taken = landing.revert(db, manuscript, inst, step, label,
+                           road=_road(db, manuscript))
+    if taken is not None and not taken.get("reverted"):
+        raise ValueError(
+            f"{label} could not be taken back out of the essay: "
+            f"{taken.get('note') or 'unknown'}")
     kept = unit.get("text", "")
     return _send(db, manuscript, inst, "reply",
                  f"Reopen {label}: the author goes back to this unit. The units "
