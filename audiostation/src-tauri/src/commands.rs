@@ -200,7 +200,6 @@ struct SectionGeneratedEvent {
 struct Request {
     speech: Speech,
     previous_text: Option<String>,
-    next_text: Option<String>,
     previous_request_ids: Vec<String>,
     next_request_ids: Vec<String>,
     locators: Vec<serde_json::Value>,
@@ -219,7 +218,8 @@ fn recent(state: Option<&SectionState>, now: chrono::DateTime<chrono::Utc>) -> O
 }
 
 /// The nearest same-voice speech sections before and after, skipping
-/// silences (design §8).
+/// silences (design §8). Only the previous one's text is sent; the next
+/// one is used for its request id alone (no `next_text`, design §8).
 fn neighbours(chapter: &LoadedChapter, id: &str) -> (Option<Speech>, Option<Speech>) {
     let sections = &chapter.chapter.sections;
     let idx = match sections.iter().position(|s| s.id() == id) { Some(i) => i, None => return (None, None) };
@@ -259,7 +259,6 @@ fn build_request(master: &Master, id: &str) -> Result<(String, Request), String>
     Ok((chapter.chapter.stem.clone(), Request {
         speech,
         previous_text: prev.map(|p| p.text),
-        next_text: next.map(|n| n.text),
         previous_request_ids,
         next_request_ids,
         locators,
@@ -279,7 +278,6 @@ async fn call_elevenlabs(api_key: &str, req: &Request, output_format: &str) -> R
         }
     });
     if let Some(t) = &req.previous_text { payload["previous_text"] = serde_json::json!(t); }
-    if let Some(t) = &req.next_text { payload["next_text"] = serde_json::json!(t); }
     if !req.previous_request_ids.is_empty() {
         payload["previous_request_ids"] = serde_json::json!(req.previous_request_ids);
     }

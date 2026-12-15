@@ -1757,12 +1757,9 @@ def check_build_request() -> None:
 
     mid = gen.build_request(book, chapter, state, "p2", now=now)
     check("build_request carries same-voice neighbour text across silence",
-          mid["previous_text"] == "First paragraph."
-          and mid["next_text"] == "Last paragraph.",
-          str({"prev": mid["previous_text"], "next": mid["next_text"]}))
-    check("build_request skips a different-voice neighbour for next_text",
-          mid["next_text"] == "Last paragraph."
-          and mid["speech"]["id"] == "p2")
+          mid["previous_text"] == "First paragraph.", str(mid["previous_text"]))
+    check("build_request never sends next_text (it left blips after the last word)",
+          "next_text" not in mid and mid["speech"]["id"] == "p2", str(sorted(mid)))
     check("build_request keeps a recent previous request id when stitchable",
           mid["previous_request_ids"] == ["req-p1"]
           and mid["next_request_ids"] == [],
@@ -1793,8 +1790,8 @@ def check_build_request() -> None:
         "c": {"requestId": "req-c", "generatedAt": recent},
     }}
     v3 = gen.build_request(book, v3_chapter, v3_state, "b", now=now)
-    check("build_request keeps neighbour text on eleven_v3",
-          v3["previous_text"] == "Before." and v3["next_text"] == "After.")
+    check("build_request keeps previous text on eleven_v3",
+          v3["previous_text"] == "Before." and "next_text" not in v3)
     check("build_request clears request ids on eleven_v3 (not stitchable)",
           v3["previous_request_ids"] == [] and v3["next_request_ids"] == [],
           str({"prev": v3["previous_request_ids"],
@@ -2127,9 +2124,9 @@ def check_generation() -> None:
               "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f" in state["sections"])
         tts_calls = [c for c in log if "/text-to-speech/" in c[1]]
         second = tts_calls[1][2]
-        check("continuity: the neighbours' text rides along, ids only when recent",
+        check("continuity: the previous text rides along, never next_text; ids only when recent",
               second["previous_text"].startswith("The Dharmic")
-              and second["next_text"] == "A last paragraph."
+              and "next_text" not in second
               and second["previous_request_ids"] == ["req-new"]
               and "next_request_ids" not in second, json.dumps(second)[:500])
         check("the account is read after spending",

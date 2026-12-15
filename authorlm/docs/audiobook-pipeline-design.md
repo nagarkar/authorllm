@@ -439,9 +439,15 @@ request-stitching guide, text-to-speech convert reference.)
 Audiostation today sends none of these; the "voice stitching constraint"
 in its design notes is a UI ordering rule only. Rulings:
 
-- Always send `previous_text` and `next_text` from the nearest
-  same-voice speech sections in the chapter (a heading or silence between
-  them is skipped over).
+- Send `previous_text` from the nearest same-voice speech section in the
+  chapter (a heading or silence between them is skipped over). Never send
+  `next_text` (owner): with it, about one take in eight ended in a
+  10-50 ms blip after the last word, or was cut off, and the pause before
+  the next paragraph ran 0.5-1 s and uneven; in an A/B test of seven
+  paragraphs (December 2026) every blip and cut-off came with `next_text`
+  and none without it, where the pause was an even 0.25-0.4 s. The
+  same-voice rule also made the text wrong where another voice speaks
+  next.
 - Add `previous_request_ids` / `next_request_ids` when the neighbour's
   stored `request_id` is under two hours old and the model is not v3.
 - Store `request_id` and `generated_at` per section in state.

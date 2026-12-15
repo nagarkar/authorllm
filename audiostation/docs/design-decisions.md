@@ -55,7 +55,8 @@ by id only.
 
 ## 4. Continuity
 
-`previous_text` / `next_text` always; `previous_request_ids` /
+`previous_text` always, never `next_text` (it left a blip or a cut-off
+after the last word; pipeline design §8); `previous_request_ids` /
 `next_request_ids` when the neighbours' stored `generatedAt` is under
 two hours old and the model is not `eleven_v3`. The `request-id`
 response header is stored per section. The same-voice "blocked until
