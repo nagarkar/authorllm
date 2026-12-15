@@ -1188,6 +1188,12 @@ footnote_prefixes must stay injective when nested paths share a stem.
 
 Forms found by their words, staged beside other forms, and reconciled (`api.stage_revisions`, `gdocs.in_place_view`, `gdocs.unpaired_forms`, `gdocs.reconcile_forms`, `revise reconcile`).
 
+## `tests.test_form_collision_helpers`
+
+`authorlm/tests/test_form_collision_helpers.py`
+
+Pure edges of `gdocs.form_collision` and `likeness` (#667).
+
 ## `tests.test_form_marks`
 
 `authorlm/tests/test_form_marks.py`
@@ -1535,6 +1541,12 @@ Pure Omni helpers: model gate, duration clamp, billed USD from token usage, and 
 `authorlm/tests/test_owner_edits.py`
 
 A file only the owner edits: `edits = "owner"` on its toc.toml entry.
+
+## `tests.test_pair_forms_helpers`
+
+`authorlm/tests/test_pair_forms_helpers.py`
+
+Pure edges of `gdocs.pair_forms` / `foreign_form_starts` / anchors (#667).
 
 ## `tests.test_paragraph_records`
 
