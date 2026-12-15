@@ -815,13 +815,29 @@ def _take_out_widened_context(path: Path, threads: list[dict],
 FOOTNOTE_DEF = re.compile(r"\[\^([^\]\s]+)\]:")
 
 
+def _first_unique(text: str, needle: str) -> int | None:
+    """Index of `needle` in `text` when it stands exactly once, else None.
+    A deletion (or widened edit) that matches more than once must not
+    guess which copy the form stood on: after decline, two identical
+    paragraphs look the same, and a blind `find` would take out the
+    first while the form was on the second."""
+    if not needle:
+        return None
+    first = text.find(needle)
+    if first < 0:
+        return None
+    if text.find(needle, first + max(len(needle), 1)) >= 0:
+        return None
+    return first
+
+
 def _take_out_deletions(path: Path, threads: list[dict],
                         pairs: dict) -> tuple[list[str], list[str]]:
     """Each deletion ruling (`_deletion`): its form was declined, so the
     file holds head + old + tail; that passage gives way to `keep`, and a
     paragraph left empty goes with its blank line. Returns the passages
-    not found (nothing is taken out for them) and the footnotes a deleted
-    passage defined that the text still marks."""
+    not found or not unique (nothing is taken out for them) and the
+    footnotes a deleted passage defined that the text still marks."""
     rulings = [ruling_of(t) for t in threads if t["id"] in pairs
                and (ruling_of(t) or {}).get("verdict") == "delete"]
     if not rulings or not path.exists():
@@ -831,8 +847,8 @@ def _take_out_deletions(path: Path, threads: list[dict],
     for r in rulings:
         ctx = r.get("context") or {}
         needle = ctx.get("head", "") + r["old"] + ctx.get("tail", "")
-        i = text.find(needle)
-        if i < 0:
+        i = _first_unique(text, needle)
+        if i is None:
             lost.append(needle)
             continue
         keep = r.get("keep") or ""
