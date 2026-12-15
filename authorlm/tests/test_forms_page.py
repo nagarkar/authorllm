@@ -230,8 +230,8 @@ def list_shows_the_doc_as_it_stands(root: Path) -> None:
           forms["r-add"]["kind"] == "insert"
           and forms["r-add"]["anchor"] == "Delta closes the essay.",
           forms["r-add"])
-    check("the file says it takes no new forms while these are open",
-          "takes no new forms" in group["blocking"]
+    check("the file says new forms go in beside these, not on their paragraphs",
+          "beside them" in group["blocking"]
           and "4 open form" in group["blocking"], group["blocking"])
     check("every form waits for a ruling", group["undecided"] == 4)
     check("a card diffs the old text against the green half word by word",

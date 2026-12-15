@@ -387,11 +387,16 @@ def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
             # Forms the tab no longer holds (all of them when the tab was
             # not found): the page lists these under Invalid, not To rule.
             "invalid": sum(1 for r in rows if not r["found"]),
-            "blocking": (f"This tab takes no new forms until its {len(rows)} "
-                         f"open form(s) are merged"
-                         + (" and the other producers' forms ("
+            # Staging goes in beside open forms (`gdocs.in_place_view`);
+            # only a paragraph that already holds one waits.
+            "blocking": (f"This tab has {len(rows)} open form(s)"
+                         + (" and other producers' forms ("
                             + ", ".join(f"{n} {o}" for o, n in others.items())
-                            + ") are settled" if others else "") + ".")
+                            + ")" if others else "")
+                         + ". New forms go in beside them, except on a "
+                           "paragraph that already holds one; the tab "
+                           "cannot be pushed or pulled until they are "
+                           "merged.")
             if rows else ""}
         if state == "conflict":
             try:
