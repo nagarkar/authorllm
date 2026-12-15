@@ -354,7 +354,12 @@ def recent_request_id(entry: dict | None, now: datetime) -> str | None:
 
 def build_request(book: dict, chapter: dict, state: dict, section_id: str,
                   now: datetime | None = None) -> dict:
-    """Everything one ElevenLabs call needs (commands.rs::build_request)."""
+    """Everything one ElevenLabs call needs (commands.rs::build_request).
+
+    No `next_text` (owner): sent, it left a 10-50 ms blip or a cut-off
+    after the last word in about one take in eight, and without it seven
+    A/B renders all ended cleanly (pipeline §8). The following paragraph
+    still reaches the model as `next_request_ids` when its take is recent."""
     speech = next((s for s in speech_of(chapter) if s["id"] == section_id), None)
     if speech is None:
         raise AudioError(f"section {section_id} is not speech in {chapter.get('stem')}")
@@ -376,7 +381,6 @@ def build_request(book: dict, chapter: dict, state: dict, section_id: str,
                       "similarity": float(speech["similarity"]),
                       "speed": float(speech.get("speed", 1.0))},
             "previous_text": prev["text"] if prev else None,
-            "next_text": nxt["text"] if nxt else None,
             "previous_request_ids": prev_ids, "next_request_ids": next_ids,
             "locators": locators}
 
@@ -418,7 +422,7 @@ def render_one(root: Path, book: dict, chapter: dict, section_id: str,
     speech = req["speech"]
     audio_bytes, request_id = client.tts(
         speech["text"], req["voice"], quality,
-        previous_text=req["previous_text"], next_text=req["next_text"],
+        previous_text=req["previous_text"],
         locators=req["locators"] or None,
         previous_request_ids=req["previous_request_ids"] or None,
         next_request_ids=req["next_request_ids"] or None)
