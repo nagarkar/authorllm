@@ -158,14 +158,18 @@ api.stage_revisions(db, manuscript, file, revisions, origin,
                     service, docs_service, config=None) -> dict
 ```
 
-Each revision is `{"old", "new", "note", "anchor_paragraph"}`.
+Each revision is `{"old", "new", "note", "after", "anchor_paragraph"}`.
 
 - **Replacement** (`old` non-empty): that exact text, inside one
   paragraph of the file. `anchor_paragraph` names the paragraph;
   omitted, the text must occur in exactly one.
-- **Addition** (`old == ""`): a paragraph of its own after paragraph
-  `anchor_paragraph`. Additions at one anchor appear in the order
-  given.
+- **Addition** (`old == ""`): a paragraph of its own after the
+  paragraph containing `after` (words found in exactly one paragraph;
+  `anchor_paragraph` picks among several, or names the paragraph by
+  number on its own). The record keeps the paragraph's text
+  (`anchor_text`) and the heading above it (`anchor_heading`), so the
+  form is found by its words later, never only by a number. Additions
+  at one anchor appear in the order given.
 - Paragraphs are counted from 1 over the file's blank-line-separated
   paragraphs, a heading being one of them (`revisions._paragraphs`, the
   writer's own count).
@@ -186,14 +190,19 @@ the caller's own dicts.
 The threads are `doc_threads` rows with `origin_type = 'external'`
 (`api.EXTERNAL_ORIGIN`) for every outside caller, so none can collide
 with a pass's rows. The caller's name is in the thread metadata under
-`origin`, beside `kind`, `anchor_paragraph`, `original_new` and
-`index`. States: `proposed` → `written`, or `withdrawn` when the writer
+`origin`, beside `kind`, `anchor_paragraph`, `anchor_text` (additions),
+`anchor_heading`, `original_new` and `index`. States: `proposed` → `written`, or `withdrawn` when the writer
 could not place the form.
 
 What is held, and reported in `failed` rather than raised:
 
-- **A tab with any producer's forms still out takes no new ones.**
-  Every revision comes back with that reason. Nothing is written.
+- **A tab with any producer's forms still out takes new ones beside
+  them**, marked in place with no levelling push and no pull
+  (`gdocs.in_place_view`). Declined one by one (`gdocs.form_collision`):
+  a replacement overlapping an open form, an addition after a paragraph
+  holding one, either on a paragraph edited in the file since the tab
+  was written. When the tab was edited outside its forms, every
+  revision is held, naming the resolve verbs that bring the edit home.
 - A file that is mid-rewrite, carries forms on disk, or is in conflict
   with its tab.
 - A single revision that cannot be staged (text not found, an anchor

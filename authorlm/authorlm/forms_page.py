@@ -365,7 +365,10 @@ def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
         marked = entry.get("marked")
         # Paired in staging order (the pairing depends on it), shown in
         # the tab's order; the sort is stable, so unfound forms keep theirs.
-        pairs = api.pair_external_forms(marked, threads) if marked else {}
+        pairs = (api.pair_external_forms(
+            marked, threads,
+            api.foreign_records(db, manuscript["id"], rel, threads))
+            if marked else {})
         threads = sorted(threads, key=lambda t: (
             t["id"] not in pairs, pairs.get(t["id"], {}).get("start", 0)))
         path = root / rel
@@ -387,11 +390,16 @@ def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
             # Forms the tab no longer holds (all of them when the tab was
             # not found): the page lists these under Invalid, not To rule.
             "invalid": sum(1 for r in rows if not r["found"]),
-            "blocking": (f"This tab takes no new forms until its {len(rows)} "
-                         f"open form(s) are merged"
-                         + (" and the other producers' forms ("
+            # Staging goes in beside open forms (`gdocs.in_place_view`);
+            # only a paragraph that already holds one waits.
+            "blocking": (f"This tab has {len(rows)} open form(s)"
+                         + (" and other producers' forms ("
                             + ", ".join(f"{n} {o}" for o, n in others.items())
-                            + ") are settled" if others else "") + ".")
+                            + ")" if others else "")
+                         + ". New forms go in beside them, except on a "
+                           "paragraph that already holds one; the tab "
+                           "cannot be pushed or pulled until they are "
+                           "merged.")
             if rows else ""}
         if state == "conflict":
             try:
@@ -651,7 +659,9 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
                     f"the two sides under Conflicts.",
                     diff=_diff_sides(view))
 
-    pairs = api.pair_external_forms(view["tab"], threads)
+    pairs = api.pair_external_forms(
+        view["tab"], threads,
+        api.foreign_records(db, manuscript["id"], rel, threads))
     undecided = [t for t in threads if t["id"] in pairs and not ruling_of(t)]
     if undecided:
         return stop("undecided",

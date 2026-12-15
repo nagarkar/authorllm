@@ -146,7 +146,7 @@ the chapter's tab.
 ```bash
 authorlm doc pull <file> -m <Manuscript>
 authorlm revise stage <file> --origin referees-r<N> -m <Manuscript> < repairs.json
-#   [{"old": "exact span", "new": "replacement", "note": "Referee rN: why"}]; old "" + anchor_paragraph adds a paragraph
+#   [{"old": "exact span", "new": "replacement", "note": "Referee rN: why"}]; old "" + "after": "<words of the paragraph it follows>" adds a paragraph
 authorlm revise resolve <file> --origin referees-r<N> -m <Manuscript>
 ```
 
@@ -154,12 +154,12 @@ authorlm revise resolve <file> --origin referees-r<N> -m <Manuscript>
   reads the case beside the change.
 - Untouched = accepted, emptied green half = declined, reworded = the author's
   words win. "Resolve the rest yourself" means untouched forms land as accepted.
-- **A tab with forms out takes no new forms, its own producer's included.**
-  Before restaging: pull, confirm a clean round trip (the author has not touched
-  the forms), withdraw the forms in place (no verb yet: `api.withdraw_revisions`
-  then `gdocs.settle_forms_in_tab` with every form kept `old`; a
-  `revise withdraw` verb is proposed), and stage again. Never rebuild a tab to
-  clear forms: a rebuild orphans margin comments.
+- **A tab with forms out takes new forms beside them**; only one that overlaps
+  an open form is declined. To restage a form: `authorlm revise reconcile
+  <file>` names what drifted, `authorlm revise withdraw <file> --origin
+  referees-r<N> --id <record>` takes that form out in place (keeping the old
+  text), and `revise stage` puts it back against the current words. Never
+  rebuild a tab to clear forms: a rebuild orphans margin comments.
 - A form from another session, already settled in the Doc but never resolved,
   blocks staging too; `revise resolve --origin <its origin>` clears it.
 - After every resolve, check that math and footnote labels survived the round

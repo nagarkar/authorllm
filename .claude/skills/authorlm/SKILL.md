@@ -884,9 +884,9 @@ workflow over `authorlm devedit` (devedit.py owns the run folder,
   so do not ask the author to rule first. Withdraw them yourself: list the tab's
   forms (`/api/forms` `list`), decline each stale one (`decide`, verdict
   `decline`, `seen` = its `current`), `merge` the file, then `revise stage` the
-  corrected set (a tab takes no new forms while any are open, so withdraw and
-  restage the tab's other forms with them, carrying each one's `old`, `proposed`
-  and `note` unchanged). Forms that are still current are the author's to rule;
+  corrected set (a tab with open forms takes new ones beside them, so the
+  tab's other forms stay where they are; only a new form that overlaps one of
+  them is declined). Forms that are still current are the author's to rule;
   do not withdraw them merely to get new forms in. Moving paragraphs or sections
   cannot be a form (a form is one paragraph): make the move in the file with a
   word count before and after that shows nothing lost, `doc push`, then restage.
@@ -3110,10 +3110,41 @@ run the CLI via Bash:
   Read-only; run it before any merge or pull on a contested file.
 - outside revisions:
   `authorlm revise stage <file> --origin NAME < revisions.json` (a JSON list of
-  {old, new, note, anchor_paragraph?}) puts them in the tab as pending forms and
-  prints what was staged and what failed, with reasons; after the author rules
-  in the tab, `authorlm revise resolve <file> --origin NAME` lands them
-  (accepted / modified / declined, plus warnings).
+  {old, new, note} for a replacement, {old: "", new, note, after} for an added
+  paragraph) puts them in the tab as pending forms and prints what was staged
+  and what failed, with reasons; after the author rules in the tab,
+  `authorlm revise resolve <file> --origin NAME` lands them (accepted /
+  modified / declined, plus warnings).
+  - **Place an addition by words, never by number.** `after` is some words of
+    the paragraph the addition follows, enough to be in exactly one paragraph
+    (a failure names the paragraphs it matched; quote more). `anchor_paragraph`
+    is still read, only to pick among several matches. Every record keeps the
+    paragraph's text (`anchor_text`) and the heading above it
+    (`anchor_heading`), so a form can be found and checked later.
+  - **A tab with open forms takes new ones beside them.** Any producer's forms
+    may be out: the new ones are marked in place, and the open forms are left
+    as they are. Declined, each with its reason: a replacement whose old text
+    overlaps an open form, an addition after a paragraph that holds one, or
+    either on a paragraph edited in the file since the tab was written. When
+    the author edited the tab outside its forms, nothing goes in: resolve the
+    open forms first (the message names each resolve verb), then stage again.
+  - **Reconcile.** `revise stage`, `revise resolve`, `doc pull` and `doctor -m`
+    reconcile the tab's forms with their records and the file, and
+    `authorlm revise reconcile <file> [--origin NAME] [--json]` does it on
+    demand. It names forms with no record, records with no form, and DRIFTED
+    records: a replacement whose old text, or an addition whose paragraph, is
+    no longer in the file or the tab, each with the closest paragraph now (its
+    number, heading, score, and the closest sentences). It changes nothing.
+  - **Restaging a drifted form is your job.** Read the candidate and judge
+    whether the form still belongs there. If it does: `authorlm revise
+    withdraw <file> --origin NAME --id <record>` (takes that form out of the
+    tab, keeping the old text, and closes its record), then `revise stage` it
+    again with the same `new` and `note`, its `old` (or `after`) taken from the
+    current text. The other forms in the tab stay where they are. If it no
+    longer belongs, withdraw it and tell the author why. Report each one you
+    moved. A restage onto a paragraph edited in the file (not yet in the tab)
+    is declined until the tab's open forms are resolved and the file pushed;
+    say so rather than forcing it.
 - **First draft, then forms (author rulings 2026-11-11).** A file becomes a
   *first draft* only when the author says so explicitly ("this is good as a
   first draft"), whether it was written ad hoc in chat or through the beat
@@ -3126,8 +3157,9 @@ run the CLI via Bash:
   change as {old, new, note}, keep `old` to the smallest span that changes,
   stage with `revise stage <file> --origin <name>` (the forms show in the tab
   and on the Merge forms page), and land them with `revise resolve` once ruled.
-  One producer's forms per tab at a time, and the file stays untouched until the
-  resolve. A direct edit to a first draft happens only on the author's explicit
+  New forms go in beside a tab's open ones (any producer's) unless they
+  overlap, and the file stays untouched until the resolve. A direct edit to a
+  first draft happens only on the author's explicit
   word for that change. **Punctuation is the exception (author ruling
   2026-11-11):** a punctuation fix or a ratified punctuation preference (the
   kind of quote mark, an added or removed comma or period, the right dash) is

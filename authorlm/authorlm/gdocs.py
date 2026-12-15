@@ -1894,44 +1894,488 @@ def forms_pending(db: Database, manuscript_id: str,
 FORM_RECORD_STATES = ("written", "proposed", "conversation")
 
 
+def _open_form_records(db: Database, manuscript: dict,
+                       relpath: str) -> list[dict]:
+    """`relpath`'s open form records (`FORM_RECORD_STATES`), oldest
+    first, each with its metadata decoded under `meta`."""
+    rows = db.all(
+        "SELECT id, origin_type, state, proposed_old, proposed_new, "
+        "metadata, created_at FROM doc_threads WHERE manuscript_id = ? "
+        "AND file = ? "
+        f"AND state IN ({','.join('?' * len(FORM_RECORD_STATES))}) "
+        "ORDER BY created_at, id",
+        (manuscript["id"], relpath, *FORM_RECORD_STATES))
+    out = []
+    for r in rows:
+        r = dict(r)
+        r["meta"] = loads(r.get("metadata"), {}) or {}
+        out.append(r)
+    return out
+
+
+def record_origin(record: dict) -> str:
+    """Who staged a form record: an outside caller's name, else the
+    producer (`origin_type`)."""
+    meta = record.get("meta")
+    if meta is None:
+        meta = loads(record.get("metadata"), {}) or {}
+    return meta.get("origin") or record.get("origin_type") or "?"
+
+
+_OWN_LINE_INSERT = re.compile(r"^\s*\{\{.*\}\}\s*$")
+
+
+def insertion_form_anchor(marked: str, start: int) -> str:
+    """The paragraph an own-line insertion form at `marked[start:]`
+    follows, as the tab reads with every form taken as its OLD half:
+    other insertion forms stacked above it are skipped, so each of them
+    names the same paragraph. "" at the head of the tab."""
+    before = form_grammar.strip_pending(marked[:start])[0]
+    for chunk in reversed(re.split(r"\n\s*\n", before)):
+        lines = [ln for ln in chunk.split("\n")
+                 if ln.strip() and not _OWN_LINE_INSERT.match(ln)]
+        if lines:
+            return "\n".join(lines).strip()
+    return ""
+
+
+def pair_forms(records: list[dict], marked: str) -> dict[str, dict]:
+    """record id → its form in `marked` (a tab's text with its forms
+    intact), for open form records of one file, whoever staged them.
+
+    A replacement pairs on its old half (exactly, then as the Doc
+    renders it), first unclaimed form first. An addition pairs on the
+    paragraph it follows: its `anchor_text` against the paragraph above
+    the form (`insertion_form_anchor`). Exact new text is matched before
+    any rewording, across every record: first at the same anchor, then
+    anywhere (an anchor that moved); only then does a reworded form
+    pair, with the record at its anchor whose text reads closest. A
+    record staged before anchors were kept pairs by count, first with
+    first, last of all."""
+    from . import lint
+
+    def meta_of(r: dict) -> dict:
+        if "meta" in r:
+            return r["meta"] or {}
+        return loads(r.get("metadata"), {}) or {}
+
+    forms = form_grammar.pending_forms(marked or "")
+    pairs: dict[str, dict] = {}
+    taken: set[int] = set()
+    replaces = [r for r in records if r.get("proposed_old")]
+    for same in (lambda a, b: a == b,
+                 lambda a, b: rendered_text(a) == rendered_text(b)):
+        for r in replaces:
+            if r["id"] in pairs:
+                continue
+            hit = next((f for f in forms if f["kind"] == "replace"
+                        and f["start"] not in taken
+                        and same(f["old"], r["proposed_old"])), None)
+            if hit is not None:
+                taken.add(hit["start"])
+                pairs[r["id"]] = hit
+
+    inserts = [r for r in records if not r.get("proposed_old")]
+    anchored = [r for r in inserts if "anchor_text" in meta_of(r)]
+    legacy = [r for r in inserts if "anchor_text" not in meta_of(r)]
+    free = [f for f in forms if f["kind"] == "insert"]
+    above = {f["start"]: insertion_form_anchor(marked, f["start"])
+             for f in free}
+
+    def claim(f: dict, r: dict) -> None:
+        pairs[r["id"]] = f
+        free.remove(f)
+
+    def open_at(f: dict, same_anchor: bool) -> list[dict]:
+        return [r for r in anchored if r["id"] not in pairs and (
+            not same_anchor
+            or meta_of(r)["anchor_text"] == above[f["start"]])]
+
+    for same_anchor in (True, False):       # exact text first
+        for f in list(free):
+            hit = next((r for r in open_at(f, same_anchor)
+                        if r["proposed_new"] == f["new"]), None)
+            if hit is not None:
+                claim(f, hit)
+    for f in list(free):                    # then the closest rewording
+        group = open_at(f, True)
+        if not group:
+            continue
+        k, _ = lint.closest_by_ratio(
+            f["new"], [r["proposed_new"] or "" for r in group],
+            lambda t: " ".join(t.split()))
+        claim(f, group[k if k is not None else 0])
+    for f in list(free):                    # legacy records: by count
+        hit = next((r for r in legacy if r["id"] not in pairs), None)
+        if hit is not None:
+            claim(f, hit)
+    return pairs
+
+
+def foreign_form_starts(marked: str, own: list[dict],
+                        foreign: list[dict]) -> set[int]:
+    """Where in `marked` the forms of `foreign` records sit, when every
+    record of the file is paired at once (`pair_forms`): the forms one
+    producer's resolve or ruling must leave alone."""
+    if not foreign:
+        return set()
+    ids = {r["id"] for r in foreign}
+    return {f["start"] for rid, f in pair_forms(
+        list(own) + list(foreign), marked).items() if rid in ids}
+
+
 def unpaired_forms(db: Database, manuscript: dict, relpath: str,
                    marked: str) -> dict:
     """The halves of `relpath`'s forms that lost their partner, read from
     the tab's marked markdown `marked`: {"forms": [form...] in the tab
     with no open record, "records": [row...] open with no form in the
-    tab}. A replacement pairs on its old half, which the author never
-    edits and the export gives back byte for byte; an insertion has no
-    old half and the author may reword its new one, so insertions pair
-    by count, first with first."""
-    rows = db.all(
-        "SELECT id, origin_type, state, proposed_old, proposed_new, "
-        "created_at FROM doc_threads WHERE manuscript_id = ? AND file = ? "
-        f"AND state IN ({','.join('?' * len(FORM_RECORD_STATES))}) "
-        "ORDER BY created_at, id",
-        (manuscript["id"], relpath, *FORM_RECORD_STATES))
-    forms = form_grammar.pending_forms(marked or "")
-    lone_forms = []
-    rest = [dict(r) for r in rows]
-    for f in forms:
-        if f["kind"] == "replace":
-            hit = next((r for r in rest if (r["proposed_old"] or "")
-                        == f["old"]), None)
+    tab}. Pairing is `pair_forms`: a replacement on its old half, an
+    addition on the paragraph it follows and its text."""
+    rest = _open_form_records(db, manuscript, relpath)
+    pairs = pair_forms(rest, marked or "")
+    used = {f["start"] for f in pairs.values()}
+    lone_forms = [f for f in form_grammar.pending_forms(marked or "")
+                  if f["start"] not in used]
+    records = [r for r in rest if r["id"] not in pairs]
+    for r in records:
+        r.pop("meta", None)
+    return {"forms": lone_forms, "records": records}
+
+
+def in_place_view(db: Database, manuscript: dict, relpath: str,
+                  local_text: str, service, docs_service) -> dict:
+    """How new forms go into a tab that already carries open forms,
+    without the levelling push that would wipe them (`api.stage_revisions`).
+
+    The tab is read back (`tab_marked_markdown`) and lined up with the
+    file paragraph by paragraph, every open form read as its OLD half.
+    Returns {"paragraphs": the tab's paragraphs with their forms,
+    "to_tab": {file paragraph → tab paragraph} (1-based) for each file
+    paragraph the tab holds word for word, "forms_at": {tab paragraph →
+    [forms in it]}, "marked"}. A file paragraph missing from `to_tab`
+    was edited locally since the tab was written (`local_ahead`): no
+    form can go there until a push, which waits for the open forms.
+
+    Raises LookupError, naming the fix, when no form can go in at all:
+    the tab is gone, a form in it lost a marker, or the author edited
+    the tab outside its forms (`changed`, `conflict`). That edit has to
+    come home first, and a pull is not the way while forms are out: the
+    resolve of the open forms brings it home."""
+    import difflib
+
+    from .revisions import _paragraphs
+
+    fetched = tab_marked_markdown(db, manuscript, relpath, service,
+                                  docs_service)
+    state = fetched["state"]
+    if state == "missing":
+        raise LookupError(f"{relpath} has no tab in the master Doc export "
+                          "— its tab is gone")
+    if fetched.get("marker_warnings"):
+        raise LookupError(f"{relpath}'s tab has a form that lost a marker "
+                          "(<<, >>, {{ or }}); mend or remove it in the Doc "
+                          "first")
+    if state in ("changed", "conflict"):
+        raise LookupError(
+            f"{relpath}'s tab was edited outside its open forms since they "
+            f"were written, so new forms cannot go in beside them without "
+            f"losing that edit. Resolve the tab's open forms first (their "
+            f"resolve brings the edit home), then stage again")
+    marked = fetched["marked"] or ""
+    tab = _paragraphs(marked)
+    plain = [(k, form_grammar.strip_pending(p)[0].strip())
+             for k, p in enumerate(tab, 1)]
+    plain = [(k, p) for k, p in plain if p]
+    local = _paragraphs(local_text)
+    cores = [paragraph_core(p) for p in local]
+    to_tab: dict[int, int] = {}
+    ambiguous: set[int] = set()
+    words = [p for _, p in plain]
+    if [c for c in cores if c] == words:
+        # Level (`unchanged`): the file's paragraphs ARE the tab's, in
+        # order, so each maps to its own place and no copy is a guess.
+        ks = iter(k for k, _ in plain)
+        to_tab = {i: next(ks) for i, c in enumerate(cores, 1) if c}
+    else:
+        # The file moved since the tab was written (`local_ahead`): line
+        # the two up, and leave unmapped any paragraph whose words occur
+        # more than once, since which copy in the tab it is cannot be
+        # told from an alignment.
+        from collections import Counter
+
+        seen = Counter(c for c in cores if c) + Counter(words)
+        matcher = difflib.SequenceMatcher(None, cores, words,
+                                          autojunk=False)
+        for block in matcher.get_matching_blocks():
+            for j in range(block.size):
+                core = cores[block.a + j]
+                if not core:
+                    continue
+                if seen[core] > 2:
+                    ambiguous.add(block.a + j + 1)
+                    continue
+                to_tab[block.a + j + 1] = plain[block.b + j][0]
+        ambiguous.update(i for i, c in enumerate(cores, 1)
+                         if c and seen[c] > 2 and i not in to_tab)
+    forms_at = {}
+    for k, p in enumerate(tab, 1):
+        found = form_grammar.pending_forms(p)
+        if found:
+            forms_at[k] = found
+    return {"paragraphs": tab, "to_tab": to_tab, "forms_at": forms_at,
+            "ambiguous": ambiguous, "marked": marked, "state": state}
+
+
+def form_collision(view: dict, kind: str, local_n: int,
+                   old: str = "") -> str | None:
+    """Why a new form cannot be marked in a tab that has open forms
+    (`in_place_view`), or None when it can. A replacement collides when
+    its old text overlaps an open form there; an insertion when the
+    paragraph it follows holds an open form, since it cannot then be
+    found plainly in the tab. Either is also held when its paragraph
+    was edited locally and the tab still has the old wording, or when
+    its words repeat in a file edited since the tab was written (which
+    copy is meant cannot be told). A replacement is held too when
+    another open form anywhere in the tab replaces the very same words:
+    two such forms could not be told apart when they are paired back to
+    their records. Only the occurrence the writer marks (the first in
+    its paragraph) is checked for overlap."""
+    if local_n == 0:
+        return None
+
+    def named(f: dict) -> str:
+        return "«" + (f["old"] or f["new"])[:60] + "»"
+
+    if kind == "replace":
+        for forms_here in view["forms_at"].values():
+            twin = next((f for f in forms_here if f["kind"] == "replace"
+                         and rendered_text(f["old"]) == rendered_text(old)),
+                        None)
+            if twin is not None:
+                return (f"another open form in the tab replaces the same "
+                        f"words ({named(twin)}); two open forms on the same "
+                        f"words cannot be told apart, so stage it again "
+                        f"once that form is resolved")
+    m = view["to_tab"].get(local_n)
+    if m is None and local_n in view.get("ambiguous", ()):
+        return ("its paragraph's words occur more than once and the file "
+                "was edited since the tab was written, so which copy in "
+                "the tab is meant cannot be told; it can go in after the "
+                "tab's open forms are resolved and the file is pushed")
+    if m is None:
+        return ("its paragraph was edited in the file since the tab was "
+                "written, and the tab still shows the old wording; it can "
+                "go in after the tab's open forms are resolved and the "
+                "file is pushed")
+    forms = view["forms_at"].get(m) or []
+    if not forms:
+        return None
+    para = view["paragraphs"][m - 1]
+    if kind == "insert":
+        return (f"the paragraph it follows holds an open form in the tab "
+                f"({named(forms[0])}), so it cannot be found plainly there; "
+                f"stage it again once that form is resolved")
+    # The writer marks the FIRST occurrence in the paragraph (see
+    # `_occurrence`): that one must be clear of every form; a later copy
+    # inside a form does not matter.
+    at = para.find(old)
+    hit = forms[0] if at < 0 else next(
+        (f for f in forms if at < f["end"] and f["start"] < at + len(old)),
+        None)
+    if hit is not None:
+        return (f"overlaps an open form in the tab ({named(hit)}); "
+                f"stage it again once that form is resolved")
+    return None
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+_WORD = re.compile(r"\w+")
+
+
+def likeness(a: str, b: str) -> float:
+    """How alike two passages read, 0..1: the mean of difflib's
+    character ratio and the share of words they have in common, so a
+    sentence whose words were reordered still reads close to its old
+    self, and one that only shares letters does not."""
+    import difflib
+    from collections import Counter
+
+    chars = difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+    wa = Counter(w.lower() for w in _WORD.findall(a))
+    wb = Counter(w.lower() for w in _WORD.findall(b))
+    total = sum(wa.values()) + sum(wb.values())
+    words = 2 * sum((wa & wb).values()) / total if total else 0.0
+    return (chars + words) / 2
+
+
+def _closest_span(needle: str, paragraph: str) -> tuple[float, str]:
+    """(likeness, span): the run of whole sentences of `paragraph` that
+    reads most like `needle`, or the whole paragraph when `needle` is
+    as long as it."""
+    sentences = [s for s in _SENTENCE_END.split(paragraph) if s.strip()]
+    want = max(1, len([s for s in _SENTENCE_END.split(needle)
+                       if s.strip()]))
+    best = (likeness(needle, paragraph), paragraph)
+    for size in {max(1, want - 1), want, want + 1}:
+        for i in range(0, max(0, len(sentences) - size) + 1):
+            span = " ".join(sentences[i:i + size])
+            r = likeness(needle, span)
+            if r > best[0]:
+                best = (r, span)
+    return best
+
+
+DRIFT_FLOOR = 0.5
+
+
+def reconcile_forms(db: Database, manuscript: dict, relpath: str,
+                    marked: str, local_text: str,
+                    origin: str | None = None) -> dict:
+    """Read a tab's forms against their records and the file, and say
+    what is out of step. Changes nothing.
+
+    Reports, for `relpath`:
+      forms     forms in the tab with no open record
+      records   open records with no form in the tab
+      drifted   open records whose text no longer stands: a
+                replacement's old text, or the paragraph an insertion
+                follows (`anchor_text`), not found verbatim in the file
+                or in the tab (forms read as their old half). Each with
+                its id, origin, kind, that text, `where` it is missing
+                (file, tab or both), and the paragraph of the file that
+                reads most like it now (`candidate`: number, heading,
+                score, the paragraph, and the closest run of sentences
+                in it), or None below a `likeness` of 0.5.
+    An insertion staged before anchors were kept has no anchor text and
+    is not checked for drift. `origin` narrows records and drift to one
+    producer (an outside caller's name, or an `origin_type`); forms with
+    no record are always reported.
+
+    Moving a drifted form is the agent's call, not this function's:
+    withdraw its record and stage it again against the current text
+    (`api.stage_revisions` marks it in place beside the other forms)."""
+    from .revisions import _paragraphs
+
+    lone = unpaired_forms(db, manuscript, relpath, marked or "")
+    records = _open_form_records(db, manuscript, relpath)
+    if origin:
+        records = [r for r in records if record_origin(r) == origin]
+        lone["records"] = [r for r in lone["records"]
+                           if record_origin(r) == origin]
+    local = _paragraphs(local_text or "")
+    cores = [paragraph_core(p) for p in local]
+    tab_plain = form_grammar.strip_pending(marked or "")[0]
+    tab_cores = {paragraph_core(p) for p in _paragraphs(tab_plain)}
+    drifted = []
+    for r in records:
+        old = r["proposed_old"] or ""
+        meta = r["meta"]
+        if old:
+            text = old
+            in_file = old in (local_text or "")
+            in_tab = old in tab_plain
         else:
-            hit = next((r for r in rest if not r["proposed_old"]), None)
-        if hit is None:
-            lone_forms.append(f)
+            text = meta.get("anchor_text")
+            if not text:            # legacy, or the head of the tab
+                continue
+            in_file, in_tab = text in cores, text in tab_cores
+        if in_file and in_tab:
+            continue
+        best = None
+        for k, core in enumerate(cores, 1):
+            if not core:
+                continue
+            score, span = (_closest_span(text, core) if old
+                           else (likeness(text, core), core))
+            heading = heading_above(local, k)
+            key = (round(score, 6),
+                   heading == (meta.get("anchor_heading") or ""))
+            if best is None or key > best[0]:
+                best = (key, {"number": k, "heading": heading,
+                              "score": round(score, 2),
+                              "paragraph": core, "span": span})
+        candidate = best[1] if best and best[1]["score"] >= DRIFT_FLOOR \
+            else None
+        drifted.append({
+            "id": r["id"], "origin": record_origin(r),
+            "producer": r["origin_type"],
+            "kind": "replace" if old else "insert", "text": text,
+            "new": r["proposed_new"] or "",
+            "heading": meta.get("anchor_heading") or "",
+            "where": ("both" if not (in_file or in_tab)
+                      else "file" if not in_file else "tab"),
+            "candidate": candidate})
+    return {
+        "file": relpath,
+        "forms": [{"kind": f["kind"], "old": f["old"], "new": f["new"]}
+                  for f in lone["forms"]],
+        "records": [{"id": r["id"], "origin": record_origin(r),
+                     "kind": "replace" if r["proposed_old"] else "insert",
+                     "old": r["proposed_old"] or "",
+                     "new": r["proposed_new"] or ""}
+                    for r in lone["records"]],
+        "drifted": drifted,
+        "clean": not (lone["forms"] or lone["records"] or drifted)}
+
+
+def reconcile_lines(report: dict) -> list[str]:
+    """`reconcile_forms`' report as plain lines for the author or an
+    agent; one line when nothing is out of step."""
+    rel = report["file"]
+    if report["clean"]:
+        return [f"{rel}: every form has its record, and nothing drifted."]
+
+    def q(text: str) -> str:
+        flat = " ".join((text or "").split())
+        return "«" + (flat if len(flat) <= 80 else flat[:79] + "…") + "»"
+
+    where = {"file": "the file", "tab": "the tab",
+             "both": "the file or the tab"}
+    out = []
+    for f in report["forms"]:
+        out.append(f"{rel}: a form in the tab has no record: "
+                   f"{q(f['old'] or f['new'])} — take it out of the tab "
+                   f"(keep the old text)")
+    for r in report["records"]:
+        out.append(f"{rel}: record {r['id']} ({r['origin']}) has no form in "
+                   f"the tab: {q(r['old'] or r['new'])} — stage it again "
+                   f"or withdraw it")
+    for d in report["drifted"]:
+        what = (f"replaces {q(d['text'])}" if d["kind"] == "replace"
+                else f"adds after {q(d['text'])}")
+        line = (f"{rel}: drifted: record {d['id']} ({d['origin']}) {what}, "
+                f"which is no longer in {where[d['where']]}.")
+        c = d["candidate"]
+        if c:
+            line += (f" Closest now: paragraph {c['number']}"
+                     + (f" under \"{c['heading']}\"" if c["heading"] else "")
+                     + f" ({c['score']:.2f}): {q(c['span'])}")
         else:
-            rest.remove(hit)
-    return {"forms": lone_forms, "records": rest}
+            line += " No paragraph reads close to it now."
+        out.append(line)
+    outside = [d for d in report["drifted"] if d.get("producer") == "external"]
+    for origin in dict.fromkeys(d["origin"] for d in outside):
+        ids = " ".join(f"--id {d['id']}" for d in outside
+                       if d["origin"] == origin)
+        out.append(f"{rel}: to move them: authorlm revise withdraw {rel} "
+                   f"--origin {origin} {ids}, then stage each again against "
+                   f"the text above.")
+    if len(outside) < len(report["drifted"]):
+        out.append(f"{rel}: a drifted form of a pass is settled by that "
+                   f"pass's own resolve.")
+    return out
 
 
 def form_pairs_check(db: Database, manuscript: dict, service,
                      docs_service) -> dict:
     """`authorlm doctor -m <manuscript>`: every tab of one manuscript read
-    back, and each form or record that lost its other half named by file
+    back and reconciled with its records and its file
+    (`reconcile_forms`): each form or record that lost its other half,
+    and each record that drifted, named by file
     (nagarkar/authorllm#639). Reads the Doc; changes nothing."""
+    bridge = manuscript_bridge(manuscript)
     meta = _mapping(db, manuscript)
-    links = meta.get(manuscript_bridge(manuscript).meta_key, {})
+    links = meta.get(bridge.meta_key, {})
     files = sorted(f for f, e in links.items()
                    if not f.startswith("_") and isinstance(e, dict)
                    and e.get("tab_id"))
@@ -1939,21 +2383,26 @@ def form_pairs_check(db: Database, manuscript: dict, service,
     for rel in files:
         marked = tab_marked_markdown(db, manuscript, rel, service,
                                      docs_service).get("marked") or ""
-        lone = unpaired_forms(db, manuscript, rel, marked)
-        if lone["forms"] or lone["records"]:
-            bad.append(f"{rel}: {len(lone['forms'])} form(s) with no "
-                       f"record, {len(lone['records'])} record(s) with no "
-                       f"form")
+        path = bridge.root / rel
+        local = path.read_text(encoding="utf-8") if path.exists() else ""
+        rep = reconcile_forms(db, manuscript, rel, marked, local)
+        if not rep["clean"]:
+            bad.append(f"{rel}: {len(rep['forms'])} form(s) with no "
+                       f"record, {len(rep['records'])} record(s) with no "
+                       f"form, {len(rep['drifted'])} drifted")
     name = f"forms and records ({manuscript['name']})"
     if not bad:
         return {"name": name, "ok": True, "state": "paired",
                 "detail": f"every form in {len(files)} tab(s) has its "
-                          f"open record, and every open record its form",
+                          f"open record, every open record its form, and "
+                          f"none drifted",
                 "fix": ""}
-    return {"name": name, "ok": False, "state": "unpaired",
+    return {"name": name, "ok": False, "state": "out of step",
             "detail": "; ".join(bad),
-            "fix": "take a form with no record out of its tab (keep the "
-                   "old text); restage or close a record with no form"}
+            "fix": "authorlm revise reconcile <file> names each one; take "
+                   "a form with no record out of its tab (keep the old "
+                   "text); restage or close a record with no form; "
+                   "withdraw a drifted record and stage it again"}
 
 
 def critique_forms_pending(db: Database, manuscript_id: str,
@@ -4609,17 +5058,72 @@ def _insertion_anchor(paragraphs: list[str], n: int) -> tuple[int, str]:
     return 0, ""
 
 
+def paragraph_core(paragraph: str) -> str:
+    """A paragraph as the tab holds its text: the derived illustration
+    embed lines peeled off, outer whitespace dropped. What an
+    insertion's `anchor_text` is compared with."""
+    from .revisions import peel_embed_suffix
+
+    return peel_embed_suffix(paragraph)[0].strip()
+
+
+def heading_above(paragraphs: list[str], n: int) -> str:
+    """The title of the nearest heading at or above paragraph `n`
+    (1-based), without its `#` marks; "" when there is none."""
+    from .revisions import _nearest_heading
+
+    if n <= 0 or not paragraphs:
+        return ""
+    return _nearest_heading(paragraphs, n - 1) or ""
+
+
+def anchor_index(paragraphs: list[str], anchor_text: str,
+                 hint: int = 0) -> int:
+    """The 1-based paragraph whose text is `anchor_text` (an insertion
+    record's anchor), found by its words and not by its number. Of two
+    identical paragraphs the one nearest `hint` (the number counted at
+    staging) wins. Raises LookupError when no paragraph reads so."""
+    hits = [i for i, p in enumerate(paragraphs, 1)
+            if paragraph_core(p) == anchor_text]
+    if not hits:
+        raise LookupError("the paragraph it follows is no longer in the "
+                          f"file: «{anchor_text[:70]}»")
+    return min(hits, key=lambda i: (abs(i - (hint or 0)), i))
+
+
 def _locate_form(t: dict, paragraphs: list[str], docs_service,
-                 master_id: str, tab_id: str) -> tuple[list[dict], str]:
+                 master_id: str, tab_id: str,
+                 local: list[str] | None = None,
+                 to_tab: dict[int, int] | None = None
+                 ) -> tuple[list[dict], str]:
     """The batchUpdate requests that plant thread `t`'s pending form in
     the tab as it stands now, and the old half as the tab holds it
-    ("" for an insertion). Raises LookupError when it cannot be placed."""
-    n = (loads(t.get("metadata"), {}) or {}).get("anchor_paragraph", 0)
+    ("" for an insertion). Raises LookupError when it cannot be placed.
+
+    An insertion is placed after the paragraph its record names by TEXT
+    (`anchor_text`); only a record staged before that was kept falls
+    back to the paragraph number. `paragraphs` is the tab as it stands;
+    when it carries other forms (`write_pending_forms(in_place=…)`),
+    `local` is the file's paragraphs and `to_tab` maps a file paragraph
+    to its place among the tab's."""
+    meta = loads(t.get("metadata"), {}) or {}
+    n = meta.get("anchor_paragraph", 0) or 0
+    local = paragraphs if local is None else local
+
+    def tab_n(k: int) -> int:
+        if to_tab is None or k == 0:
+            return k
+        if k not in to_tab:
+            raise LookupError(f"paragraph {k} of the file is not level "
+                              "with the tab")
+        return to_tab[k]
+
     # One read of the tab for every search below: nothing is written
     # between them.
     runs = _tab_runs(docs_service, master_id, tab_id)
     if t["proposed_old"]:
         old = t["proposed_old"]
+        n = tab_n(n)
         occurrence = _occurrence(paragraphs, n, old)
         # Exactness first — a tab holding the raw bytes (nothing
         # rendered) is the record's own text. Then the RENDERED
@@ -4639,12 +5143,22 @@ def _locate_form(t: dict, paragraphs: list[str], docs_service,
             raise LookupError("old text not found verbatim in the tab")
         return (_mark_replace_requests(tab_id, span[0], span[1], tab_old,
                                        t["proposed_new"]), tab_old)
-    if n > len(paragraphs):
+    if meta.get("anchor_text"):
+        n = anchor_index(local, meta["anchor_text"], n)
+    if n > len(local):
         raise LookupError(f"anchor paragraph {n} out of range")
-    n, anchor = _insertion_anchor(paragraphs, n)
+    n, anchor = _insertion_anchor(local, n)
     if n == 0:
         at = 1  # tab body start
     else:
+        n = tab_n(n)
+        if to_tab is not None:
+            # Another producer's additions already after this paragraph
+            # stay first: the new one goes after the last of them.
+            while n < len(paragraphs) and not form_grammar.strip_pending(
+                    paragraphs[n])[0].strip():
+                n += 1
+                anchor = paragraphs[n - 1]
         span = _locate_in_tab(
             docs_service, master_id, tab_id, anchor,
             _occurrence(paragraphs, n, anchor), runs=runs)
@@ -4704,7 +5218,8 @@ def level_from_doc(db: Database, manuscript: dict, relpath: str, service,
 def write_pending_forms(db: Database, manuscript: dict, file: str,
                         threads: list[dict], service, docs_service,
                         bridge: DocBridge | None = None,
-                        atomic: bool = False) -> dict:
+                        atomic: bool = False,
+                        in_place: dict | None = None) -> dict:
     """Render every thread it is GIVEN into `file`'s Doc tab as a
     pending form (critique design §6.3 step 3). The tab is first brought
     level with the local file (a plain push, since the local file is
@@ -4720,12 +5235,18 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
 
     `atomic` (the directive road): every form is located before any is
     written, and a failure after writing takes the written ones back
-    out — the file's forms land together or `written` is empty."""
+    out — the file's forms land together or `written` is empty.
+
+    `in_place` (from `in_place_view`): the tab already carries other
+    forms, so there is no levelling push (it would wipe them); the new
+    forms are marked in the tab as it stands, located through the
+    view's tab paragraphs and its file-to-tab paragraph map."""
     from .revisions import _paragraphs
 
     bridge = bridge or manuscript_bridge(manuscript)
-    level = push_doc(db, manuscript, file, service=service,
-                     docs_service=docs_service, bridge=bridge)
+    level = None if in_place else push_doc(
+        db, manuscript, file, service=service, docs_service=docs_service,
+        bridge=bridge)
     meta = _mapping(db, manuscript)
     links = meta.get(bridge.meta_key, {})
     master_id = links.get("_master_id")
@@ -4734,6 +5255,10 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
         raise LookupError(f"'{file}' has no tab in the master Doc")
     text = (bridge.root / file).read_text(encoding="utf-8")
     paragraphs = _paragraphs(text)
+    local, to_tab = None, None
+    if in_place:
+        local, to_tab = paragraphs, in_place["to_tab"]
+        paragraphs = in_place["paragraphs"]
     # EVERY thread handed in is written. The caller chooses the set and
     # owns the state transitions — which is what the two producers now
     # need to differ about: `critique write` sends its accepted threads,
@@ -4751,7 +5276,8 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
         misses = []
         for t in ordered:
             try:
-                _locate_form(t, paragraphs, docs_service, master_id, tab_id)
+                _locate_form(t, paragraphs, docs_service, master_id, tab_id,
+                             local, to_tab)
             except Exception as err:  # noqa: BLE001 — collected, reported
                 misses.append((t, str(err)))
         if misses:
@@ -4765,7 +5291,8 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
     for t in ordered:
         try:
             requests, tab_old = _locate_form(t, paragraphs, docs_service,
-                                             master_id, tab_id)
+                                             master_id, tab_id, local,
+                                             to_tab)
             if tab_old:
                 tab_old_of[t["id"]] = tab_old
             _execute(docs_service.documents().batchUpdate(
@@ -4877,7 +5404,7 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
                    for t in ordered[:1]]
         written = []
     return {"written": written, "failed": failed,
-            "url": tab_url(master_id, tab_id), "level": level}
+            "url": tab_url(master_id, tab_id), "level": level or {}}
 
 
 def settled_form_outcomes(db: Database, manuscript_id: str,

@@ -4572,7 +4572,9 @@ def _revise_rulings(db, manuscript, file, origin, service, docs_service):
     if not threads:
         return None
     view = _gd.doc_three_way(db, manuscript, rel, service, docs_service)
-    pairs = api.pair_external_forms(view.get("tab") or "", threads)
+    pairs = api.pair_external_forms(
+        view.get("tab") or "", threads,
+        api.foreign_records(db, manuscript["id"], rel, threads))
     rulings, open_forms, moved = {}, [], []
     for t in threads:
         if t["id"] not in pairs:
@@ -4601,9 +4603,59 @@ def _revise_rulings(db, manuscript, file, origin, service, docs_service):
     return rulings or None
 
 
+def _print_reconcile(report: dict, quiet_when_clean: bool = False) -> None:
+    """A `gdocs.reconcile_forms` report, one line per finding."""
+    from . import gdocs as _gd
+
+    if report["clean"] and quiet_when_clean:
+        return
+    for line in _gd.reconcile_lines(report):
+        print(line if report["clean"] else ui.yellow(line))
+
+
+def _reconcile_quietly(db, manuscript, file, service, docs_service,
+                       origin=None, quiet_when_clean=False) -> None:
+    """Reconcile one file after a verb and print the report; a failure to
+    read it is said, never raised (the verb itself already happened)."""
+    try:
+        report = api.reconcile_revisions(db, manuscript, file, service,
+                                         docs_service, origin=origin)
+    except Exception as err:  # noqa: BLE001 — a report, not the verb
+        print(ui.yellow(f"warning: could not reconcile {file}'s forms "
+                        f"({err})"))
+        return
+    _print_reconcile(report, quiet_when_clean)
+
+
+def _reconcile_after_pull(db, manuscript, name, service,
+                          docs_service) -> None:
+    """After `doc pull`: each pulled file that has open form records,
+    reconciled (`gdocs.reconcile_forms`); only what is out of step is
+    printed. The export is the one the pull just read (kept per Doc
+    revision), so this costs no new export."""
+    from . import gdocs as _gd
+
+    files = sorted({r["file"] for r in db.all(
+        "SELECT DISTINCT file FROM doc_threads WHERE manuscript_id = ? AND "
+        f"state IN ({','.join('?' * len(_gd.FORM_RECORD_STATES))})",
+        (manuscript["id"], *_gd.FORM_RECORD_STATES)) if r["file"]})
+    if name:
+        try:
+            only = _gd._resolve(_gd.manuscript_bridge(manuscript), name)[0]
+        except LookupError:
+            return
+        files = [f for f in files if f == only]
+    for rel in files:
+        if not (_gd.doc_status(db, manuscript).get(rel) or {}).get("tab_id"):
+            continue
+        _reconcile_quietly(db, manuscript, rel, service, docs_service,
+                           quiet_when_clean=True)
+
+
 def cmd_revise(args):
-    """`revise stage|resolve` — thin wrappers over api.stage_revisions
-    and api.resolve_revisions (docs/outside-caller-design.md)."""
+    """`revise stage|resolve|reconcile|withdraw` — thin wrappers over
+    api.stage_revisions, api.resolve_revisions, api.reconcile_revisions
+    and api.withdraw_revisions (docs/outside-caller-design.md)."""
     import json as _json
 
     from . import gdocs as _gd
@@ -4612,6 +4664,11 @@ def cmd_revise(args):
     manuscript = _manuscript(db, args)
     config = _load_config(args)
     revisions = None
+    if args.action in ("stage", "resolve", "withdraw") and not args.origin:
+        sys.exit(f"error: revise {args.action} names the caller: --origin "
+                 "NAME")
+    if args.ids and args.action != "withdraw":
+        sys.exit("error: --id is for revise withdraw")
     if args.action == "stage":
         payload = _stdin_text()
         if not payload:
@@ -4626,7 +4683,7 @@ def cmd_revise(args):
                      "revisions.json")
         if not isinstance(revisions, list):
             sys.exit("error: stdin must be a JSON list of {old, new, note, "
-                     "anchor_paragraph?}. authorlm revise stage "
+                     "after?}. authorlm revise stage "
                      f"{args.file} --origin {args.origin} < revisions.json")
     try:
         service = _gd.get_service(config, args.workspace, interactive=False)
@@ -4635,6 +4692,25 @@ def cmd_revise(args):
     except ValueError as err:
         sys.exit(f"error: {err}")
     try:
+        if args.action == "reconcile":
+            report = api.reconcile_revisions(db, manuscript, args.file,
+                                             service, docs_service,
+                                             origin=args.origin)
+            if args.json:
+                print(_json.dumps(report, indent=2, ensure_ascii=False))
+            else:
+                _print_reconcile(report)
+            return
+        if args.action == "withdraw":
+            gone = api.withdraw_revisions(db, manuscript, args.file,
+                                          args.origin, service, docs_service,
+                                          ids=args.ids)
+            print(f"{len(gone)} {args.origin} form(s) withdrawn from "
+                  f"{args.file}, each with its record; the file is "
+                  f"untouched.")
+            for g in gone:
+                print(ui.dim(f"  {g['id']}: «{(g['old'] or g['new'])[:60]}»"))
+            return
         if args.action == "stage":
             result = api.stage_revisions(db, manuscript, args.file,
                                          revisions, args.origin, service,
@@ -4658,9 +4734,14 @@ def cmd_revise(args):
         for w in result.get("warnings") or []:
             print(ui.yellow(f"warning: {w}"))
         if result["written"]:
+            if result.get("in_place"):
+                print("Marked beside the tab's open forms, which were left "
+                      "as they are.")
             print(f"Forms in the tab {ui.dim(ui.link(result['url'] or ''))}"
                   f" — the author rules there, then 'revise resolve "
                   f"{result['file']} --origin {result['origin']}'.")
+        _reconcile_quietly(db, manuscript, result["file"], service,
+                           docs_service)
         return
     print(f"{result['file']}: {result['accepted']} accepted, "
           f"{result['modified']} modified, {result['declined']} declined"
@@ -4671,6 +4752,9 @@ def cmd_revise(args):
           + ".")
     for w in result.get("warnings") or []:
         print(ui.yellow(f"warning: {w}"))
+    if result.get("state") not in ("missing",):
+        _reconcile_quietly(db, manuscript, result["file"], service,
+                           docs_service)
 
 
 def cmd_illus(args):
@@ -9468,6 +9552,8 @@ def _cmd_doc(args):
                     print(f"{scope} identical to local files — clean round "
                           "trip, nothing to collect.")
                 _print_comment_harvest(result)
+                _reconcile_after_pull(db, manuscript, args.name, service,
+                                      docs_service)
                 print(ui.dim("Checkouts cleared — local editing is safe again."))
                 if result["missing"]:
                     # A tab that could not be read is a failed pull, never
@@ -12303,22 +12389,41 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "revise",
         help="outside revisions on the Doc road: stage (JSON on stdin → "
-             "pending forms in the file's tab) and resolve (read the "
-             "author's ruling back and land it)",
+             "pending forms in the file's tab), resolve (read the "
+             "author's ruling back and land it), reconcile (forms against "
+             "records and the file: what drifted) and withdraw",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="examples:\n"
                "  revise stage becker.md --origin harvest < revs.json\n"
                "      revs.json: [{\"old\": \"exact text\", \"new\": "
-               "\"replacement\", \"note\": \"why\", "
-               "\"anchor_paragraph\": 3}]\n"
-               "      old \"\" adds a paragraph after anchor_paragraph\n"
+               "\"replacement\", \"note\": \"why\"},\n"
+               "                  {\"old\": \"\", \"new\": \"an added "
+               "paragraph\", \"after\": \"words of the paragraph it "
+               "follows\"}]\n"
+               "      \"after\" must be in exactly one paragraph "
+               "(anchor_paragraph: N picks one if not)\n"
+               "      a tab with other forms open takes these beside them\n"
                "  revise resolve becker.md --origin harvest\n"
                "      lands what the author left or reworded; an emptied "
-               "form is declined")
-    p.add_argument("action", choices=["stage", "resolve"])
+               "form is declined\n"
+               "  revise reconcile becker.md [--origin harvest] [--json]\n"
+               "      forms with no record, records with no form, and "
+               "records whose text\n"
+               "      drifted, each with the closest paragraph now\n"
+               "  revise withdraw becker.md --origin harvest --id dt-…\n"
+               "      takes those forms out of the tab (keeping the old "
+               "text) to stage again")
+    p.add_argument("action",
+                   choices=["stage", "resolve", "reconcile", "withdraw"])
     p.add_argument("file", help="the manuscript file")
-    p.add_argument("--origin", required=True, metavar="NAME",
-                   help="the caller's name; resolve lands only its forms")
+    p.add_argument("--origin", metavar="NAME",
+                   help="the caller's name; resolve lands only its forms. "
+                        "Needed for stage, resolve and withdraw; narrows "
+                        "reconcile")
+    p.add_argument("--id", dest="ids", action="append", metavar="ID",
+                   help="withdraw: only this record (repeatable)")
+    p.add_argument("--json", action="store_true",
+                   help="reconcile: the report as JSON")
     p.set_defaults(func=cmd_revise)
 
     p = sub.add_parser(
