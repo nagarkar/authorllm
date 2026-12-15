@@ -347,21 +347,50 @@ def apply(text: str, change: dict, *, cursor: int = 0,
     return out, [pair], pos
 
 
+def _quote_names(original: str, quote: str) -> str | None:
+    """How `quote` names a rewritten paragraph's `original`: `open` when it
+    is that paragraph's opening words, `hold` when it only sits inside, or
+    None. Case-folded so a lowercase quote still names `The house…`."""
+    nq, no = norm(quote).casefold(), norm(original).casefold()
+    if not nq or not no:
+        return None
+    if no.startswith(nq):
+        return "open"
+    if nq in no:
+        return "hold"
+    return None
+
+
 def re_anchor(text: str, change: dict, earlier: list[dict]) -> dict:
     """The change with its anchor moved onto the paragraph an earlier
     change of the same ruling rewrote (#641): an insert or a move placed
     before or after the paragraph whose opening words `quote` names, when
     those words are no longer in `text` because an earlier pair (`earlier`:
     original → new) changed them, is anchored to that pair's new text. The
-    change as it is otherwise."""
+    change as it is otherwise.
+
+    Among earlier pairs whose new text still stands, the quote must name
+    exactly one of them (opening words beat a mere hold). A blind
+    first/last `find` of the quote inside an unrelated original used to
+    rebind the insert to the wrong paragraph when two rewritten passages
+    shared a phrase and only one matched case-sensitively."""
     where, quote = change.get("where") or "", change.get("quote") or ""
     if change.get("kind") not in ("insert", "move") or where not in (
             "before", "after") or not quote or find(text, quote) is not None:
         return change
-    for pair in reversed(earlier):
-        if pair.get("new") and find(pair.get("original") or "", quote) is not None \
-                and find(text, pair["new"]) is not None:
-            return {**change, "quote": pair["new"]}
+    opens, holds = [], []
+    for pair in earlier:
+        if not (pair.get("new") and find(text, pair["new"]) is not None):
+            continue
+        how = _quote_names(pair.get("original") or "", quote)
+        if how == "open":
+            opens.append(pair)
+        elif how == "hold":
+            holds.append(pair)
+    chosen = opens if len(opens) == 1 else (
+        holds if not opens and len(holds) == 1 else [])
+    if len(chosen) == 1:
+        return {**change, "quote": chosen[0]["new"]}
     return change
 
 
