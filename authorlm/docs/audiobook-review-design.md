@@ -452,6 +452,19 @@ chapters on the same one queue (§3), so the guards of §5 hold unchanged.
 The rules of a batch (what blocks it, what a stop or a failure keeps)
 are in `narration.py`'s docstring.
 
+**2026-12-13. Boards (merge boards).** The page gains a Boards mode
+(`boards.py`, `Boards.tsx`, `#<manuscript>/boards[:<board>[/<topic>]]`,
+`/api/boards`): one essay's current text beside one or two past versions
+from version history, frozen at create so paragraph ids and done marks
+do not drift. Topic matching is one billed model call
+(`[boards] model` / `effort` / `max_tokens`; estimate first; a second
+tap above `[usage] expensive_usd`), started as a background thread with
+the page polling `match_state`. Colours: green = topic shared with
+another version on the board; blue = only in this version; plain =
+unclassified (headings, tags, scraps). Done ticks are `board_marks` in
+the workspace database. The board never writes the manuscript. Route
+and transport live beside the other page modes in `App.tsx`.
+
 ## 11. Open questions
 
 - Whether the served page should also host the pronunciation workbench
