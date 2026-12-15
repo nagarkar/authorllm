@@ -1,0 +1,170 @@
+"""Clean the edges of a paid take: the blip ElevenLabs leaves after the
+last word, and the click of a clip that starts or stops mid-wave.
+
+ElevenLabs ends many takes with the speech, a silence of a quarter to one
+and a half seconds, then 10–50 ms of sound in the last frames of the
+file. Played clip after clip, that blip is a tick just before each join.
+A retake brings it back (¶ 23 of the Sermons, 2026-12-14), so it is
+cleaned here rather than paid for again.
+
+What is cut, and nothing else (owner: "I don't want to trim and fade any
+actual legitimate voice"): a run of sound no longer than `BLIP_MAX_MS`,
+starting after at least `GAP_MIN_MS` of quiet and ending within
+`TAIL_MS` of the end. No syllable is that short or that isolated, so a
+word is never taken. The silence before the blip is kept up to
+`KEEP_SILENCE_MS`. Every take then gets a `FADE_IN_MS` fade-in and a
+`FADE_OUT_MS` fade-out, both shorter than any phoneme; after a cut the
+fade-out falls in the kept silence.
+
+A take still sounding in its last frames (cut off mid-word) cannot be
+mended by cleaning: it is reported (`endsSounding`) for a retake.
+
+The raw take is never touched. The cleaned copy is written beside it with
+`EDGED_MARK` in its name and becomes the state's take; the state entry's
+`edges` records the recipe, the raw file and what was cut. The name is
+the mark of a cleaned take, since audiostation rewrites the state
+without the `edges` key.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import subprocess
+from array import array
+from pathlib import Path
+
+from .audio import AudioError
+
+SR = 44100
+FRAME = SR // 100            # 10 ms
+QUIET_DB = -45.0             # a frame below this is quiet
+BLIP_MAX_MS = 80
+GAP_MIN_MS = 250
+TAIL_MS = 150
+KEEP_SILENCE_MS = 300
+FADE_IN_MS = 5
+FADE_OUT_MS = 20
+ANALYSE_SECS = 4.0           # the tail read for the analysis
+EDGED_MARK = "-edged"
+EDGE_RECIPE = (f"v1:blip<={BLIP_MAX_MS}ms,gap>={GAP_MIN_MS}ms,tail<={TAIL_MS}ms,"
+               f"keep{KEEP_SILENCE_MS}ms,fade{FADE_IN_MS}/{FADE_OUT_MS}ms")
+
+
+def frame_db(samples: array) -> list[float]:
+    """RMS of each 10 ms frame, in dB."""
+    out = []
+    for i in range(0, len(samples) - FRAME + 1, FRAME):
+        acc = 0.0
+        for v in samples[i:i + FRAME]:
+            acc += v * v
+        out.append(10 * math.log10(acc / FRAME + 1e-12))
+    return out
+
+
+def sounding_runs(db: list[float]) -> list[tuple[int, int]]:
+    """[start, end) frame runs at or above `QUIET_DB`."""
+    runs, start = [], None
+    for i, v in enumerate(db):
+        if v > QUIET_DB and start is None:
+            start = i
+        elif v <= QUIET_DB and start is not None:
+            runs.append((start, i))
+            start = None
+    if start is not None:
+        runs.append((start, len(db)))
+    return runs
+
+
+def plan_edges(samples: array) -> dict:
+    """Where the cleaned take ends, from the decoded mono samples.
+    Returns `{endSample, blipMs, endsSounding}`; `blipMs` 0 cuts nothing."""
+    n = len(samples)
+    off = max(0, n - int(ANALYSE_SECS * SR))
+    off -= off % FRAME
+    db = frame_db(samples[off:])
+    runs = sounding_runs(db)
+    frames = len(db)
+    end, blip = n, 0
+    if len(runs) >= 2:
+        (ps, pe), (bs, be) = runs[-2], runs[-1]
+        if ((be - bs) * 10 <= BLIP_MAX_MS and (bs - pe) * 10 >= GAP_MIN_MS
+                and (frames - be) * 10 <= TAIL_MS):
+            blip = (be - bs) * 10
+            end = off + min(bs, pe + KEEP_SILENCE_MS // 10) * FRAME
+    tail = db[(end - off) // FRAME - 2:(end - off) // FRAME] if end > off else []
+    sounding = bool(tail) and max(tail) > QUIET_DB
+    return {"endSample": end, "blipMs": blip, "endsSounding": sounding}
+
+
+def decode(ffmpeg: str, path: Path) -> array:
+    proc = subprocess.run([ffmpeg, "-v", "error", "-i", str(path), "-f", "f32le",
+                           "-ac", "1", "-ar", str(SR), "-"],
+                          capture_output=True, stdin=subprocess.DEVNULL, check=False)
+    if proc.returncode != 0:
+        raise AudioError(f"ffmpeg could not read {path.name}: "
+                         f"{proc.stderr.decode(errors='replace').strip()[-300:]}")
+    a = array("f")
+    a.frombytes(proc.stdout[: len(proc.stdout) // 4 * 4])
+    return a
+
+
+def is_edged(rel: str) -> bool:
+    return f"{EDGED_MARK}." in Path(rel).name
+
+
+def edged_rel(rel: str, quality: str) -> str:
+    """`audio/<id>.<time>.<quality>.mp3` → `audio/<id>.<time>-edged.<quality>.mp3`
+    (a take without a time: `audio/<id>-edged.<quality>.mp3`)."""
+    tail = f".{quality}.mp3"
+    if not rel.endswith(tail):
+        raise AudioError(f"{rel} does not end in {tail}")
+    return rel[: -len(tail)] + EDGED_MARK + tail
+
+
+def bitrate_of(quality: str) -> str | None:
+    m = re.fullmatch(r"mp3_\d+_(\d+)", quality)
+    return f"{m.group(1)}k" if m else None
+
+
+def clean_take(ffmpeg: str, root: Path, rel: str, quality: str,
+               dry_run: bool = False) -> dict:
+    """Write the cleaned copy of the take at `rel`. Returns `{raw, rel,
+    blipMs, trimmedSecs, endsSounding, recipe}`; on a dry run nothing is
+    written and `rel` is where it would go."""
+    bitrate = bitrate_of(quality)
+    if not bitrate:
+        raise AudioError(f"edges: {quality} is not an mp3 quality")
+    src = root / rel
+    samples = decode(ffmpeg, src)
+    if len(samples) < SR // 10:
+        raise AudioError(f"edges: {rel} is shorter than 100 ms")
+    p = plan_edges(samples)
+    out_rel = edged_rel(rel, quality)
+    info = {"raw": rel, "rel": out_rel, "blipMs": p["blipMs"],
+            "trimmedSecs": round((len(samples) - p["endSample"]) / SR, 3),
+            "endsSounding": p["endsSounding"], "recipe": EDGE_RECIPE}
+    if dry_run:
+        return info
+    end = p["endSample"] / SR
+    fo = FADE_OUT_MS / 1000
+    af = (f"atrim=end={end:.6f},afade=t=in:d={FADE_IN_MS / 1000},"
+          f"afade=t=out:st={max(end - fo, 0):.6f}:d={fo}")
+    dest = root / out_rel
+    tmp = dest.with_name(dest.name + ".tmp.mp3")
+    proc = subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(src), "-af", af,
+                           "-ar", str(SR), "-ac", "1", "-c:a", "libmp3lame",
+                           "-b:a", bitrate, str(tmp)],
+                          capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, check=False)
+    if proc.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        raise AudioError(f"ffmpeg edges on {rel} exited {proc.returncode}: "
+                         f"{proc.stderr.strip()[-300:]}")
+    try:
+        os.replace(tmp, dest)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+    return info

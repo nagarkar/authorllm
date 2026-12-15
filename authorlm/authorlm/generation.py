@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import quote
 
-from . import audio
+from . import audio, take_edges
 from .audio import (AUDIO_DIR, AudioError, BOOK_FILENAME, CHAPTERS_DIR,
                     STATE_DIR)
 
@@ -427,9 +427,23 @@ def render_one(root: Path, book: dict, chapter: dict, section_id: str,
     stamp = now_stamp()
     rel = take_rel(root, section_id, quality, stamp)
     write_take_bytes(root, rel, audio_bytes)
+    edges = None
+    ffmpeg = find_tool("ffmpeg")
+    if ffmpeg and take_edges.bitrate_of(quality):
+        # The raw take is on disk whatever happens here; a take that cannot
+        # be cleaned plays raw and `audio edges` tries again.
+        try:
+            edges = take_edges.clean_take(ffmpeg, root, rel, quality)
+        except Exception:  # never lose a paid take to a cleaning failure
+            edges = None
     state = load_state(root, stem)
     entry = state["sections"].setdefault(section_id, {})
-    entry.setdefault("audioFiles", {})[quality] = rel
+    entry.setdefault("audioFiles", {})[quality] = edges["rel"] if edges else rel
+    if edges:
+        entry["edges"] = {k: edges[k] for k in
+                          ("raw", "blipMs", "trimmedSecs", "endsSounding", "recipe")}
+    else:
+        entry.pop("edges", None)
     entry["requestId"] = request_id or None
     entry["generatedAt"] = stamp
     entry["madeFrom"] = made_from(speech)
@@ -437,7 +451,8 @@ def render_one(root: Path, book: dict, chapter: dict, section_id: str,
     state["stitched"].pop(quality, None)
     state["stitchKeys"].pop(quality, None)
     save_state(root, stem, state)
-    return {"id": section_id, "rel": rel, "requestId": request_id,
+    return {"id": section_id, "rel": edges["rel"] if edges else rel,
+            "requestId": request_id, "edges": edges,
             "characters": len(speech["text"]),
             "ordinal": ordinal_of(chapter, section_id)}
 
@@ -505,6 +520,70 @@ def generate(manuscript: dict, stem: str, spec: str | None = None,
     except AudioError:
         result["account"] = None
     return result
+
+
+# ------------------------------------------------------------ edges
+
+def clean_edges(manuscript: dict, stem: str | None, dry_run: bool = False,
+                progress: Progress | None = None) -> dict:
+    """Clean every paid take not yet cleaned (take_edges): of one chapter,
+    or of the whole book when `stem` is None. Free; no take is re-rendered
+    and no raw file is touched. Returns `{quality, cleaned: [{stem, id,
+    ordinal, rel, blipMs, trimmedSecs, endsSounding}], already, failed,
+    sounding}`: `sounding` lists every take, cleaned now or earlier, still
+    sounding at its last frame (cut off: a retake, not a cleaning)."""
+    root = audio.audio_dir(manuscript)
+    book = load_book(root)
+    quality = book["quality"]
+    ffmpeg = find_tool("ffmpeg")
+    if not ffmpeg:
+        raise AudioError("ffmpeg not found on PATH — install ffmpeg to clean edges")
+    stems = [stem] if stem else [s for s, _ in chapter_files(book)]
+    out = {"quality": quality, "cleaned": [], "already": 0, "failed": [],
+           "sounding": [], "dry_run": dry_run}
+    for st in stems:
+        chapter = load_chapter(root, book, st)
+        for speech in speech_of(chapter):
+            sid = speech["id"]
+            rel = take_of(root, load_state(root, st), sid, quality)
+            if not rel:
+                continue
+            if take_edges.is_edged(rel):
+                out["already"] += 1
+                e = (load_state(root, st)["sections"].get(sid) or {}).get("edges") or {}
+                if e.get("endsSounding"):
+                    out["sounding"].append({"stem": st, "id": sid,
+                                            "ordinal": ordinal_of(chapter, sid)})
+                continue
+            n = ordinal_of(chapter, sid)
+            if progress:
+                progress(f"{st} ¶ {n}")
+            try:
+                info = take_edges.clean_take(ffmpeg, root, rel, quality,
+                                             dry_run=dry_run)
+            except AudioError as err:
+                out["failed"].append({"stem": st, "id": sid, "ordinal": n,
+                                      "error": str(err)})
+                continue
+            if not dry_run:
+                # Re-read: a render may have landed while ffmpeg ran.
+                state = load_state(root, st)
+                entry = state["sections"].get(sid) or {}
+                if (entry.get("audioFiles") or {}).get(quality) != rel:
+                    (root / info["rel"]).unlink(missing_ok=True)
+                    continue
+                entry["audioFiles"][quality] = info["rel"]
+                entry["edges"] = {k: info[k] for k in ("raw", "blipMs",
+                                  "trimmedSecs", "endsSounding", "recipe")}
+                state["stitched"].pop(quality, None)
+                state["stitchKeys"].pop(quality, None)
+                save_state(root, st, state)
+            if info["endsSounding"]:
+                out["sounding"].append({"stem": st, "id": sid, "ordinal": n})
+            out["cleaned"].append({"stem": st, "id": sid, "ordinal": n,
+                                   **{k: info[k] for k in ("rel", "blipMs",
+                                      "trimmedSecs", "endsSounding")}})
+    return out
 
 
 # ----------------------------------------------------------- stitch

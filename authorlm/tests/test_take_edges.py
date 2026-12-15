@@ -1,0 +1,172 @@
+"""Take edges: the blip after the last word is cut, no word ever is."""
+from __future__ import annotations
+
+import json
+import math
+import subprocess
+import sys
+import tempfile
+import unittest
+from array import array
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from authorlm import generation, take_edges as te
+
+SR = te.SR
+
+
+def tone(ms: int, amp: float = 0.3) -> list[float]:
+    return [amp * math.sin(2 * math.pi * 220 * i / SR) for i in range(SR * ms // 1000)]
+
+
+def quiet(ms: int) -> list[float]:
+    return [0.0] * (SR * ms // 1000)
+
+
+def clip(*parts: list[float]) -> array:
+    a = array("f")
+    for p in parts:
+        a.extend(p)
+    return a
+
+
+class PlanTests(unittest.TestCase):
+    def test_end_blip_after_silence_is_cut_and_speech_kept(self) -> None:
+        a = clip(quiet(100), tone(1500), quiet(800), tone(30))
+        p = te.plan_edges(a)
+        self.assertEqual(p["blipMs"], 30)
+        speech_end = SR * 1600 // 1000
+        self.assertGreaterEqual(p["endSample"], speech_end)
+        self.assertLessEqual(p["endSample"], speech_end + SR * 310 // 1000)
+        self.assertFalse(p["endsSounding"])
+
+    def test_short_gap_keeps_the_last_word(self) -> None:
+        # A final short word 100 ms after the one before is speech.
+        a = clip(tone(1000), quiet(100), tone(60), quiet(100))
+        self.assertEqual(te.plan_edges(a)["blipMs"], 0)
+
+    def test_word_after_a_long_pause_is_kept(self) -> None:
+        # Longer than any blip: a word, however isolated.
+        a = clip(tone(1000), quiet(600), tone(200))
+        p = te.plan_edges(a)
+        self.assertEqual((p["blipMs"], p["endSample"]), (0, len(a)))
+        self.assertTrue(p["endsSounding"])
+
+    def test_sound_well_before_the_end_is_kept(self) -> None:
+        a = clip(tone(1000), quiet(600), tone(30), quiet(400))
+        self.assertEqual(te.plan_edges(a)["blipMs"], 0)
+
+    def test_clean_ending_is_left_whole(self) -> None:
+        a = clip(tone(1000), quiet(500))
+        p = te.plan_edges(a)
+        self.assertEqual((p["blipMs"], p["endSample"], p["endsSounding"]),
+                         (0, len(a), False))
+
+    def test_names(self) -> None:
+        q = "mp3_44100_192"
+        self.assertEqual(te.edged_rel(f"audio/ab.20261214T060300Z.{q}.mp3", q),
+                         f"audio/ab.20261214T060300Z-edged.{q}.mp3")
+        self.assertEqual(te.edged_rel(f"audio/ab.{q}.mp3", q), f"audio/ab-edged.{q}.mp3")
+        self.assertTrue(te.is_edged(te.edged_rel(f"audio/ab.{q}.mp3", q)))
+        self.assertFalse(te.is_edged(f"audio/ab.{q}.mp3"))
+        self.assertEqual(te.bitrate_of(q), "192k")
+        self.assertIsNone(te.bitrate_of("pcm_44100"))
+
+
+@unittest.skipUnless(generation.find_tool("ffmpeg"), "ffmpeg not on PATH")
+class FileTests(unittest.TestCase):
+    Q = "mp3_44100_192"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="authorlm-edges-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "audio").mkdir()
+        self.ffmpeg = generation.find_tool("ffmpeg")
+
+    def write_mp3(self, rel: str, a: array) -> None:
+        subprocess.run([self.ffmpeg, "-y", "-v", "error", "-f", "f32le", "-ar", str(SR),
+                        "-ac", "1", "-i", "-", "-c:a", "libmp3lame", "-b:a", "192k",
+                        str(self.root / rel)], input=a.tobytes(), check=True)
+
+    def test_clean_take_writes_beside_and_keeps_raw(self) -> None:
+        rel = f"audio/ab.{self.Q}.mp3"
+        self.write_mp3(rel, clip(quiet(100), tone(1500), quiet(900), tone(30)))
+        raw = (self.root / rel).read_bytes()
+        info = te.clean_take(self.ffmpeg, self.root, rel, self.Q)
+        self.assertEqual((self.root / rel).read_bytes(), raw)
+        self.assertGreater(info["blipMs"], 0)
+        out = te.decode(self.ffmpeg, self.root / info["rel"])
+        db = te.frame_db(out)
+        runs = te.sounding_runs(db)
+        self.assertEqual(len(runs), 1, runs)               # the speech alone
+        self.assertGreaterEqual((runs[0][1] - runs[0][0]) * 10, 1450)
+        self.assertLess(len(out) / SR, 2.0)
+
+    def test_clean_edges_switches_the_state_once(self) -> None:
+        sid = "a" * 32
+        rel = f"audio/{sid}.{self.Q}.mp3"
+        self.write_mp3(rel, clip(tone(800), quiet(600), tone(20)))
+        (self.root / "chapters").mkdir()
+        (self.root / "state").mkdir()
+        (self.root / "audiobook.json").write_text(json.dumps(
+            {"schema": 1, "quality": self.Q, "chapters": [{"stem": "c", "file": "chapters/c.json"}]}))
+        (self.root / "chapters" / "c.json").write_text(json.dumps(
+            {"schema": 1, "stem": "c", "sections": [{"type": "speech", "id": sid, "text": "Hi."}]}))
+        state = generation.empty_state()
+        state["sections"][sid] = {"audioFiles": {self.Q: rel}}
+        state["stitched"][self.Q] = "audio/c.mp3"
+        generation.save_state(self.root, "c", state)
+        ms = {"name": "T"}
+        orig = generation.audio.audio_dir
+        generation.audio.audio_dir = lambda m: self.root
+        self.addCleanup(setattr, generation.audio, "audio_dir", orig)
+        dry = generation.clean_edges(ms, "c", dry_run=True)
+        self.assertEqual(len(dry["cleaned"]), 1)
+        self.assertEqual(generation.load_state(self.root, "c")["sections"][sid]
+                         ["audioFiles"][self.Q], rel)
+        first = generation.clean_edges(ms, None)
+        st = generation.load_state(self.root, "c")
+        entry = st["sections"][sid]
+        self.assertTrue(te.is_edged(entry["audioFiles"][self.Q]))
+        self.assertEqual(entry["edges"]["raw"], rel)
+        self.assertEqual(st["stitched"], {})
+        self.assertEqual(first["cleaned"][0]["blipMs"], 20)
+        again = generation.clean_edges(ms, "c")
+        self.assertEqual((again["cleaned"], again["already"]), ([], 1))
+
+    def test_cut_off_take_is_listed_on_every_run(self) -> None:
+        sid = "b" * 32
+        rel = f"audio/{sid}.{self.Q}.mp3"
+        self.write_mp3(rel, clip(quiet(50), tone(900)))
+        (self.root / "chapters").mkdir()
+        (self.root / "audiobook.json").write_text(json.dumps(
+            {"schema": 1, "quality": self.Q, "chapters": [{"stem": "c", "file": "chapters/c.json"}]}))
+        (self.root / "chapters" / "c.json").write_text(json.dumps(
+            {"schema": 1, "stem": "c", "sections": [{"type": "speech", "id": sid, "text": "Hi."}]}))
+        state = generation.empty_state()
+        state["sections"][sid] = {"audioFiles": {self.Q: rel}}
+        generation.save_state(self.root, "c", state)
+        orig = generation.audio.audio_dir
+        generation.audio.audio_dir = lambda m: self.root
+        self.addCleanup(setattr, generation.audio, "audio_dir", orig)
+        first = generation.clean_edges({"name": "T"}, "c")
+        again = generation.clean_edges({"name": "T"}, "c")
+        self.assertEqual([x["id"] for x in first["sounding"]], [sid])
+        self.assertEqual([x["id"] for x in again["sounding"]], [sid])
+
+    def test_cleaning_failure_keeps_the_paid_take(self) -> None:
+        from unittest import mock
+        with mock.patch.object(te.os, "replace", side_effect=OSError("disk")):
+            rel = f"audio/cc.{self.Q}.mp3"
+            self.write_mp3(rel, clip(tone(500), quiet(400), tone(20)))
+            with self.assertRaises(OSError):
+                te.clean_take(self.ffmpeg, self.root, rel, self.Q)
+        self.assertEqual(sorted(p.name for p in (self.root / "audio").iterdir()),
+                         [f"cc.{self.Q}.mp3"])
+
+
+if __name__ == "__main__":
+    unittest.main()
