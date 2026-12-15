@@ -352,13 +352,119 @@ def insertions_pair_by_anchor(root: Path) -> None:
           and _state(db, harvest_id) == "written", gone)
 
 
+TWINS = ("# Twins\n\n"
+         "Kappa sees. Then more. Kappa sees again.\n\n"
+         "Twin line.\n\n"
+         "Gamma opens the middle.\n\n"
+         "Twin line.\n\n"
+         "Omega closes.\n")
+
+
+def resolve_leaves_other_additions(root: Path) -> None:
+    print("review: a resolve pairs only its own additions:")
+    db, man, ms, fake = _outside_fixture(root, "theirs-ws", ESSAY)
+    api.stage_revisions(db, man, "solo.md", [
+        {"old": "", "new": "An added sentence about gamma.",
+         "after": "Gamma opens"}], "ytlm", fake, fake)
+    api.stage_revisions(db, man, "solo.md", [
+        {"old": "", "new": "An added sentence about delta.",
+         "after": "Gamma opens"}], "harvest", fake, fake)
+    fake.edit("tab-2", "{{An added sentence about gamma.}}\n", "")
+    res = api.resolve_revisions(db, man, "solo.md", "ytlm", fake, fake)
+    local = (ms / "solo.md").read_text()
+    check("ytlm's deleted addition is declined, and harvest's similar "
+          "addition is neither claimed nor landed",
+          [r["verdict"] for r in res["revisions"]] == ["declined"]
+          and "about delta" not in local
+          and "{{An added sentence about delta.}}" in fake.tab_text(
+              "solo.md"), str(res) + local)
+
+    db, man, ms, fake = _outside_fixture(root, "inside-ws", ESSAY)
+    api.stage_revisions(db, man, "solo.md", [
+        {"old": "", "new": "Short line.", "after": "Gamma opens"}],
+        "ytlm", fake, fake)
+    api.stage_revisions(db, man, "solo.md", [
+        {"old": "", "new": "A much longer paragraph of other words, which "
+                           "quotes Short line. somewhere far along it.",
+         "after": "Alpha opens"}], "harvest", fake, fake)
+    fake.edit("tab-2", "{{Short line.}}\n", "")
+    res = api.resolve_revisions(db, man, "solo.md", "ytlm", fake, fake)
+    check("a deleted addition whose words sit only inside another "
+          "producer's open form is declined, not accepted",
+          [r["verdict"] for r in res["revisions"]] == ["declined"]
+          and "Short line." not in (ms / "solo.md").read_text(), str(res))
+
+
+def twins_and_occurrences(root: Path) -> None:
+    print("review: identical words and repeated paragraphs:")
+    db, man, ms, fake = _outside_fixture(root, "twins-ws", TWINS)
+    api.stage_revisions(db, man, "solo.md", [
+        {"old": "Twin line.", "new": "First twin, changed.",
+         "anchor_paragraph": 3},
+        {"old": "Kappa sees again.", "new": "Kappa looks again."},
+    ], "ytlm", fake, fake)
+    out = api.stage_revisions(db, man, "solo.md", [
+        {"old": "Twin line.", "new": "Second twin, changed.",
+         "anchor_paragraph": 5},
+        {"old": "Kappa sees", "new": "Kappa looks"},
+    ], "harvest", fake, fake)
+    whys = {r["new"]: why for r, why in out["failed"]}
+    tab = fake.tab_text("solo.md")
+    check("a replacement of the same words another open form replaces, in "
+          "another paragraph, is declined",
+          "replaces the same words" in whys.get("Second twin, changed.", ""),
+          str(out))
+    check("a replacement whose own occurrence is clear goes in, though a "
+          "later copy of its words sits inside an open form",
+          [w["new"] for w in out["written"]] == ["Kappa looks"]
+          and tab.startswith("# Twins\n<<Kappa sees>>{{Kappa looks}}. Then "
+                             "more. <<Kappa sees again.>>"), tab)
+
+    db, man, ms, fake = _outside_fixture(root, "repeat-ws", TWINS)
+    gdocs.push_doc(db, man, "solo.md", service=fake, docs_service=fake)
+    api.stage_revisions(db, man, "solo.md", [
+        {"old": "Omega closes.", "new": "Omega, redone."}], "ytlm",
+        fake, fake)
+    (ms / "solo.md").write_text(TWINS.replace("Gamma opens the middle.",
+                                              "Gamma, edited, opens it."))
+    out = api.stage_revisions(db, man, "solo.md", [
+        {"old": "", "new": "After the second twin.", "anchor_paragraph": 5},
+    ], "harvest", fake, fake)
+    check("in a file edited since the tab was written, a form on a "
+          "repeated paragraph is declined: which copy is meant cannot be "
+          "told",
+          not out["written"]
+          and "more than once" in out["failed"][0][1], str(out))
+
+
+def reworded_addition_pairs_closest(root: Path) -> None:
+    print("review: a reworded addition pairs with the record it reads like:")
+    db, man, ms, fake = _outside_fixture(root, "reword-ws", ESSAY)
+    out = api.stage_revisions(db, man, "solo.md", [
+        {"old": "", "new": "First added thought.", "after": "Gamma opens"},
+        {"old": "", "new": "Second, quite different, remark.",
+         "after": "Gamma opens"},
+    ], "ytlm", fake, fake)
+    first, second = (w["id"] for w in out["written"])
+    fake.edit("tab-2", "{{First added thought.}}\n", "")
+    fake.edit("tab-2", "{{Second, quite different, remark.}}",
+              "{{Second, quite different, remark, reworded.}}")
+    lone = gdocs.unpaired_forms(db, man, "solo.md", gdocs.tab_marked_markdown(
+        db, man, "solo.md", fake, fake)["marked"])
+    check("the record left alone is the deleted one, not the first at that "
+          "paragraph",
+          [r["id"] for r in lone["records"]] == [first]
+          and not lone["forms"], (lone, first, second))
+
+
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="form-anchors-"))
     for fn in (after_places_an_addition, staged_beside_open_forms,
                edited_outside_forms_holds,
                edited_locally_declines_that_paragraph,
                reconcile_names_drift, restage_after_drift,
-               insertions_pair_by_anchor):
+               insertions_pair_by_anchor, resolve_leaves_other_additions,
+               twins_and_occurrences, reworded_addition_pairs_closest):
         fn(root)
     print(f"OK — {PASSED} form-anchor checks")
 

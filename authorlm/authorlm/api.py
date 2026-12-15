@@ -5557,8 +5557,9 @@ def filter_resolve(db: Database, manuscript: dict, config: dict, file: str,
             warnings.extend(fetched["marker_warnings"])
             marked = fetched["marked"]
             if rulings:
-                marked, _order = rule_forms_in_marked(marked, written,
-                                                      rulings)
+                marked, _order = rule_forms_in_marked(
+                    marked, written, rulings,
+                    foreign_records(db, mid, rel, written))
             # An emptied green half is a decline (the filter road's
             # standing semantics), not a rewording to nothing.
             marked = restore_emptied_forms(marked, written)
@@ -6156,13 +6157,14 @@ def _rule_judgments(marked: str, written: list[dict]
 
 
 def _rule_lens_marked(marked: str, written: list[dict],
-                      rulings: dict[str, str]) -> str:
+                      rulings: dict[str, str],
+                      foreign: list[dict] = ()) -> str:
     """The Merge forms page's rulings on lens forms typed into the tab's
     text: a replacement's green half set to its ruling (`rule_forms_in_
     marked`); a judgment tag (an insertion, ruled by presence) kept on an
     acceptance and taken out, braces and all, on a decline."""
     by_id = {t["id"]: t for t in written}
-    pairs = pair_external_forms(marked, written)
+    pairs = pair_external_forms(marked, written, foreign)
     tags = {tid: text for tid, text in rulings.items()
             if tid in by_id and not (by_id[tid].get("proposed_old") or "")}
     for tid, text in tags.items():
@@ -6173,10 +6175,11 @@ def _rule_lens_marked(marked: str, written: list[dict],
                 f"be applied; nothing was landed")
         if not text.strip():
             marked = marked[:form["start"]] + marked[form["end"]:]
-            pairs = pair_external_forms(marked, written)
+            pairs = pair_external_forms(marked, written, foreign)
     rest = {tid: text for tid, text in rulings.items() if tid not in tags}
     if rest:
-        marked, _order = rule_forms_in_marked(marked, written, rest)
+        marked, _order = rule_forms_in_marked(marked, written, rest,
+                                              foreign)
     return marked
 
 
@@ -6346,18 +6349,19 @@ def lens_resolve(db: Database, manuscript: dict, config: dict, file: str,
         return final, forms, judged
 
     tab_final = None
+    foreign = foreign_records(db, mid, rel, written) if rulings else []
     if rulings:
         # The page's words land in the file; the in-place clear below
         # keeps the tab's own green halves, so the tab is then recorded
         # as reading THOSE (each kept ruling read as the tab holds it),
         # and the caller's push brings it up to the file.
-        held = pair_external_forms(fetched["marked"], written)
+        held = pair_external_forms(fetched["marked"], written, foreign)
         as_tab = {tid: (held[tid]["new"] if text.strip() and tid in held
                         else text) for tid, text in rulings.items()}
         tab_final = settle(_rule_lens_marked(fetched["marked"], written,
-                                             as_tab))[0]
+                                             as_tab, foreign))[0]
     final, forms, judged = settle(
-        _rule_lens_marked(fetched["marked"], written, rulings)
+        _rule_lens_marked(fetched["marked"], written, rulings, foreign)
         if rulings else fetched["marked"])
     landed = _door_final_text(rel, fetched, final, path, "lens resolve")
     _apply_judgment_rulings(db, mid, judged, LENS_EVIDENCE)
@@ -7093,17 +7097,39 @@ def _pair_insert_forms(forms: list[dict], inserts: list[dict]
     return pairs
 
 
-def pair_external_forms(marked: str, threads: list[dict]) -> dict[str, dict]:
+def foreign_records(db: Database, manuscript_id: str, rel: str,
+                    threads: list[dict]) -> list[dict]:
+    """The open form records on `rel` that are not among `threads`:
+    other producers' forms in the same tab, which a pairing of `threads`
+    must leave alone (`gdocs.foreign_form_starts`)."""
+    from . import gdocs
+
+    own = {t["id"] for t in threads}
+    return [dict(r) for r in db.all(
+        "SELECT id, origin_type, proposed_old, proposed_new, metadata "
+        "FROM doc_threads WHERE manuscript_id = ? AND file = ? AND state IN "
+        f"({','.join('?' * len(gdocs.FORM_RECORD_STATES))}) "
+        "ORDER BY created_at, id",
+        (manuscript_id, rel, *gdocs.FORM_RECORD_STATES))
+        if r["id"] not in own]
+
+
+def pair_external_forms(marked: str, threads: list[dict],
+                        foreign: list[dict] = ()) -> dict[str, dict]:
     """thread id → the form in `marked` (a tab's text with its forms
     intact) that the thread staged, as `form_grammar.pending_forms` gives
     it ({kind, old, new, start, end}). A replacement is its first
     unclaimed `<<old>>{{…}}` with the thread's old half; an addition is
     paired as `revise resolve` pairs it. A thread whose form is not in
     the tab (taken out by hand, or an addition emptied) is absent.
-    Threads are taken in the order given (staging order)."""
-    from .gdocs import rendered_text
+    Threads are taken in the order given (staging order). Forms that
+    belong to `foreign` records (another producer's, `foreign_records`)
+    are never paired to `threads`."""
+    from .gdocs import foreign_form_starts, rendered_text
 
-    forms = form_grammar.pending_forms(marked)
+    theirs = foreign_form_starts(marked, threads, list(foreign))
+    forms = [f for f in form_grammar.pending_forms(marked)
+             if f["start"] not in theirs]
     pairs: dict[str, dict] = {}
     taken: set[int] = set()
     # The exact old half first; then the same text as the Doc renders it,
@@ -7127,7 +7153,8 @@ def pair_external_forms(marked: str, threads: list[dict]) -> dict[str, dict]:
 
 
 def rule_forms_in_marked(marked: str, threads: list[dict],
-                         rulings: dict[str, str]
+                         rulings: dict[str, str],
+                         foreign: list[dict] = ()
                          ) -> tuple[str, dict[str, int]]:
     """`marked` with each ruled form's green half set to its ruling, as
     the author would type it in the tab: the text to land (an edit, or
@@ -7138,10 +7165,14 @@ def rule_forms_in_marked(marked: str, threads: list[dict],
     Also returns, for each ruled addition that is not declined, its place
     among the tab's own-line additions (0-based, document order): its
     pairing is known, so a heavy rewording is not mistaken for a new
-    paragraph and declined (`_rule_external_marked`)."""
-    pairs = pair_external_forms(marked, threads)
+    paragraph and declined (`_rule_external_marked`). The place is
+    counted among the additions not owned by `foreign` records."""
+    from .gdocs import foreign_form_starts
+
+    pairs = pair_external_forms(marked, threads, foreign)
+    theirs = foreign_form_starts(marked, threads, list(foreign))
     inserts = [f["start"] for f in form_grammar.pending_forms(marked)
-               if f["kind"] == "insert"]
+               if f["kind"] == "insert" and f["start"] not in theirs]
     order = {tid: inserts.index(pairs[tid]["start"]) for tid, text
              in rulings.items() if tid in pairs and text.strip()
              and pairs[tid]["kind"] == "insert"}
@@ -7194,7 +7225,8 @@ def restore_emptied_forms(marked: str, replaces: list[dict]) -> str:
 
 def _rule_external_marked(marked: str, replaces: list[dict],
                           inserts: list[dict],
-                          known: dict[str, int] | None = None
+                          known: dict[str, int] | None = None,
+                          foreign: list[dict] = ()
                           ) -> tuple[str, dict]:
     """The part of an outside caller's resolve that the shared settle
     steps do not cover, done on the marked text BEFORE they run.
@@ -7211,15 +7243,25 @@ def _rule_external_marked(marked: str, replaces: list[dict],
     shared steps read them as the old text restored — a decline — and
     not as a rewording to nothing, or as stray markers.
 
+    Another producer's forms (`foreign` records) are never paired with
+    these additions, and an addition whose form is gone counts as kept
+    only when its words stand in the tab's own text, not inside another
+    open form.
+
     Returns (marked, {thread id: (verdict, final)}) for the additions
     alone; the replacements are still forms, or plain old text, in the
     returned marked text."""
+    from .gdocs import foreign_form_starts
+
     def flat(s: str) -> str:
         return " ".join(s.split())
 
     marked = restore_emptied_forms(marked, replaces)
 
-    forms = [f for f in form_grammar.pending_forms(marked) if f["kind"] == "insert"]
+    theirs = foreign_form_starts(marked, list(replaces) + list(inserts),
+                                 list(foreign))
+    forms = [f for f in form_grammar.pending_forms(marked)
+             if f["kind"] == "insert" and f["start"] not in theirs]
     # `known`: additions already paired by their place (a ruling made off
     # the tab, `rule_forms_in_marked`); the rest are paired by text.
     pairs = {tid: forms[i] for tid, i in (known or {}).items()
@@ -7234,11 +7276,14 @@ def _rule_external_marked(marked: str, replaces: list[dict],
               if not f["new"].strip()]
     for start, end, replacement in sorted(edits, reverse=True):
         marked = marked[:start] + replacement + marked[end:]
+    # The tab's own text: every form still standing (another producer's)
+    # read as its old half, its additions dropped.
+    plain = flat(form_grammar.strip_pending(marked)[0])
     ruled: dict[str, tuple[str, str | None]] = {}
     for t in inserts:
         form = pairs.get(t["id"])
         if form is None:
-            kept = flat(t["proposed_new"]) in flat(marked)
+            kept = flat(t["proposed_new"]) in plain
             ruled[t["id"]] = ("accepted", None) if kept else ("declined",
                                                               None)
         elif form["new"] == t["proposed_new"]:
@@ -7359,14 +7404,17 @@ def resolve_revisions(db: Database, manuscript: dict, file: str,
 
     replaces = [t for t in written if t["proposed_old"]]
     inserts = [t for t in written if not t["proposed_old"]]
+    foreign = foreign_records(db, mid, rel, written)
     marked, known = fetched["marked"], None
     if rulings:
         try:
-            marked, known = rule_forms_in_marked(marked, written, rulings)
+            marked, known = rule_forms_in_marked(marked, written, rulings,
+                                                 foreign)
         except ValueError as err:
             result["warnings"].append(str(err))
             return result
-    marked, ruled = _rule_external_marked(marked, replaces, inserts, known)
+    marked, ruled = _rule_external_marked(marked, replaces, inserts, known,
+                                          foreign)
     final, forms = passes.final_text_from_marked(
         marked, written=replaces, kinds=("replace",))
     # Whatever is still a form now is somebody else's. A replacement has

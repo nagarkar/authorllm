@@ -4572,7 +4572,9 @@ def _revise_rulings(db, manuscript, file, origin, service, docs_service):
     if not threads:
         return None
     view = _gd.doc_three_way(db, manuscript, rel, service, docs_service)
-    pairs = api.pair_external_forms(view.get("tab") or "", threads)
+    pairs = api.pair_external_forms(
+        view.get("tab") or "", threads,
+        api.foreign_records(db, manuscript["id"], rel, threads))
     rulings, open_forms, moved = {}, [], []
     for t in threads:
         if t["id"] not in pairs:

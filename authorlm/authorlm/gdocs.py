@@ -1939,67 +1939,107 @@ def insertion_form_anchor(marked: str, start: int) -> str:
     return ""
 
 
+def pair_forms(records: list[dict], marked: str) -> dict[str, dict]:
+    """record id → its form in `marked` (a tab's text with its forms
+    intact), for open form records of one file, whoever staged them.
+
+    A replacement pairs on its old half (exactly, then as the Doc
+    renders it), first unclaimed form first. An addition pairs on the
+    paragraph it follows: its `anchor_text` against the paragraph above
+    the form (`insertion_form_anchor`). Exact new text is matched before
+    any rewording, across every record: first at the same anchor, then
+    anywhere (an anchor that moved); only then does a reworded form
+    pair, with the record at its anchor whose text reads closest. A
+    record staged before anchors were kept pairs by count, first with
+    first, last of all."""
+    from . import lint
+
+    def meta_of(r: dict) -> dict:
+        if "meta" in r:
+            return r["meta"] or {}
+        return loads(r.get("metadata"), {}) or {}
+
+    forms = form_grammar.pending_forms(marked or "")
+    pairs: dict[str, dict] = {}
+    taken: set[int] = set()
+    replaces = [r for r in records if r.get("proposed_old")]
+    for same in (lambda a, b: a == b,
+                 lambda a, b: rendered_text(a) == rendered_text(b)):
+        for r in replaces:
+            if r["id"] in pairs:
+                continue
+            hit = next((f for f in forms if f["kind"] == "replace"
+                        and f["start"] not in taken
+                        and same(f["old"], r["proposed_old"])), None)
+            if hit is not None:
+                taken.add(hit["start"])
+                pairs[r["id"]] = hit
+
+    inserts = [r for r in records if not r.get("proposed_old")]
+    anchored = [r for r in inserts if "anchor_text" in meta_of(r)]
+    legacy = [r for r in inserts if "anchor_text" not in meta_of(r)]
+    free = [f for f in forms if f["kind"] == "insert"]
+    above = {f["start"]: insertion_form_anchor(marked, f["start"])
+             for f in free}
+
+    def claim(f: dict, r: dict) -> None:
+        pairs[r["id"]] = f
+        free.remove(f)
+
+    def open_at(f: dict, same_anchor: bool) -> list[dict]:
+        return [r for r in anchored if r["id"] not in pairs and (
+            not same_anchor
+            or meta_of(r)["anchor_text"] == above[f["start"]])]
+
+    for same_anchor in (True, False):       # exact text first
+        for f in list(free):
+            hit = next((r for r in open_at(f, same_anchor)
+                        if r["proposed_new"] == f["new"]), None)
+            if hit is not None:
+                claim(f, hit)
+    for f in list(free):                    # then the closest rewording
+        group = open_at(f, True)
+        if not group:
+            continue
+        k, _ = lint.closest_by_ratio(
+            f["new"], [r["proposed_new"] or "" for r in group],
+            lambda t: " ".join(t.split()))
+        claim(f, group[k if k is not None else 0])
+    for f in list(free):                    # legacy records: by count
+        hit = next((r for r in legacy if r["id"] not in pairs), None)
+        if hit is not None:
+            claim(f, hit)
+    return pairs
+
+
+def foreign_form_starts(marked: str, own: list[dict],
+                        foreign: list[dict]) -> set[int]:
+    """Where in `marked` the forms of `foreign` records sit, when every
+    record of the file is paired at once (`pair_forms`): the forms one
+    producer's resolve or ruling must leave alone."""
+    if not foreign:
+        return set()
+    ids = {r["id"] for r in foreign}
+    return {f["start"] for rid, f in pair_forms(
+        list(own) + list(foreign), marked).items() if rid in ids}
+
+
 def unpaired_forms(db: Database, manuscript: dict, relpath: str,
                    marked: str) -> dict:
     """The halves of `relpath`'s forms that lost their partner, read from
     the tab's marked markdown `marked`: {"forms": [form...] in the tab
     with no open record, "records": [row...] open with no form in the
-    tab}. A replacement pairs on its old half, which the author never
-    edits and the export gives back byte for byte. An insertion has no
-    old half and the author may reword its new one, so it pairs on the
-    paragraph it follows: the record's `anchor_text` against the
-    paragraph above the form in the tab (the same new text first, when
-    several sit after one paragraph). A record whose anchor no longer
-    reads so pairs on its new text; a record staged before anchors were
-    kept pairs by count, first with first, as before."""
+    tab}. Pairing is `pair_forms`: a replacement on its old half, an
+    addition on the paragraph it follows and its text."""
     rest = _open_form_records(db, manuscript, relpath)
-    forms = form_grammar.pending_forms(marked or "")
-    lone_forms = []
-    inserts = []
-    for f in forms:
-        if f["kind"] == "replace":
-            hit = next((r for r in rest if (r["proposed_old"] or "")
-                        == f["old"]), None)
-            if hit is None:
-                lone_forms.append(f)
-            else:
-                rest.remove(hit)
-        else:
-            inserts.append(f)
-
-    def anchored(r: dict) -> bool:
-        return not r["proposed_old"] and "anchor_text" in r["meta"]
-
-    left = []
-    for f in inserts:                   # by the paragraph it follows
-        above = insertion_form_anchor(marked, f["start"])
-        at = [r for r in rest
-              if anchored(r) and r["meta"]["anchor_text"] == above]
-        hit = next((r for r in at if r["proposed_new"] == f["new"]),
-                   at[0] if at else None)
-        if hit is None:
-            left.append(f)
-        else:
-            rest.remove(hit)
-    still = []
-    for f in left:                      # an anchor that moved: by text
-        hit = next((r for r in rest if anchored(r)
-                    and r["proposed_new"] == f["new"]), None)
-        if hit is None:
-            still.append(f)
-        else:
-            rest.remove(hit)
-    for f in still:                     # legacy records: by count
-        hit = next((r for r in rest if not r["proposed_old"]
-                    and not anchored(r)), None)
-        if hit is None:
-            lone_forms.append(f)
-        else:
-            rest.remove(hit)
-    lone_forms.sort(key=lambda f: f["start"])
-    for r in rest:
+    pairs = pair_forms(rest, marked or "")
+    used = {f["start"] for f in pairs.values()}
+    lone_forms = [f for f in form_grammar.pending_forms(marked or "")
+                  if f["start"] not in used]
+    records = [r for r in rest if r["id"] not in pairs]
+    for r in records:
         r.pop("meta", None)
-    return {"forms": lone_forms, "records": rest}
+    return {"forms": lone_forms, "records": records}
 
 
 def in_place_view(db: Database, manuscript: dict, relpath: str,
@@ -2049,19 +2089,41 @@ def in_place_view(db: Database, manuscript: dict, relpath: str,
     local = _paragraphs(local_text)
     cores = [paragraph_core(p) for p in local]
     to_tab: dict[int, int] = {}
-    matcher = difflib.SequenceMatcher(None, cores, [p for _, p in plain],
-                                      autojunk=False)
-    for block in matcher.get_matching_blocks():
-        for j in range(block.size):
-            if cores[block.a + j]:
+    ambiguous: set[int] = set()
+    words = [p for _, p in plain]
+    if [c for c in cores if c] == words:
+        # Level (`unchanged`): the file's paragraphs ARE the tab's, in
+        # order, so each maps to its own place and no copy is a guess.
+        ks = iter(k for k, _ in plain)
+        to_tab = {i: next(ks) for i, c in enumerate(cores, 1) if c}
+    else:
+        # The file moved since the tab was written (`local_ahead`): line
+        # the two up, and leave unmapped any paragraph whose words occur
+        # more than once, since which copy in the tab it is cannot be
+        # told from an alignment.
+        from collections import Counter
+
+        seen = Counter(c for c in cores if c) + Counter(words)
+        matcher = difflib.SequenceMatcher(None, cores, words,
+                                          autojunk=False)
+        for block in matcher.get_matching_blocks():
+            for j in range(block.size):
+                core = cores[block.a + j]
+                if not core:
+                    continue
+                if seen[core] > 2:
+                    ambiguous.add(block.a + j + 1)
+                    continue
                 to_tab[block.a + j + 1] = plain[block.b + j][0]
+        ambiguous.update(i for i, c in enumerate(cores, 1)
+                         if c and seen[c] > 2 and i not in to_tab)
     forms_at = {}
     for k, p in enumerate(tab, 1):
         found = form_grammar.pending_forms(p)
         if found:
             forms_at[k] = found
     return {"paragraphs": tab, "to_tab": to_tab, "forms_at": forms_at,
-            "marked": marked, "state": state}
+            "ambiguous": ambiguous, "marked": marked, "state": state}
 
 
 def form_collision(view: dict, kind: str, local_n: int,
@@ -2071,10 +2133,35 @@ def form_collision(view: dict, kind: str, local_n: int,
     its old text overlaps an open form there; an insertion when the
     paragraph it follows holds an open form, since it cannot then be
     found plainly in the tab. Either is also held when its paragraph
-    was edited locally and the tab still has the old wording."""
+    was edited locally and the tab still has the old wording, or when
+    its words repeat in a file edited since the tab was written (which
+    copy is meant cannot be told). A replacement is held too when
+    another open form anywhere in the tab replaces the very same words:
+    two such forms could not be told apart when they are paired back to
+    their records. Only the occurrence the writer marks (the first in
+    its paragraph) is checked for overlap."""
     if local_n == 0:
         return None
+
+    def named(f: dict) -> str:
+        return "«" + (f["old"] or f["new"])[:60] + "»"
+
+    if kind == "replace":
+        for forms_here in view["forms_at"].values():
+            twin = next((f for f in forms_here if f["kind"] == "replace"
+                         and rendered_text(f["old"]) == rendered_text(old)),
+                        None)
+            if twin is not None:
+                return (f"another open form in the tab replaces the same "
+                        f"words ({named(twin)}); two open forms on the same "
+                        f"words cannot be told apart, so stage it again "
+                        f"once that form is resolved")
     m = view["to_tab"].get(local_n)
+    if m is None and local_n in view.get("ambiguous", ()):
+        return ("its paragraph's words occur more than once and the file "
+                "was edited since the tab was written, so which copy in "
+                "the tab is meant cannot be told; it can go in after the "
+                "tab's open forms are resolved and the file is pushed")
     if m is None:
         return ("its paragraph was edited in the file since the tab was "
                 "written, and the tab still shows the old wording; it can "
@@ -2084,26 +2171,19 @@ def form_collision(view: dict, kind: str, local_n: int,
     if not forms:
         return None
     para = view["paragraphs"][m - 1]
-
-    def named(f: dict) -> str:
-        return "«" + (f["old"] or f["new"])[:60] + "»"
-
     if kind == "insert":
         return (f"the paragraph it follows holds an open form in the tab "
                 f"({named(forms[0])}), so it cannot be found plainly there; "
                 f"stage it again once that form is resolved")
-    spans = [(f["start"], f["end"]) for f in forms]
-    at, clear = para.find(old), False
-    while at >= 0:
-        hit = next((f for f, (a, b) in zip(forms, spans)
-                    if at < b and a < at + len(old)), None)
-        if hit is not None:
-            return (f"overlaps an open form in the tab ({named(hit)}); "
-                    f"stage it again once that form is resolved")
-        clear = True
-        at = para.find(old, at + 1)
-    if not clear:
-        return (f"overlaps an open form in the tab ({named(forms[0])}); "
+    # The writer marks the FIRST occurrence in the paragraph (see
+    # `_occurrence`): that one must be clear of every form; a later copy
+    # inside a form does not matter.
+    at = para.find(old)
+    hit = forms[0] if at < 0 else next(
+        (f for f in forms if at < f["end"] and f["start"] < at + len(old)),
+        None)
+    if hit is not None:
+        return (f"overlaps an open form in the tab ({named(hit)}); "
                 f"stage it again once that form is resolved")
     return None
 

@@ -365,7 +365,10 @@ def listing(db: Database, manuscript: dict, service, docs_service) -> dict:
         marked = entry.get("marked")
         # Paired in staging order (the pairing depends on it), shown in
         # the tab's order; the sort is stable, so unfound forms keep theirs.
-        pairs = api.pair_external_forms(marked, threads) if marked else {}
+        pairs = (api.pair_external_forms(
+            marked, threads,
+            api.foreign_records(db, manuscript["id"], rel, threads))
+            if marked else {})
         threads = sorted(threads, key=lambda t: (
             t["id"] not in pairs, pairs.get(t["id"], {}).get("start", 0)))
         path = root / rel
@@ -656,7 +659,9 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
                     f"the two sides under Conflicts.",
                     diff=_diff_sides(view))
 
-    pairs = api.pair_external_forms(view["tab"], threads)
+    pairs = api.pair_external_forms(
+        view["tab"], threads,
+        api.foreign_records(db, manuscript["id"], rel, threads))
     undecided = [t for t in threads if t["id"] in pairs and not ruling_of(t)]
     if undecided:
         return stop("undecided",
