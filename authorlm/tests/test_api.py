@@ -6623,8 +6623,8 @@ def check_read_manuscript(root: Path, FakeGoogle) -> None:
 def check_stage_revisions(root: Path, FakeGoogle) -> None:
     """`api.stage_revisions` (issue #129): an outside caller's
     replacements and additions go into a tab as pending forms, under
-    their own origin, with the standing hold on a tab that already has
-    forms out reported and not raised. Own workspace, own FakeGoogle."""
+    their own origin, and new ones marked beside a tab's open forms. Own
+    workspace, own FakeGoogle."""
     from authorlm import docs as docs_mod
     from authorlm.gdocs import doc_status, forms_pending
 
@@ -6696,17 +6696,20 @@ def check_stage_revisions(root: Path, FakeGoogle) -> None:
         [{"old": "First settled paragraph.", "new": "First, redone."},
          {"old": "", "new": "One more.", "anchor_paragraph": 2}],
         "ytlm", stub, stub)
-    check("staging onto a file with open forms writes nothing and hands "
-          "every revision back in `failed`, with the reason — reported, "
-          "not raised",
-          again["written"] == [] and len(again["failed"]) == 2
-          and again["failed"][0][0]["new"] == "First, redone."
-          and all("takes no new ones" in why and "3 unresolved external"
-                  in why for _, why in again["failed"])
-          and tab("topic.md") == tab_before
+    text = tab("topic.md")
+    check("staging onto a file with open forms marks the new ones beside "
+          "them, leaving the open forms as they were",
+          again["in_place"] and len(again["written"]) == 2
+          and not again["failed"]
+          and "<<First settled paragraph.>>{{First, redone.}}" in text
+          and ("<<Second settled paragraph.>>"
+               "{{Second paragraph, as the new video has it.}}") in text
+          and text.index("{{One more.}}") < text.index("<<Second settled")
+          and len(text) > len(tab_before)
           and db.one("SELECT COUNT(*) AS n FROM doc_threads WHERE "
-                     "manuscript_id = ?", (mid,))["n"] == 3
-          and "tab=" in again["url"], str(again))
+                     "manuscript_id = ? AND state = 'written'",
+                     (mid,))["n"] == 5
+          and "tab=" in again["url"], str(again) + text)
 
     # A new file, added with docs.add_doc, has no tab yet: the writer's
     # own levelling push makes it, and the tab arrives as additions.

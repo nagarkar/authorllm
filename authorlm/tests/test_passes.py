@@ -5288,10 +5288,12 @@ def _an_outside_caller_resolves_one_tab(root: Path) -> None:
         db, manuscript, "solo.md",
         [{"old": "Omega closes.", "new": "Omega, redone."}],
         "ytlm", fake, fake)
-    check("...and that tab still takes no new revisions while the "
-          "others' forms are out",
-          not held["written"] and "takes no new ones" in held["failed"][0][1],
-          str(held))
+    check("...and that tab takes new revisions beside the others' open "
+          "forms, which stay as they are",
+          held["in_place"] and len(held["written"]) == 1
+          and "<<Omega closes.>>{{Omega, redone.}}" in fake.tab_text("solo.md")
+          and "<<Gamma is to be reworded.>>{{Gamma, the critic's way.}}"
+          in fake.tab_text("solo.md"), str(held))
 
     # --- a two-sided edit lands nothing ---------------------------------
     db, manuscript, ms, fake = _outside_fixture(root, "outside-conflict-ws")

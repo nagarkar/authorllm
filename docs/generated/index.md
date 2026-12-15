@@ -1176,6 +1176,12 @@ The shared filter library: `authorlm/library/filters/` is read in place by every
 
 footnote_prefixes must stay injective when nested paths share a stem.
 
+## `tests.test_form_anchors`
+
+`authorlm/tests/test_form_anchors.py`
+
+Forms found by their words, staged beside other forms, and reconciled (`api.stage_revisions`, `gdocs.in_place_view`, `gdocs.unpaired_forms`, `gdocs.reconcile_forms`, `revise reconcile`).
+
 ## `tests.test_form_marks`
 
 `authorlm/tests/test_form_marks.py`

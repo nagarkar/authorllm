@@ -6700,19 +6700,26 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
     The local file is not changed; nothing lands until
     `resolve_revisions`.
 
-    Each revision is `{old, new, note, anchor_paragraph}`:
+    Each revision is `{old, new, note, after, anchor_paragraph}`:
 
     - `old` non-empty: a REPLACEMENT of that exact text, which must sit
       inside one paragraph of the file. `anchor_paragraph` (1-based,
       into the file's blank-line-separated paragraphs, headings
       included) names the paragraph; omitted, the text must occur in
       exactly one.
-    - `old == ""`: an ADDITION, a paragraph of its own after paragraph
-      `anchor_paragraph`. Additions at one anchor read in the tab in the
-      order given. 0 is the start of the tab and is taken only for a
-      file with no paragraphs yet: the shared writer puts a head
-      insertion on the first paragraph's own line, so on a file that
-      has text the addition goes after paragraph 1 or later.
+    - `old == ""`: an ADDITION, a paragraph of its own after the
+      paragraph that contains `after` (some of its words, found in
+      exactly one paragraph; `anchor_paragraph` picks one when they are
+      in several). `anchor_paragraph` alone still works, as the number
+      of the paragraph it follows. Either way the record keeps the
+      paragraph's WORDS (`anchor_text`) and the heading above it
+      (`anchor_heading`), never only a number, so the form can be found
+      again and checked (`gdocs.reconcile_forms`). Additions at one
+      anchor read in the tab in the order given. Paragraph 0 is the
+      start of the tab and is taken only for a file with no paragraphs
+      yet: the shared writer puts a head insertion on the first
+      paragraph's own line, so on a file that has text the addition goes
+      after paragraph 1 or later.
     - `new` is one paragraph on one line, free of the reserved markers.
     - `note` is the one-line why, kept on the thread.
 
@@ -6720,11 +6727,20 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
     `origin_type='external'` rows with the name in their metadata.
 
     What is held, and how it is said. A revision that cannot be staged
-    is returned in `failed` with its reason and the rest go ahead. A tab
-    that still has ANY producer's forms out takes no new ones — the
-    standing rule, here as a report and not an exception: every revision
-    comes back in `failed`. The same for a file that is mid-rewrite,
-    marked, or in conflict with its tab. Only an unknown file raises.
+    is returned in `failed` with its reason and the rest go ahead.
+
+    A tab that already has forms out (any producer's) takes new ones
+    beside them, marked in place (`gdocs.in_place_view`): no levelling
+    push, which would wipe the open forms, and no pull, which would
+    bring their markers home. A revision is declined only when it
+    collides (`gdocs.form_collision`): a replacement whose old text
+    overlaps an open form, or an addition whose paragraph holds one, or
+    either on a paragraph edited locally since the tab was written.
+    When the tab was edited outside its forms, nothing can go in beside
+    them (that edit must come home through the forms' resolve first):
+    every revision comes back in `failed`, naming the resolve verbs.
+    The same for a file that is mid-rewrite or marked. Only an unknown
+    file raises.
 
     A file with no tab yet (new, from `docs.add_doc`) gets its tab from
     the writer's own levelling push, so a new tab can arrive as a
@@ -6734,9 +6750,10 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
     the old halves are read from the file.
 
     Returns {"file", "origin", "written": [{"id", "index", "old", "new",
-    "note", "anchor_paragraph"}], "failed": [(revision, reason)], "url",
-    "warnings"} — `index` is the revision's place in the list handed
-    in, `failed` carries the caller's own dicts."""
+    "note", "anchor_paragraph", "anchor_text"}], "failed": [(revision,
+    reason)], "url", "warnings", "in_place"} — `index` is the revision's
+    place in the list handed in, `failed` carries the caller's own
+    dicts, `in_place` says the forms went in beside open ones."""
     from . import gdocs
     from .revisions import _paragraphs
 
@@ -6748,7 +6765,8 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
     path = Path(manuscript["path"]) / rel
     revisions = list(revisions or [])
     result: dict = {"file": rel, "origin": origin, "written": [],
-                    "failed": [], "url": None, "warnings": []}
+                    "failed": [], "url": None, "warnings": [],
+                    "in_place": False}
 
     def tab_link() -> str | None:
         links = gdocs.doc_status(db, manuscript)
@@ -6774,19 +6792,16 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
     if owner_only:
         return held(owner_only)
     pending = gdocs.forms_pending(db, mid, rel)
-    if pending:
-        n = db.one(
-            "SELECT COUNT(*) AS n FROM doc_threads WHERE manuscript_id = ? "
-            "AND file = ? AND state = 'written'", (mid, rel))["n"]
-        return held(
-            f"{rel}'s tab still carries {n} unresolved {pending} form(s) — "
-            f"a tab with open revisions takes no new ones until they are "
-            f"resolved")
-    try:
-        pulled = gdocs.level_from_doc(db, manuscript, rel, service,
-                                      docs_service)
-    except LookupError as err:
-        return held(str(err))
+    # A tab with forms out is neither pulled (the pull would bring the
+    # forms' markers into the file) nor levelled by a push (it would
+    # wipe them): the new forms are marked beside them, below.
+    pulled = None
+    if not pending:
+        try:
+            pulled = gdocs.level_from_doc(db, manuscript, rel, service,
+                                          docs_service)
+        except LookupError as err:
+            return held(str(err))
     if pulled is not None:
         if rel in pulled.get("changed", []):
             with contextlib.redirect_stdout(io.StringIO()):
@@ -6801,6 +6816,13 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
     if staging.is_marked(text):
         return held(f"{rel} carries pending forms on disk (mid-settle)")
     paragraphs = _paragraphs(text)
+    view = None
+    if pending:
+        try:
+            view = gdocs.in_place_view(db, manuscript, rel, text, service,
+                                       docs_service)
+        except LookupError as err:
+            return held(f"{err} — {_resolve_verbs(db, mid, rel)}")
 
     rows: list[tuple[int, dict, dict]] = []      # (index, revision, thread)
     claimed: dict[int, list[str]] = {}
@@ -6812,6 +6834,7 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
         old = rev.get("old") or ""
         new = (rev.get("new") or "").strip("\n")
         anchor = rev.get("anchor_paragraph")
+        after = rev.get("after")
         why = None
         try:
             form_grammar.assert_no_pending_markers(old, new)
@@ -6826,9 +6849,27 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
         if why is None and anchor is not None and (
                 isinstance(anchor, bool) or not isinstance(anchor, int)):
             why = "anchor_paragraph is a whole number"
-        if why is None and old == "":
+        if why is None and after is not None and not (
+                isinstance(after, str) and after.strip()):
+            why = "after is some words of the paragraph an addition follows"
+        if why is None and after is not None and old:
+            why = ("after is for an addition; a replacement is found by "
+                   "its old text")
+        if why is None and old == "" and after is not None:
+            hits = [n for n, p in enumerate(paragraphs, 1) if after in p]
+            if anchor is not None and len(hits) > 1:
+                hits = [n for n in hits if n == anchor] or hits
+            if not hits:
+                why = "after text not found in any paragraph of the file"
+            elif len(hits) > 1:
+                why = (f"after text occurs in paragraphs "
+                       f"{', '.join(map(str, hits))} — quote more of the "
+                       f"paragraph, or name one with anchor_paragraph")
+            else:
+                anchor = hits[0]
+        elif why is None and old == "":
             if anchor is None:
-                why = "an addition names the paragraph it follows"
+                why = "an addition names the paragraph it follows (after)"
             elif not 0 <= anchor <= len(paragraphs):
                 why = (f"anchor paragraph {anchor} out of range — the "
                        f"file has {len(paragraphs)}")
@@ -6857,6 +6898,15 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
                                    for o in claimed.get(anchor, [])):
                 why = (f"overlaps another revision of paragraph {anchor} "
                        f"in this batch")
+        anchor_text = None
+        if why is None and old == "":
+            at, anchor_text = gdocs._insertion_anchor(paragraphs, anchor)
+            heading = gdocs.heading_above(paragraphs, at)
+        elif why is None:
+            at, heading = anchor, gdocs.heading_above(paragraphs, anchor)
+        if why is None and view is not None:
+            why = gdocs.form_collision(view, "replace" if old else "insert",
+                                       at, old)
         if why is not None:
             result["failed"].append((rev, why))
             continue
@@ -6865,8 +6915,10 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
         row = ko_fields("dt")
         meta = loads(row.get("metadata"), {}) or {}
         meta.update(kind="replace" if old else "insert",
-                    anchor_paragraph=anchor, original_new=new,
-                    origin=origin, index=index)
+                    anchor_paragraph=anchor, anchor_heading=heading,
+                    original_new=new, origin=origin, index=index)
+        if not old:
+            meta["anchor_text"] = anchor_text
         row.update(
             manuscript_id=mid, origin_type=EXTERNAL_ORIGIN,
             origin_id=f"{origin}:{rel}:{row['id']}", file=rel,
@@ -6888,7 +6940,8 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
                + [t for _, _, t in reversed(rows) if not t["proposed_old"]])
     try:
         wrote = gdocs.write_pending_forms(db, manuscript, rel, threads,
-                                          service, docs_service)
+                                          service, docs_service,
+                                          in_place=view)
     except Exception as err:
         for _, _, t in rows:
             db.update("doc_threads", t["id"], {"state": "withdrawn"})
@@ -6906,7 +6959,8 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
             result["written"].append({
                 "id": t["id"], "index": index, "old": t["proposed_old"],
                 "new": t["proposed_new"], "note": t["note"],
-                "anchor_paragraph": meta["anchor_paragraph"]})
+                "anchor_paragraph": meta["anchor_paragraph"],
+                "anchor_text": meta.get("anchor_text")})
         else:
             db.update("doc_threads", t["id"], {"state": "withdrawn"})
             result["failed"].append(
@@ -6917,8 +6971,47 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
                             if t["id"] not in written_ids],
                            service, docs_service, result)
     result["url"] = wrote["url"]
+    result["in_place"] = view is not None
     result["warnings"] += _held_warnings(rel, wrote.get("level") or {})
     return result
+
+
+def _resolve_verbs(db: Database, manuscript_id: str, rel: str) -> str:
+    """The verbs that resolve `rel`'s open forms, one per producer, said
+    for a held stage."""
+    from . import gdocs
+
+    verbs = []
+    for r in db.all(
+            "SELECT origin_type, metadata FROM doc_threads WHERE "
+            "manuscript_id = ? AND file = ? AND state = 'written' "
+            "ORDER BY created_at, id", (manuscript_id, rel)):
+        if r["origin_type"] == EXTERNAL_ORIGIN:
+            name = (loads(r["metadata"], {}) or {}).get("origin") or "?"
+            verb = f"revise resolve {rel} --origin {name}"
+        else:
+            verb = gdocs._SETTLE_REMEDY.get(
+                r["origin_type"], f"the {r['origin_type']} resolve "
+                                  "for {file}").format(file=rel)
+        if verb not in verbs:
+            verbs.append(verb)
+    return "open forms: " + "; ".join(f"'{v}'" for v in verbs)
+
+
+def reconcile_revisions(db: Database, manuscript: dict, file: str,
+                        service, docs_service,
+                        origin: str | None = None) -> dict:
+    """`gdocs.reconcile_forms` for one file: its tab read back, set
+    against its records and the local file. Changes nothing."""
+    from . import gdocs
+
+    rel = _resolve_relpath(manuscript, file)
+    marked = gdocs.tab_marked_markdown(db, manuscript, rel, service,
+                                       docs_service).get("marked") or ""
+    path = Path(manuscript["path"]) / rel
+    local = path.read_text(encoding="utf-8") if path.exists() else ""
+    return gdocs.reconcile_forms(db, manuscript, rel, marked, local,
+                                 origin=(origin or "").strip() or None)
 
 
 def _pair_failed_forms(db: Database, manuscript: dict, rel: str,
@@ -7494,7 +7587,8 @@ def outstanding_revisions(db: Database, manuscript: dict,
 
 
 def withdraw_revisions(db: Database, manuscript: dict, file: str,
-                       origin: str, service, docs_service) -> list[dict]:
+                       origin: str, service, docs_service,
+                       ids=None) -> list[dict]:
     """Take back every revision `origin` has out on `file`, form and
     record together (nagarkar/authorllm#639): each form is taken out of
     the tab in place, keeping the old text (no rebuild, so no margin
@@ -7505,12 +7599,21 @@ def withdraw_revisions(db: Database, manuscript: dict, file: str,
     withdrawn, in staging order (`[]` when none). Another producer's
     threads and forms are left alone. Only an unknown file or an empty
     `origin` raises. The local file is not touched: it never took the
-    forms."""
+    forms. `ids` narrows it to those records (a drifted one named by
+    `reconcile_revisions`, to be staged again); an id that is not one of
+    `origin`'s open records on `file` raises ValueError."""
     from . import gdocs
 
     origin = _caller_name(origin)
     rel = _resolve_relpath(manuscript, file)
     mine = _external_threads(db, manuscript["id"], rel, origin)
+    if ids:
+        known = {t["id"] for t in mine}
+        stray = [i for i in ids if i not in known]
+        if stray:
+            raise ValueError(
+                f"not an open {origin} record on {rel}: {', '.join(stray)}")
+        mine = [t for t in mine if t["id"] in set(ids)]
     if not mine:
         return []
     gdocs.settle_forms_in_tab(
