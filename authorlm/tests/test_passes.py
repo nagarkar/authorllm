@@ -5655,6 +5655,45 @@ def _an_outside_caller_keeps_its_settings_and_withdraws(root: Path) -> None:
               "no document matching"))
 
 
+def _pair_failed_forms_takes_out_a_rewritten_insert(root: Path) -> None:
+    """An insertion left in the tab after its export proof failed (the
+    new half not verbatim) must still be taken out: pairing on exact
+    `proposed_new` missed it, so the form stayed with no open record
+    (nagarkar/authorllm#639, 2026-12-13)."""
+    print("pair failed forms, rewritten insert:")
+    db, manuscript, ms, fake = _outside_fixture(root, "pair-fail-ins")
+    staged = api.stage_revisions(db, manuscript, "solo.md", [
+        {"old": "", "new": "An added close.", "anchor_paragraph": 6},
+    ], "ytlm", fake, fake)
+    assert len(staged["written"]) == 1, staged
+    tid = staged["written"][0]["id"]
+    # Export proof left the form but reworded its new half: the record
+    # was closed as withdrawn (as stage_revisions does on failure).
+    fake.edit("tab-2", "{{An added close.}}",
+              "{{An added close, as the export reads it.}}")
+    db.update("doc_threads", tid, {"state": "withdrawn"})
+    thread = dict(db.one("SELECT * FROM doc_threads WHERE id = ?", (tid,)))
+    before = fake.tab_text("solo.md")
+    check("the rewritten insert stands in the tab with no open record",
+          "{{An added close, as the export reads it.}}" in before
+          and gdocs.unpaired_forms(
+              db, manuscript, "solo.md",
+              gdocs.tab_marked_markdown(db, manuscript, "solo.md",
+                                        fake, fake)["marked"])["forms"],
+          before)
+    result = {"warnings": []}
+    api._pair_failed_forms(db, manuscript, "solo.md", [thread],
+                           fake, fake, result)
+    tab = fake.tab_text("solo.md")
+    state = db.one("SELECT state FROM doc_threads WHERE id = ?",
+                   (tid,))["state"]
+    check("fuzzy pairing takes the rewritten insert out; the record stays "
+          "withdrawn and no form remains",
+          "{{" not in tab and "An added close" not in tab
+          and state == "withdrawn" and result["warnings"] == [],
+          (tab, state, result["warnings"]))
+
+
 EXTENDS_ESSAY = (
     "# Topic\n\n"
     "The answer is not a place; it is the pursuit.\n\n"
@@ -6879,6 +6918,7 @@ def main_test() -> None:
         _a_resolve_keeps_math_a_form_cuts_through(root)
         _a_new_half_that_extends_its_old(root)
         _an_outside_caller_keeps_its_settings_and_withdraws(root)
+        _pair_failed_forms_takes_out_a_rewritten_insert(root)
     finally:
         server.shutdown()
         shutil.rmtree(root, ignore_errors=True)

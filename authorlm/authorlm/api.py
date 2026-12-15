@@ -7027,7 +7027,11 @@ def _pair_failed_forms(db: Database, manuscript: dict, rel: str,
     is left there) has had its record closed: take that form out in
     place, keeping the old text, and if it still stands, open its record
     again as `written` and say so, so the tab never holds a form with no
-    record."""
+    record. Insertions left because the export reworded their new half
+    are paired the same way resolve pairs them (`_pair_insert_forms`:
+    exact text, then closest rewording), not by exact `proposed_new`
+    alone — that equality is what the export proof just failed
+    (2026-12-13)."""
     from . import gdocs
 
     def lone() -> list[tuple[dict, dict]]:
@@ -7035,12 +7039,23 @@ def _pair_failed_forms(db: Database, manuscript: dict, rel: str,
                                            docs_service).get("marked") or ""
         forms = gdocs.unpaired_forms(db, manuscript, rel, marked)["forms"]
         out = []
-        for t in failed:
+        replaces = [t for t in failed if t.get("proposed_old")]
+        inserts = [t for t in failed if not t.get("proposed_old")]
+        for t in replaces:
             old = t["proposed_old"] or ""
-            f = next((f for f in forms if f["old"] == old and (
-                old or f["new"] == t["proposed_new"])), None)
+            f = next((f for f in forms if f["old"] == old), None)
             if f is not None:
                 forms.remove(f)
+                out.append((t, f))
+        # Insertions: exact new half first, then closest rewording — the
+        # export proof that left them here failed exact equality.
+        paired = _pair_insert_forms(
+            [f for f in forms if f["kind"] == "insert"], inserts)
+        used = set()
+        for t in inserts:
+            f = paired.get(t["id"])
+            if f is not None and id(f) not in used:
+                used.add(id(f))
                 out.append((t, f))
         return out
 
