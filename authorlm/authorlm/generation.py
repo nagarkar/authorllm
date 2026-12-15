@@ -850,6 +850,7 @@ def render_preview(root: Path, speech: dict, voice: str, rate: int,
         # one temporary name. The last replace wins, with the same bytes.
         part = out.parent / f"{speech['id']}.{os.getpid()}-{threading.get_ident()}.part.mp3"
         _run([ffmpeg, "-y", "-loglevel", "error", "-i", str(aiff), "-ac", "1",
+              "-af", f"adelay={PREVIEW_LEAD_MS}:all=1",
               "-b:a", "48k", str(part)], "ffmpeg preview", PREVIEW_TIMEOUT_SECS)
         os.replace(part, out)
     return out
@@ -862,6 +863,14 @@ def _silent(aiff: Path) -> bool:
 
 
 PREVIEW_STAMP = ".voice"
+# Silence before the first word of a preview (owner's bug 2026-12-15: "the
+# Mac Say clips ... swallow the first letters or part of the first word").
+# `say` speaks from the first millisecond, and a player starting up (the
+# page's volume control, a waking output device) eats that much; the take
+# from ElevenLabs usually opens with some quiet of its own.
+PREVIEW_LEAD_MS = 250
+# How previews are made, in the stamp: a change remakes every preview.
+PREVIEW_RECIPE = f"lead {PREVIEW_LEAD_MS} ms"
 
 
 def preview_settings(manuscript: dict) -> tuple[str, int]:
@@ -872,14 +881,14 @@ def preview_settings(manuscript: dict) -> tuple[str, int]:
 def check_preview_voice(root: Path, voice: str, rate: int) -> int:
     """A section id covers the text, the cast row and the respellings,
     not the preview voice or rate ([preview] in audiobook.toml), so a
-    change there leaves every preview stale: clear them all, and the
+    change there, or in PREVIEW_RECIPE, leaves every preview stale: clear them all, and the
     next listen renders each anew. The stamp records what the previews
     were made with; a folder without one adopts the current settings.
     Returns how many previews were cleared."""
     folder = root / PREVIEW_DIR
     folder.mkdir(parents=True, exist_ok=True)
     stamp = folder / PREVIEW_STAMP
-    want = f"{voice}\n{rate}\n"
+    want = f"{voice}\n{rate}\n{PREVIEW_RECIPE}\n"
     if stamp.exists() and stamp.read_text(encoding="utf-8") == want:
         return 0
     cleared = 0
