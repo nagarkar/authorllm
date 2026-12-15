@@ -41,6 +41,7 @@ interface Status {
 const fmt = (n: number) => n.toLocaleString();
 // A stamp with a zone (the server writes UTC) reads in the viewer's local time;
 // one without keeps its own digits, since its zone is unknown.
+const SENDING_MS = 700;
 const when = (iso: string | null | undefined) => {
   if (!iso) return "";
   const d = new Date(iso);
@@ -237,6 +238,19 @@ export function App() {
     catch (err) { setError((err as Error).message); }
   }, [stem, load]);
 
+  // The Doc arrows show "…" from the tap until the page has the job back:
+  // a push with nothing to send finishes before the next status read, so
+  // the job alone never showed the arrow at work (owner's report
+  // 2026-12-15: "The up arrow does not indicate work being done when it's
+  // clicked"). At least SENDING_MS, so the tap is seen; the job's own line
+  // under the bar then says what it did. A moment, not a choice: not kept.
+  const [sending, setSending] = useState<"" | "push" | "pull">("");
+  const docAct = useCallback(async (kind: "push" | "pull") => {
+    setSending(kind);
+    try { await Promise.all([act(kind, {stem}), new Promise(r => setTimeout(r, SENDING_MS))]); }
+    finally { setSending(""); }
+  }, [act, stem]);
+
   // An edited paragraph returns under a new id (the id hashes the text), so
   // the one playing, if it was edited, is gone: stop there rather than
   // jump to the top of the chapter.
@@ -387,8 +401,8 @@ export function App() {
   const {book, doc, account, jobs} = status;
   const stale = status.export;
   const refreshing = [jobs.running, ...jobs.queued].some(j => j && j.kind === "refresh");
-  const pushing = [jobs.running, ...jobs.queued].some(j => j && j.kind === "push");
-  const pulling = [jobs.running, ...jobs.queued].some(j => j && j.kind === "pull");
+  const pushing = sending === "push" || [jobs.running, ...jobs.queued].some(j => j && j.kind === "push");
+  const pulling = sending === "pull" || [jobs.running, ...jobs.queued].some(j => j && j.kind === "pull");
   const docBusy = pushing || pulling;
   const cur = book.chapters.find(c => c.stem === stem);
 
@@ -491,9 +505,9 @@ export function App() {
           <button className="chip" onClick={() => act("refresh", {stem})} title="Export and preview what changed on disk" aria-label="Refresh">↻</button>
           {chapter && <ParaNav count={chapter.sections.length} storeKey={`authorlm.para.${ms}.${stem}`} restore={!restoreClip.current} />}
           {stem && <>
-            <button className="chip" onClick={() => act("pull", {stem})} disabled={docBusy} aria-label="Pull from the Doc"
+            <button className="chip" onClick={() => void docAct("pull")} disabled={docBusy} aria-label="Pull from the Doc"
               title="Bring this chapter's tab down from the Google Doc">{pulling ? "…" : "⬇"}</button>
-            <button className="chip" onClick={() => act("push", {stem})} disabled={docBusy} aria-label="Push to the Doc"
+            <button className="chip" onClick={() => void docAct("push")} disabled={docBusy} aria-label="Push to the Doc"
               title={`Push this chapter's file to its tab of the Google Doc. ${doc.at ? `Last pushed ${when(doc.at)}.` : "No push recorded yet."}${doc.state ? ` ${doc.state}` : ""}`}>{pushing ? "…" : "⬆"}</button>
           </>}
         </div>}
