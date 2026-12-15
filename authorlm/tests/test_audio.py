@@ -2282,6 +2282,12 @@ def check_generation() -> None:
                                              "speed": 1.0, "pronunciations": []},
                                       "Daniel", 175)
             check("a real say render produces an mp3", real.stat().st_size > 1000)
+            from authorlm import take_edges as _te
+            _s = _te.decode(gen.find_tool("ffmpeg"), real)
+            _db = _te.frame_db(_s[:_te.SR])
+            _first = next((i for i, d in enumerate(_db) if d > _te.QUIET_DB), None)
+            check("a say preview opens with silence, so a starting player keeps the first word",
+                  _first is not None and _first * 10 >= gen.PREVIEW_LEAD_MS - 20, _first)
             real.unlink()
             # A voice that renders silence for a dash (Jamie (Premium) on
             # "Thursday, February 2nd - day"): the stub says nothing when

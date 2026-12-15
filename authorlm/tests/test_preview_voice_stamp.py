@@ -47,7 +47,7 @@ def test_check_preview_voice_adopt_and_clear() -> None:
         stamp = folder / gen.PREVIEW_STAMP
         check("first call adopts settings and clears nothing",
               cleared == 0 and live.exists() and part.exists()
-              and stamp.read_text(encoding="utf-8") == "Narrator\n175\n",
+              and stamp.read_text(encoding="utf-8") == "Narrator\n175\n" + gen.PREVIEW_RECIPE + "\n",
               cleared)
         check("matching stamp is a no-op",
               gen.check_preview_voice(root, "Narrator", 175) == 0
@@ -59,14 +59,20 @@ def test_check_preview_voice_adopt_and_clear() -> None:
         check("in-flight .part files survive a voice change",
               part.exists())
         check("stamp records the new voice and rate",
-              stamp.read_text(encoding="utf-8") == "Other\n175\n")
+              stamp.read_text(encoding="utf-8") == "Other\n175\n" + gen.PREVIEW_RECIPE + "\n")
 
         live.write_bytes(b"LIVE2")
         cleared = gen.check_preview_voice(root, "Other", 200)
         check("a rate-only change also clears finished previews",
               cleared == 1 and not live.exists()
-              and stamp.read_text(encoding="utf-8") == "Other\n200\n",
+              and stamp.read_text(encoding="utf-8") == "Other\n200\n" + gen.PREVIEW_RECIPE + "\n",
               cleared)
+
+        live.write_bytes(b"LIVE3")
+        stamp.write_text("Other\n200\n", encoding="utf-8")
+        cleared = gen.check_preview_voice(root, "Other", 200)
+        check("previews made before the lead-in recipe are cleared",
+              cleared == 1 and not live.exists(), cleared)
 
 
 def test_sweep_previews_keeps_live_drops_orphans() -> None:
