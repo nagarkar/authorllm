@@ -869,6 +869,39 @@ CREATE TABLE IF NOT EXISTS workflow_jobs (
 CREATE INDEX IF NOT EXISTS idx_workflow_jobs_instance
     ON workflow_jobs (instance_id, started_at);
 
+-- A comment or question the author wrote on one paragraph of the audiobook
+-- page, and the agent's answer to it (para_comments.py). One row per
+-- comment; a follow-up is a row of the same thread. The row is also the
+-- attempt: `running` while the agent's turn runs, then `done`, or `failed`
+-- with the error (Retry runs the same row again).
+CREATE TABLE IF NOT EXISTS paragraph_comments (
+    {KNOWLEDGE_OBJECT_COLUMNS},
+    manuscript_id TEXT NOT NULL,
+    file TEXT NOT NULL,           -- the chapter's file
+    stem TEXT NOT NULL,           -- the chapter on the audiobook page
+    thread_id TEXT NOT NULL,      -- the id of the thread's first comment
+    section_id TEXT NOT NULL,     -- the paragraph's id; the thread's rows
+                                  -- move together when it is found again
+    paragraph_text TEXT NOT NULL, -- the paragraph as spoken, for when the
+                                  -- id no longer matches
+    comment TEXT NOT NULL,        -- the author's words, verbatim
+    state TEXT NOT NULL,          -- running | done | failed
+    outcome TEXT NOT NULL DEFAULT '',  -- answer | form | inline | chat
+    answer TEXT NOT NULL DEFAULT '',   -- what the agent said
+    detail TEXT NOT NULL DEFAULT '{{}}', -- JSON: proposed, reason, form,
+                                  -- applied {{old, new}}, chat prompt, usage
+    error TEXT NOT NULL DEFAULT '',
+    progress TEXT NOT NULL DEFAULT '{{}}',
+    engine TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',    -- "<pid>:<token>" of the server
+                                  -- process running the turn
+    started_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_paragraph_comments_file
+    ON paragraph_comments (manuscript_id, file, created_at);
+
 -- Short reasons ticked on a redo (Q8b, Q11): one list per manuscript, most
 -- recently used first; a blurb can be hidden, never deleted.
 CREATE TABLE IF NOT EXISTS blurbs (

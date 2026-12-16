@@ -86,7 +86,7 @@ class OpenAIEngine(Engine):
 
     def first_input(self, turn: Turn, message: str) -> list[dict]:
         """The rebuilt conversation, stable part first."""
-        items = [{"role": "developer", "content": protocol_text(cat.listing())}]
+        items = [{"role": "developer", "content": turn.system_text(cat.listing())}]
         for block in turn.standing:
             items.append({"role": "developer", "content": block})
         essay = turn.essay_block()
@@ -142,7 +142,7 @@ class OpenAIEngine(Engine):
                                   f"{len(requests)} read request(s) made")
             kwargs = dict(model=self.model, input=inputs, tools=self.tools(),
                           text={"format": {"type": "json_schema", "name": "editor_reply",
-                                           "schema": REPLY_SCHEMA, "strict": True}},
+                                           "schema": turn.schema(), "strict": True}},
                           prompt_cache_key=cache_key, store=True)
             if previous:
                 kwargs["previous_response_id"] = previous
@@ -181,7 +181,7 @@ class OpenAIEngine(Engine):
         if status and status != "completed":
             raise EngineError(f"openai-api: the response is {status}: "
                               f"{_get(response, 'incomplete_details')}")
-        parsed = parse_reply(_output_text(response))
+        parsed = turn.parse(_output_text(response))
         usage["dollars"] = self._pricer(self.model, usage["input"], usage["cached"],
                                         usage["output"])
         self.session_ref = str(SessionRef.after(self.name, str(previous), turn))

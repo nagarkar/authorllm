@@ -24,6 +24,14 @@ model)` returns them.
   "turns": [...], "session_ref": str | None, "manuscript": name, "essay":
   file, "workspace": str | None}`.
 
+A plain context may carry a turn kind of its own (the audiobook page's
+paragraph comments, para_comments.py): `"protocol"` (the text that takes
+the place of prompts/engine-protocol.md, with `{catalogue}` where the read
+listing goes) and `"reply_schema"` (the JSON schema that takes the place
+of `REPLY_SCHEMA`). The reply is then that schema's object, checked by
+`custom_reply` (an object with every required key), with `usage`,
+`requests`, `engine` and `model` beside it as on every reply.
+
 The reply is a dict, the same for every engine (11.9 Q8b, Q16): the
 reason, the proposed text and the suggested blurbs arrive as structured
 output under a JSON schema (`REPLY_SCHEMA`), never parsed out of prose:
@@ -250,6 +258,26 @@ def parse_reply(raw: Any) -> dict:
     return out
 
 
+def custom_reply(raw: Any, schema: dict) -> dict:
+    """A reply under a caller's own schema (`Turn.reply_schema`): a JSON
+    object with every key the schema requires and none outside it. The
+    caller checks the values."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError as err:
+            raise EngineError(f"the reply is not JSON ({err}): {raw[:200]!r}")
+    if not isinstance(raw, dict):
+        raise EngineError(f"the reply is not a JSON object: {raw!r:.200}")
+    missing = [k for k in schema.get("required") or [] if k not in raw]
+    if missing:
+        raise EngineError(f"the reply lacks {', '.join(missing)}: {raw!r:.300}")
+    extra = sorted(set(raw) - set(schema.get("properties") or raw))
+    if extra:
+        raise EngineError(f"the reply has keys outside the schema: {extra}")
+    return dict(raw)
+
+
 def empty_usage() -> dict:
     return {"input": 0, "cached": 0, "output": 0, "dollars": 0.0,
             "est_subscription": 0.0}
@@ -291,6 +319,9 @@ class Turn:
     instance_id: str | None
     workspace: str | None
     step: str | None = None
+    # A turn kind of its own (module docstring): both None for a workflow turn.
+    protocol: str | None = None
+    reply_schema: dict | None = None
 
     @staticmethod
     def of(context: dict) -> "Turn":
@@ -317,7 +348,23 @@ class Turn:
                         context.get("workspace"), instance.get("step"))
         return Turn(standing, context.get("essay") or "", None,
                     list(context.get("turns") or []), context.get("session_ref"),
-                    context.get("manuscript"), None, context.get("workspace"))
+                    context.get("manuscript"), None, context.get("workspace"),
+                    protocol=context.get("protocol") or None,
+                    reply_schema=context.get("reply_schema") or None)
+
+    def schema(self) -> dict:
+        return self.reply_schema or REPLY_SCHEMA
+
+    def system_text(self, catalogue_listing: str) -> str:
+        """The first block of the session: this turn kind's protocol, or
+        the engine protocol."""
+        if self.protocol:
+            return self.protocol.replace("{catalogue}", catalogue_listing)
+        return protocol_text(catalogue_listing)
+
+    def parse(self, raw: Any) -> dict:
+        return custom_reply(raw, self.reply_schema) if self.reply_schema \
+            else parse_reply(raw)
 
     def essay_block(self) -> str | None:
         if self.essay_text is None:

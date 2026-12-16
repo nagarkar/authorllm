@@ -349,15 +349,20 @@ class ClaudeHeadlessEngine(Engine):
         return found
 
     def command(self, *, workspace: str, manuscript: str, session_id: str,
-                resume: bool, effort: str | None = None) -> list[str]:
+                resume: bool, effort: str | None = None,
+                turn: Turn | None = None) -> list[str]:
         """The full `claude` command line for one turn (the message goes on
-        stdin); `effort` adds `--effort` (`effort_for`)."""
+        stdin); `effort` adds `--effort` (`effort_for`). A `turn` of a
+        kind of its own brings its schema and protocol (`Turn.schema`)."""
+        schema = turn.schema() if turn else REPLY_SCHEMA
+        protocol = (turn.system_text(cat.listing()) if turn
+                    else protocol_text(cat.listing()))
         argv = [self.binary, "-p",
                 "--output-format", "stream-json", "--verbose",
                 "--model", self.model,
                 "--resume" if resume else "--session-id", session_id,
-                "--json-schema", json.dumps(REPLY_SCHEMA),
-                "--append-system-prompt", protocol_text(cat.listing()),
+                "--json-schema", json.dumps(schema),
+                "--append-system-prompt", protocol,
                 "--restricted",
                 "--tools", BUILTIN_TOOLS,
                 "--mcp-config", json.dumps(mcp_config(workspace, manuscript,
@@ -404,7 +409,7 @@ class ClaudeHeadlessEngine(Engine):
         if ref and ref.resumable(self.name, turn):
             argv = self.command(workspace=workspace, manuscript=manuscript,
                                 session_id=ref.handle, resume=True,
-                                effort=effort)
+                                effort=effort, turn=turn)
             code, out, err = self._runner(argv, ref.catch_up(turn, message), cwd,
                                           self.timeout, child_env())
             result = _result_event(out)
@@ -414,7 +419,8 @@ class ClaudeHeadlessEngine(Engine):
             # timeout is not that: _run raises TurnTimeout, which goes up.
         session_id = str(uuid.uuid4())
         argv = self.command(workspace=workspace, manuscript=manuscript,
-                            session_id=session_id, resume=False, effort=effort)
+                            session_id=session_id, resume=False, effort=effort,
+                            turn=turn)
         code, out, err = self._runner(argv, self.first_message(turn, message),
                                       cwd, self.timeout, child_env())
         result = _result_event(out)
@@ -427,7 +433,7 @@ class ClaudeHeadlessEngine(Engine):
         raw = result.get("structured_output")
         if raw is None:
             raw = result.get("result")
-        parsed = parse_reply(raw)
+        parsed = turn.parse(raw)
         usage = empty_usage()
         u = result.get("usage") or {}
         usage["input"] = (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)

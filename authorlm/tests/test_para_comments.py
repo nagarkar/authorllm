@@ -1,0 +1,757 @@
+"""Comments on a paragraph of the audiobook page, answered by an agent
+(authorlm/para_comments.py, reference.py), hermetic.
+
+Owner, 2026-12-15: "In any paragraph, I'd like to add a comment or a
+question and have the agent respond to it ... The response can be a form
+added ... or it may just be an inline edit that shows up directly. If I
+ask for an inline edit, that should done. Default is a form." and "if the
+commetn or equestion requires a chagne in the course, you can direct me to
+a cluade chat session". These checks pin:
+
+- the table, and the page's methods on `audiobook.dispatch`;
+- the manuscript's reference.toml: what a turn carries whole, what it
+  reads on request, and that nothing is cut short;
+- each of the four outcomes on a fake engine (registered the way
+  test_workflow_page.py does): answer, form (staged on the Doc fake), an
+  inline edit, and a prompt for a chat session;
+- with no Google Doc, the proposed wording stays in the thread, says why,
+  and can be applied as an inline edit;
+- a thread finds its paragraph again after an edit (by id, by text, by
+  place), and is shown on its earlier wording when it cannot;
+- a turn the server stopped under is shown as interrupted, with a retry;
+- a billed engine is never started by a comment alone;
+- the engines carry this turn kind's own protocol and reply schema.
+
+No model is called; Google is test_passes.py's `_SurgicalDocFake`.
+Run: python3 tests/test_para_comments.py
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import shutil
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+# test_audio pins the config, .env and client away from the real ones on
+# import, and owns the audiobook fixture.
+import test_audio as ta  # noqa: E402
+from test_audio import _book_copy, _workspace, check  # noqa: E402
+from test_passes import _SurgicalDocFake  # noqa: E402
+
+from authorlm import (api, audio, audiobook, gdocs, para_comments as pc,  # noqa: E402
+                      reference)
+from authorlm import generation as gen  # noqa: E402
+from authorlm import engines  # noqa: E402,F401  (fills the registry first)
+from authorlm.engines import base, catalogue as cat  # noqa: E402
+from authorlm.engines.claude_headless import ClaudeHeadlessEngine  # noqa: E402
+from authorlm.normalize import normalize_markdown  # noqa: E402
+from authorlm.revisions import strip_embed_lines  # noqa: E402
+from authorlm.workflow import contract  # noqa: E402
+
+STEM = "kindness"
+FILE = "kindness.md"
+
+
+class FakeEngine:
+    """Answers the next scripted reply; remembers what it was sent."""
+
+    name, model = "claude-headless", "fake-model"
+
+    def __init__(self) -> None:
+        self.queue: list[dict] = []
+        self.sent: list[tuple[dict, str]] = []
+        self.session_ref: str | None = None
+        self.gate: threading.Event | None = None
+        self.fail: str | None = None
+
+    def send(self, context: dict, message: str) -> dict:
+        base.report_progress(requests=1, last="reference_text")
+        if self.gate is not None:
+            self.gate.wait(10)
+        if self.fail:
+            raise base.EngineError(self.fail)
+        self.sent.append((context, message))
+        self.session_ref = f"fake-ref-{len(self.sent)}"
+        reply = {"outcome": "answer", "text": "An answer.", "proposed": None,
+                 "reason": "", "chat_request": "", **self.queue.pop(0)}
+        return {**reply, "usage": {"input": 10, "cached": 0, "output": 5,
+                                   "dollars": 0.0, "est_subscription": 0.01},
+                "requests": [], "engine": self.name, "model": self.model}
+
+
+FAKE = FakeEngine()
+contract.register_engine("claude-headless", lambda model: FAKE)
+contract.register_engine("openai-api", lambda model: FAKE)
+
+
+def call(method: str, **params) -> dict:
+    return audiobook.dispatch(method, {"manuscript": "Scratch", **params},
+                              workspace=WS, inline=True)
+
+
+def sections(s) -> list[dict]:
+    chapter = gen.load_chapter(s.root, gen.load_book(s.root), STEM)
+    return gen.speech_of(chapter)
+
+
+def paragraph(s, n: int = 0) -> dict:
+    """The n-th plain paragraph of the chapter that is one block of its file."""
+    found = []
+    for x in sections(s):
+        block = s._locate(STEM, x["id"])[2]
+        if x.get("kind", "paragraph") == "paragraph" and block is not None \
+                and "[" not in block["markdown"] and "\n" not in block["markdown"]:
+            found.append(x)
+    return found[n]
+
+
+def thread_of(view: dict, thread: str) -> dict:
+    return next(t for t in view["threads"] if t["id"] == thread)
+
+
+def text_of(s) -> str:
+    return (Path(s.manuscript["path"]) / FILE).read_text(encoding="utf-8")
+
+
+@contextlib.contextmanager
+def _home():
+    """A scratch home folder, so `~` in a reference path is tested without
+    touching the real one."""
+    import os
+    saved = os.environ.get("HOME")
+    home = Path(tempfile.mkdtemp(prefix="authorlm-home-")).resolve()
+    os.environ["HOME"] = str(home)
+    try:
+        yield home
+    finally:
+        if saved is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = saved
+        shutil.rmtree(home, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _google(fake):
+    saved = (gdocs.get_service, gdocs.get_docs_service)
+    gdocs.get_service = lambda *a, **k: fake
+    gdocs.get_docs_service = lambda *a, **k: fake
+    try:
+        yield
+    finally:
+        gdocs.get_service, gdocs.get_docs_service = saved
+
+
+@contextlib.contextmanager
+def _no_google():
+    def boom(*_a, **_k):
+        raise AssertionError("a Google service was asked for")
+    saved = (gdocs.get_service, gdocs.get_docs_service)
+    gdocs.get_service = gdocs.get_docs_service = boom
+    try:
+        yield
+    finally:
+        gdocs.get_service, gdocs.get_docs_service = saved
+
+
+# ------------------------------------------------------------ reference
+
+def check_reference(s) -> None:
+    root = Path(s.manuscript["path"])
+    check("no reference.toml: no reference material, not generated",
+          reference.load(s.manuscript).files == []
+          and reference.load(s.manuscript).generated is None)
+    with _home() as home:
+        course = home / "course"
+        course.mkdir()
+        (course / "01 Kindness.md").write_text("LESSON ONE: kindness is shown. " * 20)
+        (course / "02 Clichés and echoes.md").write_text("LESSON TWO. " * 30)
+        (course / "38 Rule set - Showing.md").write_text("RULES: show. " * 10)
+        (course / "notes.txt").write_text("not reference")
+        tilde = "~/course"
+        (root / reference.FILENAME).write_text(
+            f'files = ["{tilde}/[0-4][0-9] *.md", "{home}/elsewhere.md", '
+            f'"{tilde}/missing.md"]\nwhole = ["{tilde}/3[89] *.md"]\n\n'
+            '[generated]\nfrom = "the lessons of the course"\n'
+            'by = "scripts/make-chapters.py"\n', encoding="utf-8")
+        ref = reference.load(s.manuscript)
+        check("a glob under ~ names the reference files, in order",
+              [f.name for f in ref.files] == ["01 Kindness.md",
+                                              "02 Clichés and echoes.md",
+                                              "38 Rule set - Showing.md"],
+              [f.name for f in ref.files])
+        check("a home path written in full and a missing file are left out and named",
+              len(ref.problems) == 2 and "write the home folder as ~" in ref.problems[0]
+              and "no such file" in ref.problems[1], ref.problems)
+        check("the manuscript is marked generated, with its source and script",
+              ref.generated == {"from": "the lessons of the course",
+                                "by": "scripts/make-chapters.py"}, ref.generated)
+        check("a lesson's name spells its chapter file's",
+              reference.slug("02 Clichés and echoes.md") == "02-cliches-and-echoes"
+              and reference.source_of(ref, "01-kindness.md").name == "01 Kindness.md")
+        fits = reference.plan(ref, "01-kindness.md", limit=10_000)
+        check("a set that fits one turn is sent whole",
+              fits["all"] and len(fits["whole"]) == 3 and not fits["on_request"])
+        tight = reference.plan(ref, "01-kindness.md", limit=800)
+        check("a set that does not fit: the chapter's source and the `whole` "
+              "files whole, the rest by name; no file is cut short",
+              not tight["all"]
+              and [f.name for f in tight["whole"]] == ["01 Kindness.md",
+                                                       "38 Rule set - Showing.md"]
+              and [f.name for f in tight["on_request"]] == ["02 Clichés and echoes.md"]
+              and all(len(f.text()) == f.chars for f in tight["whole"]), tight)
+        blocks = pc.standing_blocks(s.db, s.manuscript, FILE, ref, tight)
+        joined = "\n\n".join(blocks)
+        check("the standing blocks say what is whole and what is read on request",
+              "2 are given whole and 1 are listed by name" in joined
+              and "REFERENCE, whole: 01 Kindness.md (the source of this chapter)" in joined
+              and "- 02 Clichés and echoes.md" in joined
+              and "LESSON TWO" not in joined, joined[:600])
+        check("the standing blocks say the manuscript is generated",
+              "generated from the lessons of the course by scripts/make-chapters.py"
+              in joined)
+        reader = cat.BookReader(WS, "Scratch")
+        text, entry = cat.run(reader, "reference_list", {})
+        check("reference_list names the files", "02 Clichés and echoes.md" in text
+              and entry["declined"] is None, text)
+        text, entry = cat.run(reader, "reference_text",
+                              {"name": "02 Clichés and echoes.md"})
+        check("reference_text serves a named file whole",
+              text == "LESSON TWO. " * 30 and entry["declined"] is None)
+        text, entry = cat.run(reader, "reference_text", {"name": "notes.txt"})
+        check("a file outside the reference material is declined",
+              entry["declined"] and "not in this manuscript's reference" in text, text)
+        text, entry = cat.run(reader, "reference_text", {"name": "../toc.toml"})
+        check("a path is declined", bool(entry["declined"]), text)
+        (root / reference.FILENAME).unlink()
+
+
+# ------------------------------------------------------------ outcomes
+
+def check_answer(s) -> None:
+    check("the table is there, empty",
+          s.db.one("SELECT COUNT(*) AS n FROM paragraph_comments")["n"] == 0)
+    check("the methods are on the page's list",
+          all(m in audiobook.METHODS for m in pc.METHODS))
+    check("a chapter with no comments has no threads",
+          call("comments", stem=STEM)["threads"] == [])
+    try:
+        call("comment", stem=STEM, id=paragraph(s)["id"], text="   ")
+        check("an empty comment is not taken", False)
+    except ValueError as err:
+        check("an empty comment is not taken", "write a comment" in str(err))
+    try:
+        call("comment", stem=STEM, id="0" * 32, text="Why?")
+        check("a paragraph that is not there is said so", False)
+    except LookupError as err:
+        check("a paragraph that is not there is said so", "has changed" in str(err))
+    para = paragraph(s)
+    before = text_of(s)
+    FAKE.queue.append({"outcome": "answer",
+                       "text": "Because the lesson ref" "uses to name the feeling."})
+    with _no_google():
+        out = call("comment", stem=STEM, id=para["id"], text="Why this verb?")
+    view = call("comments", stem=STEM)
+    t = thread_of(view, out["thread"])
+    item = t["items"][0]
+    check("a question gets words only, under its paragraph",
+          t["sectionId"] == para["id"] and t["found"] == "id"
+          and item["state"] == "done" and item["outcome"] == "answer"
+          and item["comment"] == "Why this verb?" and not item["proposed"]
+          and not item["formStaged"] and item["applied"] is None, item)
+    check("the banned verb is reworded before the owner sees it",
+          item["answer"] == "Because the lesson declines to name the feeling.",
+          item["answer"])
+    check("an answer changes nothing in the file", text_of(s) == before)
+    context, message = FAKE.sent[-1]
+    check("the turn carries this turn kind's protocol and reply schema",
+          "senior" in context["protocol"] and "{catalogue}" in context["protocol"]
+          and context["reply_schema"] is pc.REPLY_SCHEMA
+          and context["manuscript"] == "Scratch" and context["essay"] == FILE)
+    check("the message holds the chapter, the paragraph and the comment",
+          f"THE CHAPTER, {FILE}" in message and before.strip()[:60] in message
+          and para["text"] in message and "HIS COMMENT:\n\nWhy this verb?" in message,
+          message[-500:])
+    check("the prompt never uses the banned words",
+          "ref" "us" not in pc.PROMPT_FILE.read_text().lower())
+    check("the engine and what it cost are kept on the row",
+          item["engine"] == "claude-headless" and item["model"] == "fake-model")
+    # A follow-up: the thread so far goes with it.
+    FAKE.queue.append({"text": "Yes, keep it."})
+    call("comment", stem=STEM, id=para["id"], text="So keep it?", thread=out["thread"])
+    context, message = FAKE.sent[-1]
+    check("a follow-up carries the thread so far and resumes its session",
+          len(context["turns"]) == 1 and context["turns"][0]["message"] == "Why this verb?"
+          and "[answer] Because the lesson declines" in context["turns"][0]["reply"]["text"]
+          and context["session_ref"] == "fake-ref-1"
+          and "HIS FOLLOW-UP:\n\nSo keep it?" in message, context["turns"])
+    t = thread_of(call("comments", stem=STEM), out["thread"])
+    check("the follow-up is on the same thread, in order",
+          [i["comment"] for i in t["items"]] == ["Why this verb?", "So keep it?"])
+
+
+def check_no_doc_then_apply(s) -> None:
+    para = paragraph(s)
+    found = s._locate(STEM, para["id"])[2]
+    new = found["markdown"].rstrip(".") + ", plainly."
+    before = text_of(s)
+    FAKE.queue.append({"outcome": "form", "text": "It reads flat; I made it plain.",
+                       "proposed": new, "reason": "plainer"})
+    with _no_google():
+        out = call("comment", stem=STEM, id=para["id"], text="This is flat.")
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][-1]
+    check("no Google Doc: the change is not lost and nothing fails silently",
+          item["state"] == "done" and item["outcome"] == "form"
+          and not item["formStaged"] and item["proposed"] == new
+          and "needs the manuscript's Google Doc" in item["formWhy"]
+          and item["canApply"] and text_of(s) == before, item)
+    done = call("commentApply", comment=item["id"])
+    view = call("comments", stem=STEM)
+    t = thread_of(view, out["thread"])
+    item = t["items"][-1]
+    check("Apply as an inline edit writes the proposed wording, once",
+          done["changed"] and new in text_of(s) and found["markdown"] not in text_of(s)
+          and item["applied"] == {"old": found["markdown"], "new": new}
+          and not item["canApply"], item)
+    now = {x["id"]: x for x in sections(s)}
+    check("the thread follows its paragraph to the new id (found by place)",
+          t["sectionId"] in now and t["sectionId"] != para["id"]
+          and "plainly" in now[t["sectionId"]]["text"] and t["found"] == "place", t)
+    check("and stays there on the next read (found by id)",
+          thread_of(call("comments", stem=STEM), out["thread"])["found"] == "id")
+    try:
+        call("commentApply", comment=item["id"])
+        check("an applied wording is not applied twice", False)
+    except ValueError as err:
+        check("an applied wording is not applied twice", "no wording waiting" in str(err))
+
+
+def check_inline(s) -> None:
+    root = Path(s.manuscript["path"])
+    para = paragraph(s, 1)
+    found = s._locate(STEM, para["id"])[2]
+    new = found["markdown"] + " Truly."
+    FAKE.queue.append({"outcome": "inline", "text": "Done as you asked.",
+                       "proposed": new, "reason": "asked"})
+    with _no_google():
+        out = call("comment", stem=STEM, id=para["id"],
+                   text="Add 'Truly.' Edit inline.")
+    t = thread_of(call("comments", stem=STEM), out["thread"])
+    item = t["items"][0]
+    check("an inline edit asked for is made at once, old and new kept",
+          item["outcome"] == "inline" and new in text_of(s)
+          and item["applied"] == {"old": found["markdown"], "new": new}
+          and not item["formStaged"] and not item["generatedNote"]
+          and not item["chatPrompt"], item)
+    check("the thread is under the edited paragraph",
+          t["sectionId"] in {x["id"] for x in sections(s)}
+          and t["sectionId"] != para["id"], t)
+    # The same on a generated manuscript: applied, with the warning and a prompt.
+    (root / reference.FILENAME).write_text(
+        '[generated]\nfrom = "the course lessons"\nby = "scripts/audiobook-lesson.py"\n')
+    try:
+        para = paragraph(s, 2)
+        found = s._locate(STEM, para["id"])[2]
+        new = found["markdown"] + " Indeed."
+        FAKE.queue.append({"outcome": "inline", "text": "Added.", "proposed": new,
+                           "reason": "asked"})
+        out = call("comment", stem=STEM, id=para["id"], text="Add Indeed, inline.")
+        item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+        check("on a generated manuscript the inline edit is still applied",
+              item["outcome"] == "inline" and new in text_of(s), item)
+        check("and the answer says it will be lost, with a prompt to carry it "
+              "to the source",
+              "generated from the course lessons by scripts/audiobook-lesson.py"
+              in item["generatedNote"] and "will be lost" in item["generatedNote"]
+              and "Add Indeed, inline." in item["chatPrompt"]
+              and found["markdown"] in item["chatPrompt"] and new in item["chatPrompt"]
+              and "Carry this edit into the source." in item["chatPrompt"], item)
+        check("the page is told the manuscript is generated",
+              "generated from the course lessons" in call("comments", stem=STEM)["generated"])
+    finally:
+        (root / reference.FILENAME).unlink()
+    # An inline edit that cannot be written keeps the wording in the thread.
+    para = paragraph(s, 3)
+    FAKE.queue.append({"outcome": "inline", "text": "Emptied.", "proposed": "x",
+                       "reason": ""})
+    real = s.edit
+    s.edit = lambda *_a, **_k: (_ for _ in ()).throw(
+        audio.AudioError(f"{FILE}:9 changed since it was opened"))
+    try:
+        out = call("comment", stem=STEM, id=para["id"], text="Change inline.")
+    finally:
+        s.edit = real
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+    check("an inline edit that cannot be written is said, and the wording kept",
+          item["outcome"] == "form" and not item["applied"] and item["proposed"] == "x"
+          and "The inline edit was not made" in item["formWhy"] and item["canApply"], item)
+
+
+def check_chat(s) -> None:
+    root = Path(s.manuscript["path"])
+    with _home() as home:
+        course = home / "course"
+        course.mkdir()
+        (course / "Kindness.md").write_text("THE LESSON ON KINDNESS, whole.")
+        (root / reference.FILENAME).write_text(
+            'files = ["~/course"]\n\n[generated]\n'
+            'from = "the course lessons"\nby = "scripts/audiobook-lesson.py"\n')
+        para = paragraph(s, 4)
+        before = text_of(s)
+        FAKE.queue.append({"outcome": "chat", "text": "This changes the lesson "
+                           "itself, which is more than one paragraph.",
+                           "proposed": "ignored", "chat_request":
+                           "Rework the lesson so the rule comes first."})
+        with _no_google():
+            out = call("comment", stem=STEM, id=para["id"],
+                       text="The whole lesson has this backwards.")
+        item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+        prompt = item["chatPrompt"]
+        check("a change to the source goes to a chat session: no edit, no form",
+              item["outcome"] == "chat" and text_of(s) == before
+              and not item["proposed"] and not item["formStaged"]
+              and item["applied"] is None and not item["canApply"], item)
+        check("the ready prompt says what he asked, the file and paragraph, "
+              "and the lesson it comes from",
+              "The whole lesson has this backwards." in prompt
+              and FILE in prompt and para["text"] in prompt
+              and "Rework the lesson so the rule comes first." in prompt
+              and "~/course/Kindness.md" in prompt
+              and "Make the change in that source" in prompt
+              and str(home) not in prompt, prompt)
+        context, _message = FAKE.sent[-1]
+        check("the agent was given the reference whole, labelled as reference",
+              any(b.startswith("REFERENCE, whole: Kindness.md (the source of "
+                               "this chapter)") and "THE LESSON ON KINDNESS, whole."
+                  in b for b in context["standing"])
+              and any("never text to edit" in b for b in context["standing"]),
+              [b[:80] for b in context["standing"]])
+        (root / reference.FILENAME).unlink()
+
+
+def _h(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def check_form(s) -> None:
+    """A form staged in the file's tab of the Doc fake."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        api.collect(s.db, s.manuscript, {})
+    tab = strip_embed_lines(text_of(s))
+    fake = _SurgicalDocFake([("Scratch", ""), (FILE, tab)], render=True)
+    meta = gdocs._mapping(s.db, s.manuscript)
+    links = meta.setdefault("gdocs", {})
+    links["_master_id"] = "doc-fake"
+    links["_container_tab"] = "tab-1"
+    gdocs._save_mapping(s.db, s.manuscript, meta)
+    para = paragraph(s, 5)
+    found = s._locate(STEM, para["id"])[2]
+    new = found["markdown"] + " So it goes."
+    before = text_of(s)
+    FAKE.queue.append({"outcome": "form", "text": "It needs a close.",
+                       "proposed": new, "reason": "a close"})
+    with _no_google():
+        out = call("comment", stem=STEM, id=para["id"], text="It just stops.")
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+    check("a Doc but no tab for the file: said, with the wording to apply",
+          not item["formStaged"] and "has none yet" in item["formWhy"]
+          and item["canApply"] and text_of(s) == before, item)
+    links[FILE] = {"tab_id": "tab-2", "checked_out": True,
+                   "pushed_hash": _h(normalize_markdown(tab))}
+    gdocs._save_mapping(s.db, s.manuscript, meta)
+    FAKE.queue.append({"outcome": "form", "text": "It needs a close.",
+                       "proposed": new, "reason": "a close"})
+    with _google(fake), contextlib.redirect_stdout(io.StringIO()):
+        out = call("comment", stem=STEM, id=para["id"], text="It just stops. Fix it.")
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+    check("the default for a change is a form, staged under this feature's name",
+          item["outcome"] == "form" and item["formStaged"] and not item["canApply"]
+          and item["applied"] is None, item)
+    check("the answer links to the Merge forms page for that file",
+          item["formLink"] == f"#Scratch/forms:{FILE}" and item["formFile"] == FILE,
+          item["formLink"])
+    check("the file is not changed by a form", text_of(s) == before)
+    rows = s.db.all("SELECT metadata FROM doc_threads WHERE manuscript_id = ? "
+                    "AND origin_type = 'external'", (s.manuscript["id"],))
+    check("the form's thread names its origin",
+          any(pc.ORIGIN in (r["metadata"] or "") for r in rows),
+          [r["metadata"] for r in rows])
+    # A staging that fails is said in the thread.
+    FAKE.queue.append({"outcome": "form", "text": "Again.", "proposed": new + " X",
+                       "reason": "x"})
+    real = api.stage_revisions
+    api.stage_revisions = lambda *a, **k: {"written": [], "failed": [
+        ({}, "the paragraph holds an open form")]}
+    try:
+        with _google(fake):
+            out = call("comment", stem=STEM, id=para["id"], text="Once more.")
+    finally:
+        api.stage_revisions = real
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+    check("a form that could not be made says why and keeps the wording",
+          not item["formStaged"] and "the paragraph holds an open form" in item["formWhy"]
+          and item["proposed"] == new + " X" and item["canApply"], item)
+    meta["gdocs"] = {}
+    gdocs._save_mapping(s.db, s.manuscript, meta)
+
+
+# ------------------------------------------------------------ re-matching
+
+def check_rematch(s) -> None:
+    para = paragraph(s, 6)
+    FAKE.queue.append({"text": "Noted."})
+    out = call("comment", stem=STEM, id=para["id"], text="A note on this one.")
+    # The id alone changes (a voice or a pronunciation): found by its text.
+    s.db.conn.execute("UPDATE paragraph_comments SET section_id = ? WHERE thread_id = ?",
+                      ("f" * 32, out["thread"]))
+    s.db.conn.commit()
+    t = thread_of(call("comments", stem=STEM), out["thread"])
+    check("a thread whose id no longer matches finds its paragraph by exact text",
+          t["sectionId"] == para["id"] and t["found"] == "text", t)
+    # The author edits the paragraph by hand: the thread is on an earlier wording.
+    found = s._locate(STEM, para["id"])[2]
+    s.edit(STEM, para["id"], found["markdown"] + " Edited by hand.")
+    t = thread_of(call("comments", stem=STEM), out["thread"])
+    check("after a hand edit the thread is shown on its earlier wording",
+          t["sectionId"] is None and t["found"] == "earlier"
+          and t["paragraphText"] == para["text"]
+          and t["items"][0]["comment"] == "A note on this one.", t)
+    try:
+        call("comment", stem=STEM, id=para["id"], text="More.", thread=out["thread"])
+        check("a paragraph that has changed takes no follow-up", False)
+    except LookupError as err:
+        check("a paragraph that has changed takes no follow-up",
+              "has changed" in str(err))
+
+
+# ------------------------------------------------------------ attempts
+
+def check_attempts(s) -> None:
+    para = paragraph(s)
+    FAKE.fail = "the turn failed: no network"
+    out = call("comment", stem=STEM, id=para["id"], text="Will this fail?")
+    FAKE.fail = None
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+    check("a failed turn is shown with its error, not as an answer",
+          item["state"] == "failed" and "no network" in item["error"]
+          and not item["interrupted"] and not item["answer"], item)
+    FAKE.queue.append({"text": "It did not."})
+    call("commentRetry", comment=item["id"])
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+    check("Retry runs the same comment again, on the same row",
+          item["state"] == "done" and item["answer"] == "It did not."
+          and item["error"] == "", item)
+    try:
+        call("commentRetry", comment=item["id"])
+        check("an answered comment is not sent again", False)
+    except ValueError as err:
+        check("an answered comment is not sent again", "failed" in str(err))
+    # A turn that was running when the server stopped: its owner is gone.
+    FAKE.queue.append({"text": "never read"})
+    out = call("comment", stem=STEM, id=para["id"], text="Lost with the server?")
+    s.db.conn.execute(
+        "UPDATE paragraph_comments SET state = 'running', answer = '', outcome = '', "
+        "owner = '999999999:dead', finished_at = NULL WHERE id = ?", (out["id"],))
+    s.db.conn.commit()
+    view = call("comments", stem=STEM)
+    item = thread_of(view, out["thread"])["items"][0]
+    check("a turn the server stopped under is shown as interrupted, never as running",
+          item["state"] == "failed" and item["interrupted"] and view["running"] == 0,
+          item)
+    check("and the row says so on disk",
+          s.db.one("SELECT state, error FROM paragraph_comments WHERE id = ?",
+                   (out["id"],))["error"] == pc.INTERRUPTED)
+    FAKE.queue.append({"text": "Here now."})
+    call("commentRetry", comment=item["id"])
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+    check("an interrupted comment can be sent again",
+          item["state"] == "done" and item["answer"] == "Here now.", item)
+    # A reply the schema does not allow fails the turn; nothing is changed.
+    before = text_of(s)
+    FAKE.queue.append({"outcome": "rewrite-everything", "text": "x"})
+    out = call("comment", stem=STEM, id=para["id"], text="Bad reply?")
+    item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+    check("a reply with an unknown outcome is a failed turn",
+          item["state"] == "failed" and "outcome" in item["error"]
+          and text_of(s) == before, item)
+
+
+def check_background(s) -> None:
+    """On the server the turn runs on its own thread: sending returns at
+    once and the page sees it running."""
+    para = paragraph(s)
+    FAKE.gate = threading.Event()
+    FAKE.queue.append({"text": "Answered in the background."})
+    s.inline = False
+    real_db = s._thread_db
+    s._thread_db = lambda: api.open_db(WS)
+    try:
+        out = audiobook.dispatch("comment", {"manuscript": "Scratch", "stem": STEM,
+                                             "id": para["id"], "text": "Slow one?"},
+                                 workspace=WS)
+        view = audiobook.dispatch("comments", {"manuscript": "Scratch", "stem": STEM},
+                                  workspace=WS)
+        item = thread_of(view, out["thread"])["items"][0]
+        check("sending returns at once, with the answer still on its way",
+              item["state"] == "running" and view["running"] == 1, item)
+        try:
+            audiobook.dispatch("comment", {"manuscript": "Scratch", "stem": STEM,
+                                           "id": para["id"], "text": "And?",
+                                           "thread": out["thread"]}, workspace=WS)
+            check("a thread still being answered takes no follow-up yet", False)
+        except ValueError as err:
+            check("a thread still being answered takes no follow-up yet",
+                  "still answering" in str(err))
+        FAKE.gate.set()
+        pc.wait(out["id"], 10)
+        view = audiobook.dispatch("comments", {"manuscript": "Scratch", "stem": STEM},
+                                  workspace=WS)
+        item = thread_of(view, out["thread"])["items"][0]
+        check("the answer arrives when the agent is done",
+              item["state"] == "done" and item["answer"] == "Answered in the background."
+              and view["running"] == 0, item)
+    finally:
+        FAKE.gate = None
+        s.inline = True
+        s._thread_db = real_db
+
+
+def check_billed(s) -> None:
+    para = paragraph(s)
+    real = pc.engine_choice
+    pc.engine_choice = lambda config=None: ("openai-api", "gpt-test")
+    count = s.db.one("SELECT COUNT(*) AS n FROM paragraph_comments")["n"]
+    sent = len(FAKE.sent)
+    try:
+        out = call("comment", stem=STEM, id=para["id"], text="On a billed engine?")
+        check("a billed engine shows its estimate first and runs nothing",
+              out.get("needsConfirm") and out["estimate"]["engine"] == "openai-api"
+              and out["estimate"]["input"] > 0 and "dollars" in out["estimate"]
+              and len(FAKE.sent) == sent
+              and s.db.one("SELECT COUNT(*) AS n FROM paragraph_comments")["n"] == count,
+              out)
+        check("the page is told the engine is billed",
+              call("comments", stem=STEM)["engine"] == {"name": "openai-api",
+                                                        "billed": True})
+        FAKE.queue.append({"text": "Paid for."})
+        out = call("comment", stem=STEM, id=para["id"], text="On a billed engine?",
+                   confirmed=True)
+        item = thread_of(call("comments", stem=STEM), out["thread"])["items"][0]
+        check("confirmed, it runs", item["state"] == "done"
+              and item["answer"] == "Paid for.", item)
+    finally:
+        pc.engine_choice = real
+    check("the default engine is the subscription one, not billed",
+          pc.engine_choice({}) == ("claude-headless", "")
+          and pc.engine_choice({"engines": {"comment_engine": "openai-api",
+                                            "comment_model": "m"}}) == ("openai-api", "m")
+          and call("comments", stem=STEM)["engine"]["billed"] is False)
+
+
+# ------------------------------------------------------------ the engines
+
+def check_engine_turn_kind() -> None:
+    schema = pc.REPLY_SCHEMA
+    check("the reply schema is strict, every key required",
+          schema["additionalProperties"] is False
+          and schema["required"] == list(schema["properties"])
+          and schema["properties"]["outcome"]["enum"] == list(pc.OUTCOMES))
+    plain = base.Turn.of({"standing": ["a"], "turns": [], "manuscript": "Scratch"})
+    check("a workflow turn keeps the engine protocol and reply",
+          plain.schema() is base.REPLY_SCHEMA and plain.protocol is None)
+    turn = base.Turn.of({"standing": ["a"], "turns": [], "manuscript": "Scratch",
+                         "protocol": "P {catalogue}", "reply_schema": schema})
+    check("a turn kind of its own brings its protocol and schema",
+          turn.schema() is schema and turn.system_text("LIST") == "P LIST")
+    good = {"outcome": "chat", "text": "t", "proposed": None, "reason": "",
+            "chat_request": "r"}
+    check("its reply is checked against its own schema",
+          turn.parse(json.dumps(good)) == good)
+    for label, raw in (("a missing key", {"outcome": "answer"}),
+                       ("an extra key", {**good, "verdict": 1}),
+                       ("not JSON", "words")):
+        try:
+            turn.parse(raw)
+            check(f"reply: {label} raises", False)
+        except base.EngineError:
+            check(f"reply: {label} raises", True)
+    seen: dict = {}
+
+    def runner(argv, stdin, cwd, timeout, env):
+        seen.update(argv=argv, stdin=stdin)
+        return 0, json.dumps({"type": "result", "is_error": False,
+                              "structured_output": good, "session_id": "s1",
+                              "usage": {"input_tokens": 3, "output_tokens": 2},
+                              "total_cost_usd": 0.02}) + "\n", ""
+
+    engine = ClaudeHeadlessEngine("m", runner=runner, binary="/bin/echo",
+                                  timeout=5, refresh=False)
+    reply = engine.send({"standing": ["STYLE"], "turns": [], "manuscript": "Scratch",
+                         "essay": FILE, "workspace": WS,
+                         "protocol": pc.PROMPT_FILE.read_text(), "reply_schema": schema},
+                        "MESSAGE")
+    argv = seen["argv"]
+    check("claude-headless sends this turn kind's schema and protocol",
+          json.loads(argv[argv.index("--json-schema") + 1]) == schema
+          and "a comment on one paragraph" in argv[argv.index("--append-system-prompt") + 1]
+          and "reference_text(name)" in argv[argv.index("--append-system-prompt") + 1]
+          and "{catalogue}" not in argv[argv.index("--append-system-prompt") + 1])
+    check("and returns its reply with usage beside it",
+          reply["outcome"] == "chat" and reply["chat_request"] == "r"
+          and reply["usage"]["est_subscription"] == 0.02
+          and reply["engine"] == "claude-headless" and "MESSAGE" in seen["stdin"]
+          and "STYLE" in seen["stdin"], reply)
+    cleaned = pc._clean({**good, "outcome": "form", "proposed": "  "})
+    check("a change with no wording is an answer, never an empty edit",
+          cleaned["outcome"] == "answer" and cleaned["proposed"] == "")
+    check("the vocabulary guard rewords every form of the verb and its noun",
+          pc.plain_words("He ref" "used; she ref" "uses. Ref" "using is a ref" "usal to ref" "use.")
+          == "He declined; she declines. Declining is a unwillingness to decline.")
+
+
+WS = ""
+
+
+def main() -> None:
+    global WS
+    ta._assert_offline()
+    check_engine_turn_kind()
+    book = _book_copy()
+    # A chapter of plain paragraphs, one for each check to work on.
+    (book / FILE).write_text("# Kindness\n\n" + "\n\n".join(
+        f"Paragraph {word} says a plain thing about kindness." for word in
+        ("one", "two", "three", "four", "five", "six", "seven", "eight")) + "\n",
+        encoding="utf-8")
+    ws, _out = _workspace(book)
+    WS = str(ws)
+    audiobook._SESSIONS.clear()
+    try:
+        s = audiobook.session(WS, "Scratch", inline=True)
+        audio.export(s.db, s.manuscript, resolve_dictionary=False)
+        check_reference(s)
+        check_answer(s)
+        check_no_doc_then_apply(s)
+        check_inline(s)
+        check_chat(s)
+        check_form(s)
+        check_rematch(s)
+        check_attempts(s)
+        check_background(s)
+        check_billed(s)
+    finally:
+        audiobook._SESSIONS.clear()
+        shutil.rmtree(ws, ignore_errors=True)
+        shutil.rmtree(book, ignore_errors=True)
+    print(f"\nAll {ta.PASSED} checks passed.")
+
+
+if __name__ == "__main__":
+    main()

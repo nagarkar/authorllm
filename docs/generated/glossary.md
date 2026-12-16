@@ -8,6 +8,7 @@
 - **change** (`authorlm.changes`): one replacement an agent role landed in a chapter file: the words that stood (`old`), the words that replaced them (`new`) and the reason (`note`); a row of `step_changes`, `applied` or `reverted`.
 - **change list** (`authorlm.changes`): the changes of a run, a step, a file or a scope, in reading order, as the author reads them.
 - **fix** (`authorlm.lint_page`): one accepted change as the page sends it: `curl` (quote marks to the file's style), `dash` (dashes to the file's form), `untrack` (tracking tags out of the links), `word` (every use of one word in the file to another), or `paragraph` (one paragraph's text replaced, for an inline edit).
+- **generated manuscript** (`authorlm.reference`): one whose chapters a script writes from another source, so a lasting change belongs in that source.
 - **grain** (`authorlm.book`): how often a step runs: once for the `book`, once per `part`, or once per `chapter`.
 - **ignore list** (`authorlm.lint_page`): `<manuscript>/_lint/ignored-findings.tsv`, the findings the author marked as a legitimate use; lint on this page leaves them out. One per line: id, rule, file, the words quoted.
 - **independent step** (`authorlm.book`): a step whose reader must judge the text cold: its pack withholds what earlier steps returned.
@@ -17,6 +18,8 @@
 - **pack** (`authorlm.book`): what a role is handed when its run starts: its contract, the register entries in scope, what the steps before it returned, and, on a rerun, the superseded result as reference.
 - **proof check** (`authorlm.proof`): one of the eight deterministic rules of this module, named by its code (`RULES`).
 - **reading** (`authorlm.register`): the machine's restatement, in one to three sentences, of what the author's words settle.
+- **ready prompt** (`authorlm.para_comments`): text the author pastes into a Claude session to carry a comment further than this page does.
+- **reference material** (`authorlm.reference`): files outside the manuscript the agent answers consistently with; never proposed for edit.
 - **register** (`authorlm.register`): the record of the choices the author has settled for one manuscript, the tables `register_entries` and `register_uses`.
 - **register entry** (`authorlm.register`): one choice: its kind, its key, the author's words, the machine's reading, an optional test, and its scope (the whole book or one document).
 - **register use** (`authorlm.register`): a record that a piece of work rests on an entry, in one of two modes: `applies` (the work does what the entry says) or `infers` (the work goes beyond what the entry says).
@@ -31,4 +34,5 @@
 - **step run** (`authorlm.book`): one attempt at one step for one scope, a row of `step_runs`: running (an agent has it), waiting (a person has it), done, failed (kept; the step can be started again), or superseded (kept, replaced by a restart).
 - **term index** (`authorlm.terms`): every recurring term of the manuscript, with its locations (file, section heading, paragraph number) and its definition-shaped sentences, from `Terms.index()`.
 - **text-changing step** (`authorlm.book`): a step whose definition says `changes_text = true`; under `direct`, the only kind of step that may land a change.
+- **thread** (`authorlm.para_comments`): a comment, its answer and the follow-ups on one paragraph.
 - **workflow definition** (`authorlm.book`): the book's own list of steps, `_book/workflow.toml`.

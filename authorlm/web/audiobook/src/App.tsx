@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { VolumeSlider } from "./audioGain";
 import { ParaNav } from "./ParaNav";
 import { chapterHash, loadDraft, loadTime, parseChapterHash, retryUrl, saveDraft, saveTime, seekWhenReady, watchLoad, type Clip, type Draft, type Source } from "./listenPlace";
@@ -13,6 +13,7 @@ import { DevEdit } from "./DevEdit";
 import { MergeForms, type FormsActions, type FormsTab } from "./MergeForms";
 import { FiltersLenses } from "./FiltersLenses";
 import { BatchProgress, Narration, NarrationDoors, type Batch, type NarrationTab } from "./Narration";
+import { CardComments, EarlierComments, placeComments, useParaComments } from "./ParaComments";
 
 // Mirrors audiobook.Session.status (authorlm/audiobook.py).
 interface ChapterSummary { stem: string; title: string; total: number; generated: number; previewed: number; remaining: number; remainingCharacters: number; stitched: string | null; stitchStale: boolean; }
@@ -228,6 +229,8 @@ export function App() {
   const openWord = useCallback((t: string) => { setTerm(t); setMode("pron"); window.scrollTo({top: 0}); }, []);
   const openNarration = useCallback((t: NarrationTab) => { audioRef.current?.pause(); setSoundOpen(false); setNarTab(t); setMode("narration"); }, []);
   const openForms = useCallback(() => { setMode("forms"); window.scrollTo({top: 0}); }, []);
+  // From an answer that staged a form: the Merge forms page on that file's tab.
+  const openFormsFile = useCallback((file: string) => { if (file) setFormsTab(file); setMode("forms"); window.scrollTo({top: 0}); }, []);
   useEffect(() => {
     const t = setInterval(() => load(stem), busy ? 2000 : 10000);
     return () => clearInterval(t);
@@ -258,6 +261,10 @@ export function App() {
     setNow(cur => cur && cur.id === id ? null : cur);
     await load(stem);
   }, [stem, load]);
+
+  // Comments on paragraphs, answered by an agent (ParaComments.tsx). An
+  // answer that edits a paragraph reads the chapter again.
+  const comments = useParaComments(ms, stem, mode === "chapters", () => { void load(latestStem.current); });
 
   // ------------------------------------------------------- playback
   const chapter = status?.chapter || null;
@@ -405,6 +412,7 @@ export function App() {
   const pulling = sending === "pull" || [jobs.running, ...jobs.queued].some(j => j && j.kind === "pull");
   const docBusy = pushing || pulling;
   const cur = book.chapters.find(c => c.stem === stem);
+  const placed = placeComments(comments, chapter && chapter.stem === stem ? chapter.sections.map(x => x.id) : []);
 
   return (
     <div className={mode === "boards" && boardItem ? "page wide" : "page"}>
@@ -551,8 +559,14 @@ export function App() {
         </div>
       )}
 
+      {mode === "chapters" && chapter && chapter.stem === stem && comments.data?.stem === stem && <EarlierComments c={comments} threads={placed.earlier}
+        orphanDraft={!!comments.draft && !placed.boxOn} onForms={openFormsFile} />}
       {mode === "chapters" && chapter && chapter.sections.map(sec => (
         <Card key={sec.id} sec={sec} stem={stem}
+          commentCount={(placed.bySection[sec.id] || []).reduce((n, t) => n + t.items.length, 0)}
+          onComment={() => comments.open(sec.id)}
+          below={<CardComments c={comments} id={sec.id} ordinal={sec.ordinal} threads={placed.bySection[sec.id] || []}
+            boxOpen={placed.boxOn === sec.id} onForms={openFormsFile} />}
           retail={chapter.inRetailSample.includes(sec.id)}
           playing={now?.id === sec.id && !paused ? now.source : null}
           current={now?.id === sec.id}
@@ -646,8 +660,11 @@ function ChapterBar({chapter, onGenerateAll, onStitch}: {chapter: Chapter; onGen
 
 interface SourceBlock { file: string; line: number; markdown: string; warning?: string; link?: string; }
 
-function Card({sec, stem, retail, playing, current, draft, onDraft, onPlay, onWord, onEdited, onForms, onGenerate, onRetake, recording}: {
+function Card({sec, stem, retail, playing, current, draft, onDraft, onPlay, onWord, onEdited, onForms, onGenerate, onRetake, recording, commentCount, onComment, below}: {
   sec: Section; stem: string; retail: boolean; playing: Source | null; current: boolean;
+  // Comments on this paragraph (ParaComments.tsx): how many it has, the
+  // button that opens the box, and the threads and box painted under the card.
+  commentCount: number; onComment: () => void; below: ReactNode;
   draft: Draft | null; onDraft: (d: Draft | null) => void;
   onPlay: (s: Source, sec: Section) => void; onWord: (term: string) => void; onEdited: (id: string) => Promise<void>;
   onForms: () => void;
@@ -769,6 +786,7 @@ function Card({sec, stem, retail, playing, current, draft, onDraft, onPlay, onWo
       {sec.moved && <div className="moved">changed since {when(sec.moved.since) || "its take"}: {sec.moved.detail.join(", ")}</div>}
       <div className="actions seg">
         {!edit && <button className="btn plain" onClick={() => void openEdit()} disabled={saving === "opening"}>{saving === "opening" ? "…" : "✎ Edit"}</button>}
+        <button className="btn plain" onClick={onComment} title="A comment or a question on this paragraph, answered by an agent">💬 Comment{commentCount ? ` · ${commentCount}` : ""}</button>
         {sec.previewUrl && <button className={`btn preview${playing === "preview" ? " on" : ""}`} onClick={() => onPlay("preview", sec)}>{playing === "preview" ? "◼" : "▶"} Preview</button>}
         {sec.takeUrl && <button className={`btn take${playing === "take" ? " on" : ""}`} disabled={!!recording && playing !== "take"}
           title={recording ? "A new take is on its way; this plays it as soon as it is here" : undefined} onClick={() => onPlay("take", sec)}>{playing === "take" ? "◼" : "▶"} Take</button>}
@@ -778,6 +796,7 @@ function Card({sec, stem, retail, playing, current, draft, onDraft, onPlay, onWo
           ? <button className="btn retake" onClick={onRetake}>↺ Retake · {fmt(sec.characters)}</button>
           : <button className="btn gen" onClick={onGenerate}>✦ Generate · {fmt(sec.characters)}</button>}
       </div>
+      {below}
     </article>
   );
 }

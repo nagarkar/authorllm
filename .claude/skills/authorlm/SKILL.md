@@ -2646,6 +2646,61 @@ on one queue drained by one worker; the strip under the header shows
 what runs and what waits. The server calls the same `generation.py` the
 CLI does.
 
+**A comment or a question on a paragraph, answered by an agent**
+(2026-12-15; `authorlm/authorlm/para_comments.py`). Each card has
+**💬 Comment** beside Edit. Sending returns at once; the thread (the
+author's words, the agent's answer, follow-ups) sits under the paragraph
+and is kept in the database (`paragraph_comments`), so it survives a
+reload and a restart. The agent picks one outcome:
+- *answer*: words only;
+- *form* (the default for a change): staged with `api.stage_revisions`
+  (origin `paragraph-comment`), with a link to Merge forms on that file's
+  tab. With no master Doc, no tab for the file, or a staging that fails,
+  the proposed wording stays in the thread with the reason and an
+  **Apply as an inline edit** button;
+- *inline edit*: only when the comment asks for it ("edit inline", "just
+  fix it"); written through the page's own edit, old and new text kept on
+  the thread;
+- *take it to a chat session*: for a change to the source a manuscript is
+  generated from, a restructure, or anything past one paragraph. No edit,
+  no form: one sentence of why and a ready prompt with **Copy**.
+A turn the server stopped under shows as interrupted, with **Retry**. A
+thread finds its paragraph again by id, then exact text, then (after its
+own inline edit) by place; otherwise it is shown at the top of the
+chapter on its earlier wording. Do not answer these threads in chat
+unless the author asks: the page's agent does.
+- *Engine*: `[engines] comment_engine` in `authorlm/config.toml` (global;
+  default `claude-headless`, the subscription) and `[engines]
+  comment_model` (default: that engine's own model). On a billed engine
+  the page shows the estimate and sends only on **Yes, send**.
+- *Prompt*: `authorlm/authorlm/prompts/paragraph-comment.md` (`authorlm
+  prompts show paragraph-comment`).
+- *Reference material and generated manuscripts*:
+  `<manuscript folder>/reference.toml` (per manuscript; absent by
+  default: no reference material, chapters written by hand;
+  `authorlm/authorlm/reference.py`):
+
+  ```toml
+  files = ["~/notes/course/[0-4][0-9] *.md"]  # file, folder or glob
+  whole = ["~/notes/course/3[89] *.md"]       # optional, see below
+
+  [generated]                                 # optional
+  from = "the lessons in ~/notes/course/"
+  by = "scripts/make-chapters.py in the course repo"
+  ```
+
+  Paths start with `~` (both Macs) or are relative to the manuscript
+  folder; a home path written in full is left out and said. The files go
+  to the agent whole, labelled as reference, when together they fit
+  `[engines] reference_whole_chars` (`authorlm/config.toml`, global;
+  default 400000 characters). When they do not, the chapter's own source
+  (the file whose name spells the chapter file's) and the `whole` files
+  go whole and the rest are read on request (`reference_list`,
+  `reference_text` in the read catalogue). No file is ever cut short.
+  `[generated]` makes the agent send lasting changes to a chat session,
+  and adds to an inline edit that it is lost when the chapter is
+  generated again, with the prompt to carry it to the source.
+
 **Narration: the paid voices, and several chapters at once**
 (2026-12-04). From Browse, the two doors under the job strip, **🎙 Narration
 voices** and **✦ Several chapters**; or the view menu → Narration; links

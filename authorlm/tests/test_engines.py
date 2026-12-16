@@ -241,7 +241,8 @@ def check_catalogue(ws: str) -> None:
     names = [r.name for r in cat.CATALOGUE]
     check("catalogue: the entries", names == [
         "essay_list", "essay_text", "essay_section", "essay_summaries", "style_rules",
-        "concept_notes", "profile", "essay_version", "earlier_instances"], names)
+        "concept_notes", "profile", "essay_version", "earlier_instances",
+        "reference_list", "reference_text"], names)
     for r in cat.CATALOGUE:
         tool = r.function_tool()
         params = tool["parameters"]
