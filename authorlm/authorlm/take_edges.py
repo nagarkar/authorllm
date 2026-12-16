@@ -24,6 +24,14 @@ between them. The effect is part of the cleaned copy and of its recipe;
 `clean_edges` makes the copy again from the raw take when the declared
 effect changes, so changing an effect costs nothing.
 
+A book may also level its takes (`[takes] loudness_lufs` in
+audiobook.toml): ElevenLabs returns each voice at its own loudness, one
+voice as much as 13 dB under another, and the chapter-wide normalisation
+at stitch keeps that gap. Each cleaned copy is then measured and brought
+to the one target by a plain gain, with a limiter holding its peaks at
+`LEVEL_PEAK`. It travels with the effect as its `level` key, so it is
+part of the recipe and a changed target re-makes the copies for free.
+
 A take still sounding in its last frames (cut off mid-word) cannot be
 mended by cleaning: it is reported (`endsSounding`) for a retake.
 
@@ -65,6 +73,11 @@ SHADOW_DELAY_MS = 22
 SHADOW_VOICE_GAIN = 0.85     # the voice itself, leaving room for the shadow
 
 
+LEVEL_PEAK = 0.84            # the limiter's ceiling after levelling (-1.5 dBFS)
+LEVEL_MAX_GAIN_DB = 24.0     # never more than this, up or down
+LEVEL_FLOOR_LUFS = -60.0     # quieter than this is silence: left as it is
+
+
 def recipe_for(effect: dict | None) -> str:
     """The recipe a cleaned take records: the edge recipe, then the effect."""
     if not effect:
@@ -81,7 +94,7 @@ def _pitch(factor: float) -> str:
 def effect_filter(effect: dict | None) -> str:
     """The ffmpeg filters for an effect, to follow the trim and fades (one
     input, one output); empty when there is none."""
-    if not effect:
+    if not effect or not (effect.get("pitch") or effect.get("shadow")):
         return ""
     parts = [f"aresample={SR}"]
     pitch = effect.get("pitch")
@@ -95,6 +108,30 @@ def effect_filter(effect: dict | None) -> str:
             f"volume={shadow:g}[fxs1];"
             "[fxv1][fxs1]amix=inputs=2:normalize=0,alimiter=limit=0.9")
     return "," + ",".join(parts)
+
+
+def measure_lufs(ffmpeg: str, src: Path, af: str) -> float | None:
+    """Integrated loudness of `src` after the filters `af`; None when it
+    cannot be measured (too short, or silence)."""
+    proc = subprocess.run([ffmpeg, "-hide_banner", "-nostats", "-i", str(src),
+                           "-af", af + ",ebur128", "-f", "null", "-"],
+                          capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, check=False)
+    found = re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", proc.stderr)
+    if proc.returncode != 0 or not found:
+        return None
+    value = float(found[-1])
+    return value if value > LEVEL_FLOOR_LUFS else None
+
+
+def level_filter(measured: float | None, target: float) -> tuple[str, float]:
+    """(filters, gain in dB) that bring a take measured at `measured` to
+    `target`; no filters when it could not be measured."""
+    if measured is None:
+        return "", 0.0
+    gain = max(-LEVEL_MAX_GAIN_DB, min(LEVEL_MAX_GAIN_DB, target - measured))
+    return (f",volume={gain:.2f}dB,alimiter=limit={LEVEL_PEAK}:level=disabled",
+            round(gain, 2))
 
 
 def raw_rel(rel: str) -> str:
@@ -182,7 +219,7 @@ def clean_take(ffmpeg: str, root: Path, rel: str, quality: str,
                dry_run: bool = False, effect: dict | None = None) -> dict:
     """Write the cleaned copy of the raw take at `rel`, with the role's
     `effect` when it has one. Returns `{raw, rel, blipMs, trimmedSecs,
-    endsSounding, recipe}`; on a dry run nothing is written and `rel` is
+    endsSounding, recipe}`, and `gainDb` when the take was levelled; on a dry run nothing is written and `rel` is
     where it would go."""
     bitrate = bitrate_of(quality)
     if not bitrate:
@@ -203,6 +240,10 @@ def clean_take(ffmpeg: str, root: Path, rel: str, quality: str,
     af = (f"atrim=end={end:.6f},afade=t=in:d={FADE_IN_MS / 1000},"
           f"afade=t=out:st={max(end - fo, 0):.6f}:d={fo}"
           + effect_filter(effect))
+    level = (effect or {}).get("level")
+    if level:
+        leveller, info["gainDb"] = level_filter(measure_lufs(ffmpeg, src, af), level)
+        af += leveller
     dest = root / out_rel
     tmp = dest.with_name(dest.name + ".tmp.mp3")
     proc = subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(src), "-af", af,
