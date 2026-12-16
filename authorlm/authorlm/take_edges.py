@@ -26,7 +26,7 @@ effect changes, so changing an effect costs nothing.
 
 A book may also level its takes (`[takes] loudness_lufs` in
 audiobook.toml): ElevenLabs returns each voice at its own loudness, one
-voice as much as 13 dB under another, and the chapter-wide normalisation
+voice as much as 11 dB under another, and the chapter-wide normalisation
 at stitch keeps that gap. Each cleaned copy is then measured and brought
 to the one target by a plain gain, with a limiter holding its peaks at
 `LEVEL_PEAK`. It travels with the effect as its `level` key, so it is

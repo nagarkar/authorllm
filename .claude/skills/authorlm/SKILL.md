@@ -2793,7 +2793,7 @@ to choose an ElevenLabs voice just to listen with Mac `say`.
    from their raw files, and every stitch does the same first; nothing
    is rendered again. The author chooses the values by ear.
    Voices come back from ElevenLabs at different loudness (one can
-   sit 13 dB under another). `[takes] loudness_lufs = -20` brings
+   sit 11 dB under another). `[takes] loudness_lufs = -20` brings
    every take to one loudness, peaks held under -1.5 dB; 0 (the
    default) leaves them as rendered. Applied the same free way.
 4. Run `export_audio` (`authorlm audio export -m <ms>`), then

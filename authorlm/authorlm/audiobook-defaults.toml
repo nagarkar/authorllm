@@ -51,7 +51,7 @@ rate = 175                    # words per minute, multiplied by the cast row's s
 #   `audio edges` (and every stitch) applies a change to the existing takes
 
 [takes]                      # what is done to every paid take after rendering; free
-loudness_lufs = 0             # 0 leaves each take as loud as ElevenLabs returned it (voices differ by up to 13 dB);
+loudness_lufs = 0             # 0 leaves each take as loud as ElevenLabs returned it (voices can differ by 10 dB);
                               # -20 brings every take to one loudness, peaks held under -1.5 dB. `audio edges` and every stitch apply a change
 
 # Optional exact-file text override; repeat for each file, with no parent inheritance.
