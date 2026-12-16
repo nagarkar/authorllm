@@ -529,14 +529,52 @@ def check_italic_terms(units: list[str], accepted: str = "",
 
 # ------------------------------------------------------------ the entry
 
+# The checks that are one style law made mechanical, each with the words
+# its law is recognised by. A file whose guide displaces that law (the
+# Sermons keep the preacher's "What then have we said?") is not held to
+# the check: the law's scope is the check's scope (owner).
+LAW_CHECKS = {
+    "what-opener": re.compile(r"start sentences? with (?:the word )?\W?what", re.I),
+    "this-not-that": re.compile(r"this\W+not\W+that", re.I),
+}
+
+
+LINT_PREFIX = "lint:"        # in a law's `overrides`: the check it displaces
+
+
+def displaced_checks(layers: list[dict]) -> frozenset[str]:
+    """The law-bound checks a file is not held to: `layers` is every law
+    that reaches the file (`styles.effective_layers`), and a check is
+    dropped when its law reaches the file only displaced, or when a law
+    in force names it (`lint:what-opener` in its `overrides`). A book with
+    neither keeps the check."""
+    out = set()
+    for code, pattern in LAW_CHECKS.items():
+        laws = [e for e in layers if pattern.search(e.get("statement") or "")]
+        if laws and all(e.get("displaced_by") for e in laws):
+            out.add(code)
+    # A law retired into the lint has no row left to displace, so a law in
+    # force names the check itself: `overrides` holds `lint:<code>`.
+    for e in layers:
+        if e.get("displaced_by"):
+            continue
+        for part in (e.get("overrides") or "").split(","):
+            part = part.strip()
+            if part.startswith(LINT_PREFIX) and part[len(LINT_PREFIX):] in LAW_CHECKS:
+                out.add(part[len(LINT_PREFIX):])
+    return frozenset(out)
+
+
 def lint_text(text: str, *, corpus: dict[str, list[str]] | None = None,
               concepts: list[tuple[str, str]] | None = None,
               this_file: str | None = None, max_grade: float = 13.0,
               long_sentence: int = 40, overlap_n: int = 8,
-              accepted: str = "", brief: str = "") -> Report:
+              accepted: str = "", brief: str = "",
+              skip: frozenset[str] = frozenset()) -> Report:
     """`accepted` and `brief` seed the italic-term check: the writeup's
     accepted text and brief are where a borrowed term is first set in
-    italics, and the draft answers for keeping it so."""
+    italics, and the draft answers for keeping it so. `skip` names checks
+    the file is not held to (`displaced_checks`)."""
     units = paragraphs(text)
     findings: list[Finding] = []
     findings += check_what_opener(units)
@@ -550,6 +588,7 @@ def lint_text(text: str, *, corpus: dict[str, list[str]] | None = None,
     if concepts:
         findings += check_redefinition(units, concepts, this_file)
     findings += check_italic_terms(units, accepted, brief)
+    findings = [f for f in findings if f.code not in skip]
     findings.sort(key=lambda f: (f.unit, {"error": 0, "warning": 1,
                                           "info": 2}[f.severity], f.code))
     return Report(findings)
