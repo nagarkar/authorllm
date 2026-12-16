@@ -1086,6 +1086,12 @@ Summary hierarchy, step 4 (docs/summary-hierarchy-design.md §3.4, §4.5, §6.6,
 
 `export docx --watermark TEXT --format "font=…; size=…; line-spacing=…"` (nagarkar/authorllm#469): the watermark header and footer parts, the restyled styles.xml, and that a plain export is pandoc's output untouched.
 
+## `tests.test_export_epub`
+
+`authorlm/tests/test_export_epub.py`
+
+`export epub`: what a reader's app shows. The book's own title, whole or in part; one title page, with the author and the copyright line; a chapter file and a contents entry per level-1 heading, an epigraph above the heading set under it; a continuation file inside the chapter before it; a file with no level-1 heading kept on a page of its own; one file alone titled by its heading (#674).
+
 ## `tests.test_export_escapes`
 
 `authorlm/tests/test_export_escapes.py`

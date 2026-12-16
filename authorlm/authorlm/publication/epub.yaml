@@ -1,7 +1,8 @@
-# Reflowable EPUB presentation. File wrappers, rather than H1 headings,
-# define essay boundaries, so heading grammar remains purely hierarchical.
+# Reflowable EPUB presentation. Each level-1 heading starts a chapter file
+# and a contents entry; structure.lua unwraps the file wrappers so the
+# writer can see those headings.
 to: epub3
-split-level: 0
+split-level: 1
 # TeX math becomes MathML (Apple Books, Thorium, Kindle Enhanced
 # Typesetting). Without this pandoc's "plain" fallback emits raw TeX for
 # any fraction or environment (docs/math-and-physics-guidelines.md).
