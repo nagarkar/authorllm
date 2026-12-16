@@ -1,6 +1,7 @@
 """`export epub`: what a reader's app shows. The book's own title, whole
 or in part; one title page, with the author and the copyright line; a
-chapter file and a contents entry per level-1 heading; a continuation
+chapter file and a contents entry per level-1 heading, an epigraph above
+the heading set under it; a continuation
 file inside the chapter before it; a file with no level-1 heading kept
 on a page of its own; one file alone titled by its heading (#674).
 
@@ -30,7 +31,7 @@ FILES = {
     "preface-more.md": "## The Background\n\nMore of the preface.\n",
     "one.md": "# Sermon One\n\nFirst.\n\n# Sermon Two\n\nSecond.\n",
     "note.md": "A page with no heading at all.\n",
-    "two.md": "# The Last Chapter\n\nLast.\n",
+    "two.md": "*An epigraph above the heading.*\n\n# The Last Chapter\n\nLast.\n",
 }
 TOC = "".join(f'[[chapter]]\nfile = "{name}"\n\n' for name in FILES)
 
@@ -102,6 +103,13 @@ def main() -> int:
         b = book(ms / "_exports" / "The Whole Book.epub")
         check("six files, five chapters: the note has no level-1 heading",
               len(b["chapters"]) == 5, b["chapters"])
+        last = next(t for t in b["texts"].values() if "An epigraph above" in t)
+        check("a chapter with an epigraph above its heading has its entry, "
+              "and the epigraph sits under the heading in that chapter",
+              "The Last Chapter" in [label for _, label in b["entries"]]
+              and "Sermon Two" not in last
+              and last.index("The Last Chapter</h1>") < last.index("An epigraph above")
+              < last.index("Last."), last[-600:])
         held = next(t for t in b["texts"].values() if "no heading at all" in t)
         check("the note stays with the chapter before it, on a page of its own",
               "Sermon Two" in held and 'class="authorlm-file' in held)

@@ -18,6 +18,12 @@
   font-size: 0.8em;
 }
 
+/* What stood above a chapter's heading in its file, set under it. */
+.authorlm-epigraph {
+  margin: 1em 2em 2em;
+  font-style: italic;
+}
+
 /* A hyphen in a heading reads as a misprint. */
 h1, h2, h3, h4, h5, h6 {
   -webkit-hyphens: none;

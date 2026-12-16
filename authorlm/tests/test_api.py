@@ -10249,12 +10249,12 @@ def main_test() -> None:
                   epub.exists() and epub.stat().st_size > 1000
                   and scoped["markdown"] != whole["markdown"]
                   and Path(whole["markdown"]).exists(), str(scoped))
-            check("EPUB uses semantic file breaks and declarative CSS",
-                  ".authorlm-file {" in css
-                  and ('class="authorlm-file authorlm-essay '
-                       'authorlm-matter-main"') in xhtml
-                  and xhtml.index("An opening epigraph.")
-                  < xhtml.index("Intro"), xhtml[:1000])
+            check("EPUB starts a chapter at the file's heading, sets the "
+                  "epigraph above it under it, and uses declarative CSS",
+                  ".authorlm-file {" in css and ".authorlm-epigraph" in css
+                  and 'class="authorlm-epigraph"' in xhtml
+                  and xhtml.index("Intro</h1>")
+                  < xhtml.index("An opening epigraph."), xhtml[:1000])
             check("EPUB metadata carries canonical publication identity",
                   "Author Penname" in package
                   and "Author House LLC" in package, package[:1000])
