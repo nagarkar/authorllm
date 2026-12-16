@@ -120,6 +120,7 @@ _CONFIG_DEFAULTS: dict = {
     # Sound added to a role's takes after rendering, keyed by cast key
     # (take_edges.effect_filter). Free: no take is rendered again.
     "effects": {},
+    "takes": {"loudness_lufs": 0},
 }
 
 # name → (low, high, the value that means "no change")
@@ -234,6 +235,10 @@ def _validate_config(data: dict, where: str) -> None:
                 continue
             if isinstance(default, int) and not isinstance(val, int):
                 raise AudioError(f"{where}: {section}.{key} must be an integer")
+            if (section, key) == ("takes", "loudness_lufs") and val != 0 \
+                    and not -40 <= val <= -10:
+                raise AudioError(f"{where}: takes.loudness_lufs = {val!r} must "
+                                 "be 0 (off) or from -40 to -10")
             if isinstance(default, str) and not isinstance(val, str):
                 raise AudioError(f"{where}: {section}.{key} must be a string")
             legal = _ENUMS.get((section, key))
@@ -275,6 +280,11 @@ def effect_of(config: dict, cast_key: str) -> dict | None:
     declared = (config.get("effects") or {}).get(cast_key) or {}
     effect = {name: float(declared[name]) for name in EFFECT_KEYS
               if name in declared and float(declared[name]) != EFFECT_KEYS[name][2]}
+    # The book's take loudness rides with every role's effect, so it is in
+    # each cleaned copy's recipe and a changed target re-makes the copies.
+    level = (config.get("takes") or {}).get("loudness_lufs") or 0
+    if level:
+        effect["level"] = float(level)
     return effect or None
 
 

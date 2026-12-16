@@ -210,6 +210,34 @@ class FileTests(unittest.TestCase):
         self.assertEqual(audio.effect_of({"effects": {"a": {"shadow": 0.3}}}, "a"),
                          {"shadow": 0.3})
 
+    def test_takes_are_levelled_to_the_books_loudness(self) -> None:
+        from authorlm import audio
+        loud, soft = f"audio/loud.{self.Q}.mp3", f"audio/soft.{self.Q}.mp3"
+        self.write_mp3(loud, clip(quiet(100), tone(2000), quiet(400)))
+        body = clip(quiet(100), tone(2000), quiet(400))
+        self.write_mp3(soft, array("f", (x * 0.1 for x in body)))
+        effect = audio.effect_of({"effects": {}, "takes": {"loudness_lufs": -20}}, "anyone")
+        self.assertEqual(effect, {"level": -20.0})
+        self.assertEqual(te.effect_filter(effect), "")
+        got = {}
+        for rel in (loud, soft):
+            info = te.clean_take(self.ffmpeg, self.root, rel, self.Q, effect=effect)
+            self.assertEqual(info["recipe"], te.EDGE_RECIPE + ";fx:level=-20")
+            got[rel] = (info["gainDb"],
+                        te.measure_lufs(self.ffmpeg, self.root / info["rel"], "anull"))
+        # 20 dB apart as rendered, one loudness once cleaned.
+        self.assertAlmostEqual(got[soft][0] - got[loud][0], 20, delta=1.5)
+        for rel in got:
+            self.assertAlmostEqual(got[rel][1], -20, delta=1.5)
+        peak = max(abs(x) for x in te.decode(self.ffmpeg, self.root / te.edged_rel(soft, self.Q)))
+        self.assertLessEqual(peak, 0.9)
+        # Off by default; silence is left alone; the setting is checked.
+        self.assertIsNone(audio.effect_of({"effects": {}, "takes": {"loudness_lufs": 0}}, "a"))
+        self.assertEqual(te.level_filter(None, -20), ("", 0.0))
+        self.assertEqual(te.level_filter(-90.0, -20)[1], te.LEVEL_MAX_GAIN_DB)
+        with self.assertRaises(audio.AudioError):
+            audio._validate_config({"takes": {"loudness_lufs": -5}}, "t")
+
     def test_cut_off_take_is_listed_on_every_run(self) -> None:
         sid = "b" * 32
         rel = f"audio/{sid}.{self.Q}.mp3"
