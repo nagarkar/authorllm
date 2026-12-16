@@ -52,6 +52,11 @@
       "level": 2
     },
     {
+      "type": "silence",
+      "id": "8db074aa201890e496b7e8d1f1cdf3d2",
+      "durationMs": 700
+    },
+    {
       "type": "speech",
       "id": "dc1180f3ea44578c278b20d9812fb94a",
       "kind": "paragraph",
@@ -75,7 +80,7 @@
     },
     {
       "type": "silence",
-      "id": "c58c2c58d23663e157331f86f2663968",
+      "id": "efae8d77f0ee923eceed0cecc954617f",
       "durationMs": 2250
     },
     {
@@ -95,6 +100,11 @@
         "line": 7
       },
       "level": 2
+    },
+    {
+      "type": "silence",
+      "id": "fd9a751785a00d3b7ce59ddf2c9e0261",
+      "durationMs": 700
     },
     {
       "type": "speech",
@@ -120,7 +130,7 @@
     },
     {
       "type": "silence",
-      "id": "fd9a751785a00d3b7ce59ddf2c9e0261",
+      "id": "802c5bd727840da6e79256cf764cf98e",
       "durationMs": 700
     },
     {
@@ -147,7 +157,7 @@
     },
     {
       "type": "silence",
-      "id": "802c5bd727840da6e79256cf764cf98e",
+      "id": "e0dec95cc53ca79d30f3611380d0a325",
       "durationMs": 700
     },
     {
@@ -170,7 +180,7 @@
     },
     {
       "type": "silence",
-      "id": "e0dec95cc53ca79d30f3611380d0a325",
+      "id": "5969c34c8007125423a7741510273838",
       "durationMs": 700
     },
     {
@@ -206,7 +216,7 @@
     },
     {
       "type": "silence",
-      "id": "568f73e514f36d3bf4321ad9f1660269",
+      "id": "f9460b2d369632370f5034cd01cf10d4",
       "durationMs": 2250
     },
     {
@@ -228,6 +238,11 @@
       "level": 2
     },
     {
+      "type": "silence",
+      "id": "ffee6bbc54c848c5cd5c05585d98ebcf",
+      "durationMs": 700
+    },
+    {
       "type": "speech",
       "id": "89a8518d9b021f7f2dc104a6212c1b0d",
       "kind": "paragraph",
@@ -246,7 +261,7 @@
     },
     {
       "type": "silence",
-      "id": "728cd3d15a767c8e6e0965249a83096b",
+      "id": "6b17bc0f7f19c822e9be04d8b22a8de6",
       "durationMs": 1500
     },
     {
@@ -268,7 +283,7 @@
     },
     {
       "type": "silence",
-      "id": "aa58631145a9944ecea947ed9fb73f8c",
+      "id": "14cf93c99aa4b8d9a7ed4526a2a82202",
       "durationMs": 700
     },
     {
@@ -290,7 +305,7 @@
     },
     {
       "type": "silence",
-      "id": "98c8e5e90394e532aae8937f262c0727",
+      "id": "ac49dba60bcd5dc501e84bddabe307eb",
       "durationMs": 2000
     }
   ]

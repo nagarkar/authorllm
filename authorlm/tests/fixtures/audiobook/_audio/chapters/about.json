@@ -29,6 +29,11 @@
       "level": 1
     },
     {
+      "type": "silence",
+      "id": "6f28f8fa2fb1369015c2035635647b68",
+      "durationMs": 700
+    },
+    {
       "type": "speech",
       "id": "f3757b7b53b8cb292e5e356d485a4a33",
       "kind": "paragraph",
@@ -47,7 +52,7 @@
     },
     {
       "type": "silence",
-      "id": "d08b11e060eef3853a83e275e8292f88",
+      "id": "1d0f3e64a57976ed1ed9e77ef273344f",
       "durationMs": 2000
     }
   ]

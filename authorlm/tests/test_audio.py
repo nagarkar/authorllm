@@ -376,9 +376,11 @@ def check_fixture_and_hash() -> None:
         silences = [s["durationMs"] for s in sermons["sections"]
                     if s["type"] == "silence"]
         check("silences: head gap 800 (not the H1's 3250), H2 2250 after a "
-              "paragraph, 700 between paragraphs, rule 1500 (max, not sum), "
-              "tail gap 2000",
-              silences == [800, 2250, 2250, 700, 700, 700, 2250, 1500, 700, 2000],
+              "paragraph, 700 between paragraphs and after a heading (a "
+              "heading straight after a heading keeps the larger 2250), rule "
+              "1500 (max, not sum), tail gap 2000",
+              silences == [800, 2250, 700, 2250, 700, 700, 700, 700, 2250, 700,
+                           1500, 700, 2000],
               str(silences))
 
         # --- the five consequences of the hash (design §6) ---
@@ -2052,7 +2054,7 @@ def check_generation() -> None:
               and "stitched" in state and "stitchKeys" in state)
         check("stitch key matches the Rust literal for the fixture chapter",
               gen.stitch_key(gen.load_chapter(root, gen.load_book(root), "sermons"))
-              == "bf49100e19686707")
+              == "de5c3f1b0200c99c")
         check("fold pairs curly and straight quotes",
               gen.fold("“O Stranger” — said he") == gen.fold('"o stranger" - said he'))
 
