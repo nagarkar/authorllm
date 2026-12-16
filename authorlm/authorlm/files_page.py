@@ -31,6 +31,34 @@ TEXT_SUFFIXES = {".md", ".txt", ".toml", ".json", ".csv", ".tsv", ".yaml",
                  ".vtt", ".ini", ".cfg", ".tex", ".bib"}
 TEXT_SHOWN_BYTES = 1_000_000
 
+# The folder list's order. The choice is a personal setting, the same in
+# every folder, so it lives in browser storage (localStorage, per origin)
+# and survives a reload; the server always sends reading order by name,
+# which is what a browser without scripts shows. Folders stay first.
+_SORT_SCRIPT = """
+(function(){
+var list=document.querySelector('ul.list'),bar=document.querySelector('.sort');
+if(!list||!bar)return;
+var KEY='authorlm.files.sort',first={name:1,size:-1,date:-1},st={by:'name',dir:1};
+try{var v=JSON.parse(localStorage.getItem(KEY));if(v&&first[v.by]&&(v.dir===1||v.dir===-1))st=v;}catch(e){}
+function apply(){
+var rows=[].slice.call(list.children);
+rows.sort(function(a,b){
+var f=(+b.dataset.dir)-(+a.dataset.dir);if(f)return f;
+var c=st.by==='name'?0:(+a.dataset[st.by])-(+b.dataset[st.by]);
+return (c||((+a.dataset.name)-(+b.dataset.name)))*st.dir;});
+rows.forEach(function(r){list.appendChild(r);});
+[].forEach.call(bar.querySelectorAll('button'),function(b){
+var on=b.dataset.by===st.by;b.setAttribute('aria-pressed',on?'true':'false');
+b.textContent=b.dataset.label+(on?(st.dir>0?' \u2191':' \u2193'):'');});}
+bar.addEventListener('click',function(e){
+var b=e.target.closest('button');if(!b)return;
+st=b.dataset.by===st.by?{by:st.by,dir:-st.dir}:{by:b.dataset.by,dir:first[b.dataset.by]};
+try{localStorage.setItem(KEY,JSON.stringify(st));}catch(e){}
+apply();});
+apply();})();
+"""
+
 _STYLE = """
 :root{color-scheme:light dark;--bg:#faf8f3;--fg:#22201c;--dim:#6b665d;--line:#e2ddd2;--card:#fff;--link:#1d4f91}
 @media(prefers-color-scheme:dark){:root{--bg:#1c1b19;--fg:#e8e4dc;--dim:#a39d92;--line:#35322d;--card:#252320;--link:#8ab4f0}}
@@ -53,6 +81,9 @@ audio,video{width:100%;margin:.2rem 0}
 img.shown{max-width:100%;height:auto;border-radius:8px}
 pre.text{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;font:14px/1.5 ui-monospace,Menlo,monospace}
 p.note{color:var(--dim)}
+.sort{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:0 0 .6rem;color:var(--dim);font-size:.9rem}
+.sort button{font:inherit;min-height:44px;padding:.4rem .9rem;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--fg);cursor:pointer}
+.sort button[aria-pressed=true]{border-color:var(--link);color:var(--link);font-weight:600}
 a.btn{display:inline-block;padding:.6rem 1rem;border:1px solid var(--line);border-radius:8px;background:var(--card);text-decoration:none;margin:.3rem .5rem .8rem 0}
 """
 
@@ -165,7 +196,7 @@ def _page(name: str, parts: list[str], body: str) -> str:
 def _folder_body(name: str, parts: list[str], folder: Path) -> str:
     esc = html.escape
     rows = []
-    for p in entries(folder):
+    for at, p in enumerate(entries(folder)):
         sub = [*parts, p.name]
         try:
             st = p.stat()
@@ -176,7 +207,9 @@ def _folder_body(name: str, parts: list[str], folder: Path) -> str:
                 count = sum(1 for c in p.iterdir() if not c.name.startswith("."))
             except OSError:
                 count = 0
-            rows.append(f'<li><a class="row" href="{_href("files", name, sub)}">'
+            rows.append(f'<li data-dir="1" data-name="{at}" data-size="{count}" '
+                        f'data-date="{int(st.st_mtime)}">'
+                        f'<a class="row" href="{_href("files", name, sub)}">'
                         f'<span class="name">📁 {esc(p.name)}</span>'
                         f'<span class="meta">{count} item{"" if count == 1 else "s"}</span></a></li>')
             continue
@@ -184,13 +217,21 @@ def _folder_body(name: str, parts: list[str], folder: Path) -> str:
         if kind_of(p) == "audio":
             player = (f'<audio controls preload="none" '
                       f'src="{_href("raw", name, sub)}"></audio>')
-        rows.append(f'<li><a class="row" href="{_href("files", name, sub)}">'
+        rows.append(f'<li data-dir="0" data-name="{at}" data-size="{st.st_size}" '
+                    f'data-date="{int(st.st_mtime)}">'
+                    f'<a class="row" href="{_href("files", name, sub)}">'
                     f'<span class="name">{esc(p.name)}</span>'
                     f'<span class="meta">{_size(st.st_size)} · {_when(st.st_mtime)}</span></a>'
                     f'{player}</li>')
     if not rows:
         return '<p class="note">This folder is empty.</p>'
-    return f'<ul class="list">{"".join(rows)}</ul>'
+    buttons = "".join(
+        f'<button type="button" data-by="{by}" data-label="{label}" '
+        f'aria-pressed="false">{label}</button>'
+        for by, label in (("name", "Name"), ("size", "Size"), ("date", "Date")))
+    return (f'<div class="sort" role="group" aria-label="Sort by">Sort by {buttons}</div>'
+            f'<ul class="list">{"".join(rows)}</ul>'
+            f'<script>{_SORT_SCRIPT}</script>')
 
 
 def _file_body(name: str, parts: list[str], file: Path) -> str:
