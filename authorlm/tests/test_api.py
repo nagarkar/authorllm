@@ -10250,7 +10250,7 @@ def main_test() -> None:
                   and scoped["markdown"] != whole["markdown"]
                   and Path(whole["markdown"]).exists(), str(scoped))
             check("EPUB uses semantic file breaks and declarative CSS",
-                  "authorlm-file + .authorlm-file" in css
+                  ".authorlm-file {" in css
                   and ('class="authorlm-file authorlm-essay '
                        'authorlm-matter-main"') in xhtml
                   and xhtml.index("An opening epigraph.")

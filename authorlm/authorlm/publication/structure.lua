@@ -63,8 +63,10 @@ end
 -- each top-level heading it can see, and it sees none inside a wrapper.
 -- So a file that opens with a level-1 heading is unwrapped: its heading
 -- starts the chapter. A continuation file is unwrapped too and runs on
--- in the chapter before it. Any other file keeps its wrapper, which
--- epub.css starts on a new page inside the chapter it follows.
+-- in the chapter before it. Any other file (no heading, or an epigraph
+-- above its heading) keeps its wrapper, which epub.css starts on a new
+-- page inside the chapter it follows; a heading inside it has no
+-- contents entry.
 local function first_content(blocks)
   for _, block in ipairs(blocks) do
     if block.t ~= "RawBlock" then
