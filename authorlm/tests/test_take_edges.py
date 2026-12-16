@@ -58,11 +58,25 @@ class PlanTests(unittest.TestCase):
         a = clip(tone(1000), quiet(600), tone(30), quiet(400))
         self.assertEqual(te.plan_edges(a)["blipMs"], 0)
 
-    def test_clean_ending_is_left_whole(self) -> None:
+    def test_clean_ending_keeps_its_voice_and_300_ms_of_silence(self) -> None:
         a = clip(tone(1000), quiet(500))
         p = te.plan_edges(a)
-        self.assertEqual((p["blipMs"], p["endSample"], p["endsSounding"]),
-                         (0, len(a), False))
+        self.assertEqual((p["blipMs"], p["startSample"], p["endsSounding"]),
+                         (0, 0, False))
+        self.assertAlmostEqual(p["endSample"], SR * 1300 // 1000, delta=te.FRAME)
+
+    def test_silent_edges_are_cut_to_300_ms_and_no_voice_is_taken(self) -> None:
+        a = clip(quiet(2000), tone(800), quiet(200), tone(400), quiet(1300))
+        p = te.plan_edges(a)
+        self.assertAlmostEqual(p["startSample"], SR * 1700 // 1000, delta=te.FRAME)
+        self.assertAlmostEqual(p["endSample"], SR * 3700 // 1000, delta=te.FRAME)
+        # Short edges and inner pauses are left as they are; silence alone too.
+        b = clip(quiet(200), tone(600), quiet(900), tone(600), quiet(250))
+        q = te.plan_edges(b)
+        self.assertEqual((q["startSample"], q["endSample"]), (0, len(b)))
+        c = clip(quiet(1500))
+        self.assertEqual((te.plan_edges(c)["startSample"], te.plan_edges(c)["endSample"]),
+                         (0, len(c)))
 
     def test_names(self) -> None:
         q = "mp3_44100_192"
@@ -136,6 +150,15 @@ class FileTests(unittest.TestCase):
         self.assertEqual(first["cleaned"][0]["blipMs"], 20)
         again = generation.clean_edges(ms, "c")
         self.assertEqual((again["cleaned"], again["already"]), ([], 1))
+
+    def test_cleaned_copy_loses_only_the_silent_edges(self) -> None:
+        rel = f"audio/lead.{self.Q}.mp3"
+        self.write_mp3(rel, clip(quiet(2000), tone(1000), quiet(1500)))
+        info = te.clean_take(self.ffmpeg, self.root, rel, self.Q)
+        self.assertAlmostEqual(info["leadSecs"], 1.7, delta=0.06)
+        out = te.decode(self.ffmpeg, self.root / info["rel"])
+        self.assertAlmostEqual(len(out) / SR, 1.6, delta=0.08)
+        self.assertGreater(max(abs(x) for x in out[SR // 2: SR]), 0.2)
 
     def test_effect_is_part_of_the_cleaned_copy(self) -> None:
         rel = f"audio/fx.{self.Q}.mp3"

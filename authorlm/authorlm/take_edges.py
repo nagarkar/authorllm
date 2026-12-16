@@ -12,7 +12,11 @@ actual legitimate voice"): a run of sound no longer than `BLIP_MAX_MS`,
 starting after at least `GAP_MIN_MS` of quiet and ending within
 `TAIL_MS` of the end. No syllable is that short or that isolated, so a
 word is never taken. The silence before the blip is kept up to
-`KEEP_SILENCE_MS`. Every take then gets a `FADE_IN_MS` fade-in and a
+`KEEP_SILENCE_MS`. Silence at either end of a take is cut down to
+`KEEP_SILENCE_MS` as well (owner): ElevenLabs returns some takes with
+one or two seconds of it, which stacked on the configured gaps and made
+them uneven. Only frames with no sound go; the first and last sounding
+frames keep `KEEP_SILENCE_MS` around them. Every take then gets a `FADE_IN_MS` fade-in and a
 `FADE_OUT_MS` fade-out, both shorter than any phoneme; after a cut the
 fade-out falls in the kept silence.
 
@@ -64,8 +68,9 @@ FADE_IN_MS = 5
 FADE_OUT_MS = 20
 ANALYSE_SECS = 4.0           # the tail read for the analysis
 EDGED_MARK = "-edged"
-EDGE_RECIPE = (f"v1:blip<={BLIP_MAX_MS}ms,gap>={GAP_MIN_MS}ms,tail<={TAIL_MS}ms,"
-               f"keep{KEEP_SILENCE_MS}ms,fade{FADE_IN_MS}/{FADE_OUT_MS}ms")
+EDGE_RECIPE = (f"v2:blip<={BLIP_MAX_MS}ms,gap>={GAP_MIN_MS}ms,tail<={TAIL_MS}ms,"
+               f"keep{KEEP_SILENCE_MS}ms,fade{FADE_IN_MS}/{FADE_OUT_MS}ms,"
+               f"silent-edges<={KEEP_SILENCE_MS}ms")
 
 
 SHADOW_PITCH = 0.84          # the shadow copy, relative to the voice
@@ -164,9 +169,22 @@ def sounding_runs(db: list[float]) -> list[tuple[int, int]]:
     return runs
 
 
+def _first_loud(samples: array, starts: range) -> int | None:
+    """Where the first sounding 10 ms frame begins, trying `starts` in order."""
+    floor = FRAME * 10 ** (QUIET_DB / 10)
+    for i in starts:
+        acc = 0.0
+        for v in samples[i:i + FRAME]:
+            acc += v * v
+        if acc > floor:
+            return i
+    return None
+
+
 def plan_edges(samples: array) -> dict:
-    """Where the cleaned take ends, from the decoded mono samples.
-    Returns `{endSample, blipMs, endsSounding}`; `blipMs` 0 cuts nothing."""
+    """Where the cleaned take starts and ends, from the decoded mono
+    samples. Returns `{startSample, endSample, blipMs, endsSounding}`;
+    `blipMs` 0 means no blip was cut."""
     n = len(samples)
     off = max(0, n - int(ANALYSE_SECS * SR))
     off -= off % FRAME
@@ -182,7 +200,17 @@ def plan_edges(samples: array) -> dict:
             end = off + min(bs, pe + KEEP_SILENCE_MS // 10) * FRAME
     tail = db[(end - off) // FRAME - 2:(end - off) // FRAME] if end > off else []
     sounding = bool(tail) and max(tail) > QUIET_DB
-    return {"endSample": end, "blipMs": blip, "endsSounding": sounding}
+    # Silent edges: keep KEEP_SILENCE_MS before the first sounding frame
+    # and after the last one that survives the blip cut.
+    keep = KEEP_SILENCE_MS * SR // 1000
+    start = 0
+    first = _first_loud(samples, range(0, end - FRAME + 1, FRAME))
+    if first is not None:
+        last = _first_loud(samples, range((end // FRAME - 1) * FRAME, -1, -FRAME))
+        start = max(0, first - keep)
+        end = min(end, last + FRAME + keep)
+    return {"startSample": start, "endSample": end, "blipMs": blip,
+            "endsSounding": sounding}
 
 
 def decode(ffmpeg: str, path: Path) -> array:
@@ -219,7 +247,7 @@ def clean_take(ffmpeg: str, root: Path, rel: str, quality: str,
                dry_run: bool = False, effect: dict | None = None) -> dict:
     """Write the cleaned copy of the raw take at `rel`, with the role's
     `effect` when it has one. Returns `{raw, rel, blipMs, trimmedSecs,
-    endsSounding, recipe}`, and `gainDb` when the take was levelled; on a dry run nothing is written and `rel` is
+    endsSounding, recipe}` (`leadSecs` is what came off the start), and `gainDb` when the take was levelled; on a dry run nothing is written and `rel` is
     where it would go."""
     bitrate = bitrate_of(quality)
     if not bitrate:
@@ -232,13 +260,16 @@ def clean_take(ffmpeg: str, root: Path, rel: str, quality: str,
     out_rel = edged_rel(rel, quality)
     info = {"raw": rel, "rel": out_rel, "blipMs": p["blipMs"],
             "trimmedSecs": round((len(samples) - p["endSample"]) / SR, 3),
+            "leadSecs": round(p["startSample"] / SR, 3),
             "endsSounding": p["endsSounding"], "recipe": recipe_for(effect)}
     if dry_run:
         return info
+    start = p["startSample"] / SR
     end = p["endSample"] / SR
     fo = FADE_OUT_MS / 1000
-    af = (f"atrim=end={end:.6f},afade=t=in:d={FADE_IN_MS / 1000},"
-          f"afade=t=out:st={max(end - fo, 0):.6f}:d={fo}"
+    af = (f"atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS,"
+          f"afade=t=in:d={FADE_IN_MS / 1000},"
+          f"afade=t=out:st={max(end - start - fo, 0):.6f}:d={fo}"
           + effect_filter(effect))
     level = (effect or {}).get("level")
     if level:
