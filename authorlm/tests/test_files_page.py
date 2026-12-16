@@ -134,6 +134,25 @@ def test_files_page_over_the_server() -> None:
         server.server_close()
 
 
+def test_a_folder_can_be_sorted_by_name_size_and_date() -> None:
+    root = _folder()
+    page = files_page.page(NAME, root, "_audio/short edition")
+    for by in ("name", "size", "date"):
+        check(f"the listing has a sort button for {by}", f'data-by="{by}"' in page)
+    check("each row carries its size for the sort",
+          'data-size="10"' in page and 'data-size="6"' in page, page)
+    check("each row carries its reading-order place and date",
+          page.count('data-name="') == 2 and page.count('data-date="') == 2)
+    check("the choice is kept in browser storage", "localStorage" in page)
+    top = files_page.page(NAME, root, "")
+    check("folders are marked so they stay first",
+          'data-dir="1"' in top and 'data-dir="0"' in top)
+    empty = root / "empty"
+    empty.mkdir()
+    check("an empty folder has no sort buttons",
+          "data-by=" not in files_page.page(NAME, root, "empty"))
+
+
 def test_kinds() -> None:
     kinds = {"a.mp3": "audio", "a.m4b": "audio", "a.wav": "audio", "a.png": "image",
              "a.md": "text", "a.toml": "text", "a.html": "page", "a.epub": "other"}
