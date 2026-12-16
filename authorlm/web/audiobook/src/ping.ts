@@ -14,6 +14,7 @@
 // (`authorlm.wf.ping`: "off" | "sound" | "notify"; default "sound").
 
 import { recall, remember } from "./remember";
+import { playbackFor } from "./audioMix";
 
 export type PingMode = "off" | "sound" | "notify";
 export const PING_KEY = "authorlm.wf.ping";
@@ -32,18 +33,15 @@ export function setPingMode(m: PingMode): void {
 // On an iPhone, Web Audio plays in the "ambient" category, which the
 // ring/silent switch mutes (owner, 2026-12-11: "I haven't heard any chimes
 // on this page so far"). Safari 16.4+ lets a page play as "playback"
-// instead, which the switch does not mute. Nothing can sound while the
-// phone is locked or Safari is in the background: iOS pauses the page.
-function playbackSession(): void {
-  try {
-    const s = (navigator as unknown as { audioSession?: { type: string } }).audioSession;
-    if (s && s.type !== "playback") s.type = "playback";
-  } catch { /* not offered */ }
-}
+// instead, which the switch does not mute; but "playback" also stops other
+// apps' audio, so it is held for the chime alone (`playbackFor`), never set
+// on the first tap: that left the whole page in "playback" and Listen
+// stopped YouTube. Nothing can sound while the phone is locked or Safari is
+// in the background: iOS pauses the page.
+const CHIME_MS = 1000;   // the two notes end by 0.5 s
 
 let ctx: AudioContext | null = null;
 function audio(): AudioContext | null {
-  playbackSession();
   try {
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return null;
@@ -58,6 +56,7 @@ if (typeof window !== "undefined")
 function chime(ok: boolean): void {
   const a = audio();
   if (!a) return;
+  playbackFor(CHIME_MS);
   void a.resume();
   const notes = ok ? [660, 880] : [440, 330];
   notes.forEach((f, i) => {
