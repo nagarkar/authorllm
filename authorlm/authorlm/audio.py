@@ -117,7 +117,13 @@ _CONFIG_DEFAULTS: dict = {
     # voice and a base rate in words per minute, multiplied by the cast
     # row's speed.
     "preview": {"voice": "Daniel", "rate": 175},
+    # Sound added to a role's takes after rendering, keyed by cast key
+    # (take_edges.effect_filter). Free: no take is rendered again.
+    "effects": {},
 }
+
+# name → (low, high, the value that means "no change")
+EFFECT_KEYS = {"pitch": (0.5, 1.5, 1.0), "shadow": (0.0, 1.0, 0.0)}
 
 _ENUMS = {
     ("text", "footnotes"): ("drop", "inline", "end"),
@@ -187,6 +193,9 @@ def _validate_config(data: dict, where: str) -> None:
         if section == "chapter":
             _validate_chapter_config(value, where)
             continue
+        if section == "effects":
+            _validate_effects(value, where)
+            continue
         if section == "schema":
             if value != SCHEMA:
                 raise AudioError(f"{where}: schema = {value!r}; this "
@@ -239,6 +248,34 @@ def _validate_config(data: dict, where: str) -> None:
         if "voice" not in data.get(section, {}):
             raise AudioError(f"{where}: {section}.voice is required — "
                              f"set a cast key in [{section}]")
+
+
+def _validate_effects(value: object, where: str) -> None:
+    if not isinstance(value, dict):
+        raise AudioError(f"{where}: [effects] must be a table of cast keys")
+    for key, effect in value.items():
+        _validate_voice_key(key, f"{where}: effects.{key}")
+        if not isinstance(effect, dict):
+            raise AudioError(f"{where}: effects.{key} must be a table like "
+                             "{ pitch = 0.92, shadow = 0.28 }")
+        for name, val in effect.items():
+            if name not in EFFECT_KEYS:
+                raise AudioError(f"{where}: unknown key effects.{key}.{name} "
+                                 f"(one of: {', '.join(EFFECT_KEYS)})")
+            low, high, _ = EFFECT_KEYS[name]
+            if (isinstance(val, bool) or not isinstance(val, (int, float))
+                    or not low <= val <= high):
+                raise AudioError(f"{where}: effects.{key}.{name} = {val!r} "
+                                 f"must be a number from {low:g} to {high:g}")
+
+
+def effect_of(config: dict, cast_key: str) -> dict | None:
+    """The effect declared for a cast key, with only the settings that
+    change the sound; None when there is nothing to apply."""
+    declared = (config.get("effects") or {}).get(cast_key) or {}
+    effect = {name: float(declared[name]) for name in EFFECT_KEYS
+              if name in declared and float(declared[name]) != EFFECT_KEYS[name][2]}
+    return effect or None
 
 
 def _validate_voice_key(value: object, where: str) -> None:

@@ -437,7 +437,9 @@ def render_one(root: Path, book: dict, chapter: dict, section_id: str,
         # The raw take is on disk whatever happens here; a take that cannot
         # be cleaned plays raw and `audio edges` tries again.
         try:
-            edges = take_edges.clean_take(ffmpeg, root, rel, quality)
+            edges = take_edges.clean_take(
+                ffmpeg, root, rel, quality,
+                effect=effect_for(root, req["speech"]))
         except Exception:  # never lose a paid take to a cleaning failure
             edges = None
     state = load_state(root, stem)
@@ -528,6 +530,20 @@ def generate(manuscript: dict, stem: str, spec: str | None = None,
 
 # ------------------------------------------------------------ edges
 
+def effects_config(root: Path) -> dict:
+    """audiobook.toml as far as effects need it. An audio folder without
+    the file (one made by hand) declares none."""
+    manuscript_root = root.parent
+    if not (manuscript_root / audio.AUDIO_DIR / audio.CONFIG_FILENAME).exists():
+        return {"effects": {}}
+    return audio.load_config(manuscript_root)
+
+
+def effect_for(root: Path, speech: dict) -> dict | None:
+    """The effect audiobook.toml declares for this section's role."""
+    return audio.effect_of(effects_config(root), speech.get("cast", ""))
+
+
 def clean_edges(manuscript: dict, stem: str | None, dry_run: bool = False,
                 progress: Progress | None = None) -> dict:
     """Clean every paid take not yet cleaned (take_edges): of one chapter,
@@ -543,6 +559,7 @@ def clean_edges(manuscript: dict, stem: str | None, dry_run: bool = False,
     if not ffmpeg:
         raise AudioError("ffmpeg not found on PATH — install ffmpeg to clean edges")
     stems = [stem] if stem else [s for s, _ in chapter_files(book)]
+    config = effects_config(root)
     out = {"quality": quality, "cleaned": [], "already": 0, "failed": [],
            "sounding": [], "dry_run": dry_run}
     for st in stems:
@@ -552,19 +569,29 @@ def clean_edges(manuscript: dict, stem: str | None, dry_run: bool = False,
             rel = take_of(root, load_state(root, st), sid, quality)
             if not rel:
                 continue
+            effect = audio.effect_of(config, speech.get("cast", ""))
             if take_edges.is_edged(rel):
-                out["already"] += 1
                 e = (load_state(root, st)["sections"].get(sid) or {}).get("edges") or {}
-                if e.get("endsSounding"):
-                    out["sounding"].append({"stem": st, "id": sid,
-                                            "ordinal": ordinal_of(chapter, sid)})
-                continue
+                raw = e.get("raw") or take_edges.raw_rel(rel)
+                # audiostation drops the `edges` record: without it only a
+                # declared effect says the copy must be made again.
+                wanted = take_edges.recipe_for(effect)
+                current = e.get("recipe") or take_edges.EDGE_RECIPE
+                if current == wanted or not (root / raw).exists():
+                    out["already"] += 1
+                    if e.get("endsSounding"):
+                        out["sounding"].append({"stem": st, "id": sid,
+                                                "ordinal": ordinal_of(chapter, sid)})
+                    continue
+                state_rel, rel = rel, raw
+            else:
+                state_rel = rel
             n = ordinal_of(chapter, sid)
             if progress:
                 progress(f"{st} ¶ {n}")
             try:
                 info = take_edges.clean_take(ffmpeg, root, rel, quality,
-                                             dry_run=dry_run)
+                                             dry_run=dry_run, effect=effect)
             except AudioError as err:
                 out["failed"].append({"stem": st, "id": sid, "ordinal": n,
                                       "error": str(err)})
@@ -573,8 +600,9 @@ def clean_edges(manuscript: dict, stem: str | None, dry_run: bool = False,
                 # Re-read: a render may have landed while ffmpeg ran.
                 state = load_state(root, st)
                 entry = state["sections"].get(sid) or {}
-                if (entry.get("audioFiles") or {}).get(quality) != rel:
-                    (root / info["rel"]).unlink(missing_ok=True)
+                if (entry.get("audioFiles") or {}).get(quality) != state_rel:
+                    if info["rel"] != state_rel:
+                        (root / info["rel"]).unlink(missing_ok=True)
                     continue
                 entry["audioFiles"][quality] = info["rel"]
                 entry["edges"] = {k: info[k] for k in ("raw", "blipMs",
@@ -763,6 +791,8 @@ def stitch(manuscript: dict, stem: str, progress: Progress | None = None) -> dic
     ffmpeg = find_tool("ffmpeg")
     if not ffmpeg:
         raise AudioError("ffmpeg not found on PATH — install ffmpeg to stitch")
+    # A changed effect is applied before the takes are joined (free).
+    clean_edges(manuscript, stem)
     state = load_state(root, stem)
     inputs = prepare_inputs(root, chapter, state, quality, ffmpeg)
     two_pass = quality in TWO_PASS_QUALITIES

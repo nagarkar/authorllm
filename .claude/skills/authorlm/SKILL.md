@@ -2784,6 +2784,14 @@ to choose an ElevenLabs voice just to listen with Mac `say`.
    following text to the file's configured role. Split a paragraph if
    its speaker changes. Keep tags sparse for screen-reader editing;
    they survive the Doc round trip and disappear from reader exports.
+   A role's sound can also be changed after rendering, free: in
+   `_audio/audiobook.toml`, `[effects]` maps a cast key to
+   `{ pitch = 0.92, shadow = 0.28 }`. `pitch` lowers (below 1.0) or
+   raises the voice without changing its pace; `shadow` is the loudness
+   of a deeper copy of the same reading laid just behind it (0 to 1).
+   `authorlm audio edges -m <ms>` applies a change to the existing takes
+   from their raw files, and every stitch does the same first; nothing
+   is rendered again. The author chooses the values by ear.
 4. Run `export_audio` (`authorlm audio export -m <ms>`), then
    `audio_readiness` (`authorlm audio check -m <ms>`). Surface each
    error or warning with its next action; repair named declarations

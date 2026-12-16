@@ -44,6 +44,12 @@ path = ""                     # e.g. "_assets/audiobook-cover.jpg" — square, �
 voice = "Daniel"              # a macOS voice; `say -v '?'` lists them; "Daniel (Enhanced)" is a free download in System Settings
 rate = 175                    # words per minute, multiplied by the cast row's speed
 
+[effects]                    # sound added to a role's takes after rendering, by cast key; free, nothing is rendered again
+# the_dead = { pitch = 0.92, shadow = 0.28 }
+#   pitch  — 1.0 as rendered; 0.92 lowers the voice a little, pace unchanged (0.5 to 1.5)
+#   shadow — loudness of a deeper copy of the voice laid just behind it; 0 none, 0.28 faint (0 to 1)
+#   `audio edges` (and every stitch) applies a change to the existing takes
+
 # Optional exact-file text override; repeat for each file, with no parent inheritance.
 # [[chapter]]
 # file = "chapter.md"

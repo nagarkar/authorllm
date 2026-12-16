@@ -16,6 +16,14 @@ word is never taken. The silence before the blip is kept up to
 `FADE_OUT_MS` fade-out, both shorter than any phoneme; after a cut the
 fade-out falls in the kept silence.
 
+A role may also carry an effect (`[effects]` in audiobook.toml, by cast
+key): `pitch` lowers or raises the voice without changing its pace, and
+`shadow` lays a quieter, deeper copy of the voice `SHADOW_DELAY_MS`
+behind it, so one reading sounds like more than one throat with no drift
+between them. The effect is part of the cleaned copy and of its recipe;
+`clean_edges` makes the copy again from the raw take when the declared
+effect changes, so changing an effect costs nothing.
+
 A take still sounding in its last frames (cut off mid-word) cannot be
 mended by cleaning: it is reported (`endsSounding`) for a retake.
 
@@ -50,6 +58,48 @@ ANALYSE_SECS = 4.0           # the tail read for the analysis
 EDGED_MARK = "-edged"
 EDGE_RECIPE = (f"v1:blip<={BLIP_MAX_MS}ms,gap>={GAP_MIN_MS}ms,tail<={TAIL_MS}ms,"
                f"keep{KEEP_SILENCE_MS}ms,fade{FADE_IN_MS}/{FADE_OUT_MS}ms")
+
+
+SHADOW_PITCH = 0.84          # the shadow copy, relative to the voice
+SHADOW_DELAY_MS = 22
+SHADOW_VOICE_GAIN = 0.85     # the voice itself, leaving room for the shadow
+
+
+def recipe_for(effect: dict | None) -> str:
+    """The recipe a cleaned take records: the edge recipe, then the effect."""
+    if not effect:
+        return EDGE_RECIPE
+    return EDGE_RECIPE + ";fx:" + ",".join(
+        f"{k}={effect[k]:g}" for k in sorted(effect))
+
+
+def _pitch(factor: float) -> str:
+    return (f"asetrate={SR}*{factor:.6f},aresample={SR},"
+            f"atempo={1 / factor:.6f}")
+
+
+def effect_filter(effect: dict | None) -> str:
+    """The ffmpeg filters for an effect, to follow the trim and fades (one
+    input, one output); empty when there is none."""
+    if not effect:
+        return ""
+    parts = [f"aresample={SR}"]
+    pitch = effect.get("pitch")
+    if pitch:
+        parts.append(_pitch(pitch))
+    shadow = effect.get("shadow")
+    if shadow:
+        parts.append(
+            f"asplit=2[fxv][fxs];[fxv]volume={SHADOW_VOICE_GAIN}[fxv1];"
+            f"[fxs]{_pitch(SHADOW_PITCH)},adelay={SHADOW_DELAY_MS},"
+            f"volume={shadow:g}[fxs1];"
+            "[fxv1][fxs1]amix=inputs=2:normalize=0,alimiter=limit=0.9")
+    return "," + ",".join(parts)
+
+
+def raw_rel(rel: str) -> str:
+    """The raw take a cleaned copy was made from, by its name."""
+    return rel.replace(f"{EDGED_MARK}.", ".", 1) if is_edged(rel) else rel
 
 
 def frame_db(samples: array) -> list[float]:
@@ -129,10 +179,11 @@ def bitrate_of(quality: str) -> str | None:
 
 
 def clean_take(ffmpeg: str, root: Path, rel: str, quality: str,
-               dry_run: bool = False) -> dict:
-    """Write the cleaned copy of the take at `rel`. Returns `{raw, rel,
-    blipMs, trimmedSecs, endsSounding, recipe}`; on a dry run nothing is
-    written and `rel` is where it would go."""
+               dry_run: bool = False, effect: dict | None = None) -> dict:
+    """Write the cleaned copy of the raw take at `rel`, with the role's
+    `effect` when it has one. Returns `{raw, rel, blipMs, trimmedSecs,
+    endsSounding, recipe}`; on a dry run nothing is written and `rel` is
+    where it would go."""
     bitrate = bitrate_of(quality)
     if not bitrate:
         raise AudioError(f"edges: {quality} is not an mp3 quality")
@@ -144,13 +195,14 @@ def clean_take(ffmpeg: str, root: Path, rel: str, quality: str,
     out_rel = edged_rel(rel, quality)
     info = {"raw": rel, "rel": out_rel, "blipMs": p["blipMs"],
             "trimmedSecs": round((len(samples) - p["endSample"]) / SR, 3),
-            "endsSounding": p["endsSounding"], "recipe": EDGE_RECIPE}
+            "endsSounding": p["endsSounding"], "recipe": recipe_for(effect)}
     if dry_run:
         return info
     end = p["endSample"] / SR
     fo = FADE_OUT_MS / 1000
     af = (f"atrim=end={end:.6f},afade=t=in:d={FADE_IN_MS / 1000},"
-          f"afade=t=out:st={max(end - fo, 0):.6f}:d={fo}")
+          f"afade=t=out:st={max(end - fo, 0):.6f}:d={fo}"
+          + effect_filter(effect))
     dest = root / out_rel
     tmp = dest.with_name(dest.name + ".tmp.mp3")
     proc = subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(src), "-af", af,
