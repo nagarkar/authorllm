@@ -116,6 +116,9 @@ NAME_COLUMNS = (
     # A merge board names its essay by its present name; its frozen texts
     # keep the names they had (inside boards.versions).
     ("boards", "file"),
+    # A paragraph's comment threads follow their chapter; the page finds
+    # the chapter by this file (para_comments._stem_now).
+    ("paragraph_comments", "file"),
 )
 _DEVEDIT_TABLES = ("devedit_items", "edit_events")
 

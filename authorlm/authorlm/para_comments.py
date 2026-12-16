@@ -187,6 +187,23 @@ def _chapter(s, stem: str) -> tuple[dict, list[dict]]:
     return chapter, gen.speech_of(chapter)
 
 
+def _stem_now(s, row: dict) -> str:
+    """The chapter a row belongs to, by its file: a rename carries the
+    row's `file` (docs.NAME_COLUMNS), and the chapter's stem on the page
+    follows the file, so the stem recorded with the row may be an old one."""
+    from . import generation as gen
+
+    book = gen.load_book(s.root)
+    for stem, rel in gen.chapter_files(book):
+        try:
+            chapter = json.loads((s.root / rel).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if chapter.get("file") == row["file"]:
+            return stem
+    return row["stem"]
+
+
 def _generated_note(ref: reference.Reference) -> str:
     g = ref.generated
     if not g:
@@ -307,6 +324,7 @@ def _clean(reply: Any) -> dict:
 
 def _prepare(s, db: Database, row: dict) -> dict:
     """Everything one turn is built from, read now."""
+    row = {**row, "stem": _stem_now(s, row)}
     chapter, speech = _chapter(s, row["stem"])
     section = next((x for x in speech if x["id"] == row["section_id"]), None)
     if section is None:
@@ -373,6 +391,7 @@ def _edit(s, row: dict, proposed: str) -> dict:
     LookupError or AudioError when the paragraph cannot be written."""
     from . import generation as gen
 
+    row = {**row, "stem": _stem_now(s, row)}
     chapter, _speech, found = s._locate(row["stem"], row["section_id"])
     if found is None:
         raise LookupError("this paragraph is not one block of the file (a tag "
@@ -718,6 +737,7 @@ def apply_inline(s, db: Database, comment_id: str) -> dict:
     if row["state"] != "done" or not detail.get("canApply") \
             or detail.get("applied") or not detail.get("proposed"):
         raise ValueError("this answer has no wording waiting to be applied")
+    row = {**dict(row), "stem": _stem_now(s, dict(row))}
     chapter, speech = _chapter(s, row["stem"])
     section = next((x for x in speech if x["id"] == row["section_id"]), None)
     if section is None:
