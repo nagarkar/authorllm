@@ -198,7 +198,7 @@ def test_turn_end_pings() -> None:
           "lastAhead.current" in src and 'a?.state === "ready" && a.id === was.id && waitingOnIt' in src)
     check("on an iPhone the chime plays as playback, which the silent switch "
           "does not mute; the menu has a Test",
-          's.type = "playback"' in ping and "export function testPing" in ping
+          "playbackFor(CHIME_MS)" in ping and "export function testPing" in ping
           and "onClick={testPing}" in src)
     check("the ping chimes, marks the tab title and notifies when chosen",
           "function chime" in ping and "function markTitle" in ping

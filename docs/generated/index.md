@@ -828,6 +828,12 @@ API-layer tests + CLI/MCP parity checklist (P11).
 
 The audiobook export (docs/audiobook-pipeline-design.md), hermetic.
 
+## `tests.test_audio_mix`
+
+`authorlm/tests/test_audio_mix.py`
+
+The audiobook page's sound mixes with other apps' (web/audiobook/src/audioMix.ts).
+
 ## `tests.test_audio_preview_without_paid_voice`
 
 `authorlm/tests/test_audio_preview_without_paid_voice.py`
