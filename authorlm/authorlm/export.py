@@ -1178,12 +1178,22 @@ def export_published(db: Database, manuscript: dict, fmt: str,
             command += ["-V", "header-includes=\\providecommand{"
                         f"\\AuthorLMRunningBook}}{{{running}}}"]
     if fmt == "epub":
-        command += ["--metadata", f"title={title}",
+        # The reader sees this title (the generated title page, the
+        # contents, the library shelf): the book's own, or the one file's
+        # heading. `title` above names the output file and carries the
+        # selection, the format and the recipient.
+        shown = settings["title"] or manuscript["name"]
+        if file and pages:
+            shown = pages[0].title or shown
+        command += ["--metadata", f"title={shown}",
                     "--metadata", f"lang={settings['language'] or 'en'}"]
         if copyright_line:
             command += ["--metadata", f"rights={copyright_line}"]
         if sheet:
             command += ["--css", str(format_tex)]
+        if any(page.name == "title.md" for page in pages):
+            # The book has its own title page: no second, generated one.
+            command += ["--epub-title-page=false"]
         if settings["cover_image"]:
             cover = Path(settings["cover_image"])
             if not cover.is_absolute():

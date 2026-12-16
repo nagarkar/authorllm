@@ -1,9 +1,33 @@
-.authorlm-title-page .authorlm-book-title {
-  font-size: 2.5em;
-  line-height: 1.1;
+/* The title heading: large, but it must fit a phone screen on one page. */
+.authorlm-book-title {
+  font-size: 1.8em;
+  line-height: 1.15;
+  text-align: center;
 }
 
-.authorlm-file + .authorlm-file {
+.authorlm-title-page {
+  text-align: center;
+}
+
+.authorlm-title-page .authorlm-author {
+  margin-top: 2em;
+}
+
+.authorlm-title-page .authorlm-rights {
+  margin-top: 3em;
+  font-size: 0.8em;
+}
+
+/* A hyphen in a heading reads as a misprint. */
+h1, h2, h3, h4, h5, h6 {
+  -webkit-hyphens: none;
+  -epub-hyphens: none;
+  hyphens: none;
+}
+
+/* A file that opens without a level-1 heading keeps its wrapper (structure.lua)
+   and starts on a new page inside the chapter it follows. */
+.authorlm-file {
   break-before: page;
   page-break-before: always;
 }
