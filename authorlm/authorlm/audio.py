@@ -2299,10 +2299,34 @@ def _gallery_spec_path(root: Path) -> Path:
     return root / AUDIO_DIR / AUDITIONS_DIR / "gallery_spec.json"
 
 
+# tools/gallery.py embeds each clip in the page as base64, a third larger
+# than the file, and stops a page at 15 MB (the artifact limit is 16).
+GALLERY_MEDIA_BYTES = 10_000_000
+
+
+def gallery_page_entries(images: list[dict],
+                         budget: int = GALLERY_MEDIA_BYTES
+                         ) -> tuple[list[dict], int]:
+    """The clips the page shows: newest first, as many as fit `budget`
+    bytes of media, and how many older ones are left out. The newest clip
+    is always shown."""
+    shown: list[dict] = []
+    used = 0
+    for image in reversed(images):
+        size = Path(image["path"]).stat().st_size
+        if shown and used + size > budget:
+            break
+        shown.append(image)
+        used += size
+    return shown, len(images) - len(shown)
+
+
 def append_gallery(root: Path, title: str, entries: list[dict],
                    note: str | None = None) -> Path:
     """Append clips to the manuscript's one audition gallery and rebuild
-    the page. Returns the page path."""
+    the page. Returns the page path. The spec file keeps every clip; the
+    page shows the newest first and leaves out the oldest once they no
+    longer fit, saying how many (they stay on disk)."""
     spec_path = _gallery_spec_path(root)
     spec_path.parent.mkdir(parents=True, exist_ok=True)
     spec = {"title": title, "note": note or "", "images": []}
@@ -2319,9 +2343,23 @@ def append_gallery(root: Path, title: str, entries: list[dict],
     spec_path.write_text(json.dumps(spec, indent=2, ensure_ascii=False),
                          encoding="utf-8")
     page = spec_path.with_name("audition.html")
-    subprocess.run([sys.executable, str(gallery_tool()), "--json",
-                    str(spec_path), "--out", str(page)], check=True,
-                   capture_output=True, text=True)
+    shown, left_out = gallery_page_entries(spec["images"])
+    shown_note = spec.get("note") or ""
+    if left_out:
+        shown_note = (f"{shown_note} " if shown_note else "") + (
+            f"Newest first. {left_out} older clip(s) are not on this page; "
+            f"they are still in {spec_path.parent.relative_to(root)}.")
+    page_spec = spec_path.with_name("gallery_page.json")
+    page_spec.write_text(json.dumps(
+        {"title": title, "note": shown_note, "images": shown},
+        indent=2, ensure_ascii=False), encoding="utf-8")
+    built = subprocess.run([sys.executable, str(gallery_tool()), "--json",
+                            str(page_spec), "--out", str(page)],
+                           capture_output=True, text=True)
+    if built.returncode != 0:
+        raise RuntimeError(
+            "the audition page was not rebuilt (the clips are on disk): "
+            + (built.stderr.strip() or built.stdout.strip())[-300:])
     return page
 
 
