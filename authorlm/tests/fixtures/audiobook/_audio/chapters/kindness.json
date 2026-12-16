@@ -29,6 +29,11 @@
       "level": 1
     },
     {
+      "type": "silence",
+      "id": "6f28f8fa2fb1369015c2035635647b68",
+      "durationMs": 700
+    },
+    {
       "type": "speech",
       "id": "4feddc3e05ddd73fef4960492e79b736",
       "kind": "paragraph",
@@ -47,7 +52,7 @@
     },
     {
       "type": "silence",
-      "id": "6235f561732d4f5fb020cc0b59d466a7",
+      "id": "8db074aa201890e496b7e8d1f1cdf3d2",
       "durationMs": 700
     },
     {
@@ -69,7 +74,7 @@
     },
     {
       "type": "silence",
-      "id": "517143f20debe1531cfa0487e44b8f3d",
+      "id": "b809b1ef12284c0a045d23dddb044a3e",
       "durationMs": 700
     },
     {
@@ -91,7 +96,7 @@
     },
     {
       "type": "silence",
-      "id": "19960f9cb35896c8a14d8fdc99d2674d",
+      "id": "d1acd4a7faa1af0a76b678df5a0fb357",
       "durationMs": 2000
     }
   ]

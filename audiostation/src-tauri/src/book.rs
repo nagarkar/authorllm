@@ -742,7 +742,7 @@ mod tests {
         // The Python twin (authorlm/generation.py::stitch_key) asserts the
         // same literal on the same fixture: both programs must agree on
         // whether a stitched file is stale.
-        assert_eq!(k1, "bf49100e19686707");
+        assert_eq!(k1, "de5c3f1b0200c99c");
         let mut altered = ch.chapter.clone();
         if let Some(Section::Silence(s)) = altered.sections.iter_mut().find(|s| matches!(s, Section::Silence(_))) {
             s.duration_ms += 100;

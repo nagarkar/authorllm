@@ -9,7 +9,7 @@ schema = 1
 
 [text]
 voice = "narrator"           # required book text role from cast.md
-paragraph_gap_ms = 700        # silence after every paragraph section
+paragraph_gap_ms = 700        # silence after every paragraph section, and after a heading
 rule_gap_ms = 1500            # a horizontal rule (---) is silence, not speech
 head_gap_ms = 800             # silence at the START of every chapter file (ACX: 0.5–1 s of room tone at the head)
 tail_gap_ms = 2000            # silence at the END of every chapter file (ACX: 1–5 s at the tail)

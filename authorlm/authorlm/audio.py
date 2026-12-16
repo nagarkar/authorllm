@@ -842,6 +842,9 @@ def chapter_sections(name: str, source: str, config: dict,
             warnings += [f"{where}: {x}" for x in w]
             if spoken:
                 push_speech("heading", spoken, voice, block["line"], level)
+                # A heading is a paragraph too: the same silence follows
+                # it, so it does not run into the text (owner).
+                push_silence(text_cfg["paragraph_gap_ms"])
             last_was_heading = True
             continue
         # paragraph, list, quote, table
