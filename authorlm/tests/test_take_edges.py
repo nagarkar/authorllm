@@ -137,6 +137,79 @@ class FileTests(unittest.TestCase):
         again = generation.clean_edges(ms, "c")
         self.assertEqual((again["cleaned"], again["already"]), ([], 1))
 
+    def test_effect_is_part_of_the_cleaned_copy(self) -> None:
+        rel = f"audio/fx.{self.Q}.mp3"
+        self.write_mp3(rel, clip(quiet(100), tone(1500), quiet(400)))
+        plain = te.clean_take(self.ffmpeg, self.root, rel, self.Q)
+        plain_secs = len(te.decode(self.ffmpeg, self.root / plain["rel"])) / SR
+        self.assertEqual(plain["recipe"], te.EDGE_RECIPE)
+        fx = {"pitch": 0.92, "shadow": 0.28}
+        info = te.clean_take(self.ffmpeg, self.root, rel, self.Q, effect=fx)
+        self.assertEqual(info["recipe"], te.EDGE_RECIPE + ";fx:pitch=0.92,shadow=0.28")
+        out = te.decode(self.ffmpeg, self.root / info["rel"])
+        # The pace is kept: only the shadow's delay is added.
+        self.assertAlmostEqual(len(out) / SR, plain_secs, delta=0.08)
+        # The voice is lower: a 220 Hz tone crosses zero less often.
+        def crossings(a: array) -> int:
+            body = a[SR // 2: SR]
+            return sum(1 for i in range(1, len(body)) if (body[i - 1] < 0) != (body[i] < 0))
+        self.assertLess(crossings(out),
+                        crossings(te.decode(self.ffmpeg, self.root / rel)) * 0.97)
+
+    def test_changed_effect_remakes_the_copy_from_the_raw_take(self) -> None:
+        sid = "b" * 32
+        rel = f"audio/{sid}.{self.Q}.mp3"
+        self.write_mp3(rel, clip(tone(800), quiet(400)))
+        (self.root / "chapters").mkdir()
+        (self.root / "state").mkdir()
+        (self.root / "audiobook.json").write_text(json.dumps(
+            {"schema": 1, "quality": self.Q, "chapters": [{"stem": "c", "file": "chapters/c.json"}]}))
+        (self.root / "chapters" / "c.json").write_text(json.dumps(
+            {"schema": 1, "stem": "c", "sections": [
+                {"type": "speech", "id": sid, "text": "Hi.", "cast": "ghost"}]}))
+        state = generation.empty_state()
+        state["sections"][sid] = {"audioFiles": {self.Q: rel}}
+        generation.save_state(self.root, "c", state)
+        declared: dict = {"effects": {}}
+        orig = generation.audio.audio_dir
+        generation.audio.audio_dir = lambda m: self.root
+        self.addCleanup(setattr, generation.audio, "audio_dir", orig)
+        orig_config = generation.effects_config
+        generation.effects_config = lambda root: declared
+        self.addCleanup(setattr, generation, "effects_config", orig_config)
+        ms = {"name": "T"}
+        generation.clean_edges(ms, "c")
+        entry = generation.load_state(self.root, "c")["sections"][sid]
+        self.assertEqual(entry["edges"]["recipe"], te.EDGE_RECIPE)
+        edged = entry["audioFiles"][self.Q]
+        before = (self.root / edged).read_bytes()
+
+        declared["effects"] = {"ghost": {"pitch": 0.92, "shadow": 0.28}}
+        again = generation.clean_edges(ms, "c")
+        self.assertEqual(len(again["cleaned"]), 1)
+        entry = generation.load_state(self.root, "c")["sections"][sid]
+        self.assertEqual(entry["audioFiles"][self.Q], edged)
+        self.assertEqual(entry["edges"]["raw"], rel)
+        self.assertIn("fx:pitch=0.92,shadow=0.28", entry["edges"]["recipe"])
+        self.assertNotEqual((self.root / edged).read_bytes(), before)
+        self.assertEqual(generation.clean_edges(ms, "c")["already"], 1)
+
+        declared["effects"] = {}
+        generation.clean_edges(ms, "c")
+        entry = generation.load_state(self.root, "c")["sections"][sid]
+        self.assertEqual(entry["edges"]["recipe"], te.EDGE_RECIPE)
+
+    def test_effects_table_is_checked_by_name(self) -> None:
+        from authorlm import audio
+        audio._validate_effects({"the_dead": {"pitch": 0.92, "shadow": 0.28}}, "t")
+        for bad in ({"the_dead": {"echo": 1}}, {"the_dead": {"pitch": 3}},
+                    {"the_dead": 0.9}, {"The Dead": {"pitch": 0.9}}):
+            with self.assertRaises(audio.AudioError):
+                audio._validate_effects(bad, "t")
+        self.assertIsNone(audio.effect_of({"effects": {"a": {"pitch": 1.0}}}, "a"))
+        self.assertEqual(audio.effect_of({"effects": {"a": {"shadow": 0.3}}}, "a"),
+                         {"shadow": 0.3})
+
     def test_cut_off_take_is_listed_on_every_run(self) -> None:
         sid = "b" * 32
         rel = f"audio/{sid}.{self.Q}.mp3"
