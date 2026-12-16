@@ -481,6 +481,7 @@ export function App() {
                 <b>{label}{count !== null ? ` · ${count}` : ""}</b><span>{about}</span></button>;
             })}
             <a role="menuitem" className="sheet-item" href={`/try-text${location.hash}`}><b>Audition</b><span>Try things out: read pasted text aloud</span></a>
+            <a role="menuitem" className="sheet-item" href={`/files/${encodeURIComponent(ms)}/`}><b>Files</b><span>Browse this manuscript's folder and play its audio</span></a>
           </nav>
         </div>}
         {(mode === "chapters" || (mode === "forms" && formsTabs.length > 0)) && <div className="bar hrow">

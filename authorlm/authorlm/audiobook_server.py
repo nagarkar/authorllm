@@ -15,7 +15,9 @@ lazy listen), `/take/<stem>/<id>.mp3`, `/stitched/<stem>.mp3` (with
 `&download=1` a file to keep) and `/voice-sample/<cast key>.mp3`
 (ElevenLabs' free recording of a narration voice)
 with HTTP ranges honoured so a phone can seek, and the brand icons
-(`branding.py`). Any manuscript with an
+(`branding.py`). `/files/<manuscript>/<path>` and `/raw/<manuscript>/<path>`
+are the Files page (`files_page.py`): the manuscript's folder, browsable,
+its audio playable. Any manuscript with an
 audio export can be open: the page names it on every request (`params.
 manuscript`, and `?m=` on the audio urls), and `-m` is only the one the
 page opens on. The phone reaches the
@@ -37,7 +39,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from . import audiobook, branding
+from . import audiobook, branding, files_page
 
 _RANGE = re.compile(r"bytes=(\d*)-(\d*)")
 _PASTE_BODY_LIMIT = 64 * 1024
@@ -57,7 +59,8 @@ def make_handler(workspace: str | None, manuscript: str | None):
             self.wfile.write(payload)
 
         def _file(self, path: Path, head: bool = False,
-                  save_as: str | None = None) -> None:
+                  save_as: str | None = None,
+                  kind: str = "audio/mpeg") -> None:
             """The whole file, or the byte range the client asked for."""
             size = path.stat().st_size
             start, end = 0, size - 1
@@ -79,7 +82,11 @@ def make_handler(workspace: str | None, manuscript: str | None):
                 partial = True
             length = end - start + 1
             self.send_response(206 if partial else 200)
-            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Type", kind)
+            if kind.startswith("text/html"):
+                # A manuscript's own HTML file opens apart from this app:
+                # its scripts run, but cannot call the app's API.
+                self.send_header("Content-Security-Policy", "sandbox allow-scripts")
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(length))
             self.send_header("Cache-Control", "no-cache")
@@ -102,8 +109,43 @@ def make_handler(workspace: str | None, manuscript: str | None):
                     self.wfile.write(chunk)
                     left -= len(chunk)
 
+        def _files(self, path: str, query: str, head: bool) -> None:
+            """The Files page and the files it points at (files_page.py)."""
+            prefix, _, rest = path.removeprefix("/").partition("/")
+            name, rel = files_page.split_url(rest)
+            try:
+                s = audiobook.session(workspace, name or manuscript)
+            except LookupError:
+                self.send_error(404)
+                return
+            root = Path(s.manuscript["path"])
+            name = s.manuscript["name"]
+            if prefix == "raw":
+                target = files_page.raw_file(root, rel)
+                if target is None:
+                    self.send_error(404)
+                    return
+                self._file(target, head=head, kind=files_page.content_type(target),
+                           save_as=target.name if "download" in parse_qs(query) else None)
+                return
+            body = files_page.page(name, root, rel)
+            if body is None:
+                self.send_error(404)
+                return
+            payload = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if not head:
+                self.wfile.write(payload)
+
         def _get(self, head: bool) -> None:
             path, _, query = self.path.partition("?")
+            if path in {"/files", "/raw"} or path.startswith(("/files/", "/raw/")):
+                self._files(path, query, head)
+                return
             if path in {"/", "/index.html", "/try-text"}:
                 payload = audiobook.app_html().encode()
                 self.send_response(200)

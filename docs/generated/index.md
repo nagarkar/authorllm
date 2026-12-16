@@ -326,6 +326,12 @@ The per-essay adjudicator (docs/extraction-redesign.md §4.5).
 
 Migration of the old pipeline's pending rows (docs/extraction-redesign.md §5, phase 5 of §9).
 
+## `authorlm.files_page`
+
+`authorlm/authorlm/files_page.py`
+
+The Files page: browse a manuscript's folder and play what is in it.
+
 ## `authorlm.filtering`
 
 `authorlm/authorlm/filtering.py`
@@ -1169,6 +1175,12 @@ The migration verbs (docs/extraction-redesign.md §5, §9 phase 5): backup, migr
 `authorlm/tests/test_extraction_payload.py`
 
 The redesigned extraction's payload (docs/extraction-redesign.md §4.2, §4.3, §9 phase 1): `extraction.assemble` and `authorlm extract <file>`.
+
+## `tests.test_files_page`
+
+`authorlm/tests/test_files_page.py`
+
+The Files page: a manuscript's folder, browsable, its audio playable.
 
 ## `tests.test_filter_eval`
 
