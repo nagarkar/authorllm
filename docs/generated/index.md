@@ -858,6 +858,12 @@ Issue #173: default voices are explicitly declared in audiobook.toml.
 
 The audiobook page's push after an edit (2026-11-12), hermetic.
 
+## `tests.test_audition_gallery`
+
+`authorlm/tests/test_audition_gallery.py`
+
+The audition gallery page (`audio.append_gallery`): it is rebuilt after every audition however many clips came before. The page shows the newest clips first and leaves out the oldest once they no longer fit the artifact limit, saying how many; the spec file keeps them all (#676).
+
 ## `tests.test_author_watch`
 
 `authorlm/tests/test_author_watch.py`
