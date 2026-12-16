@@ -1758,6 +1758,14 @@ def check_build_request() -> None:
     mid = gen.build_request(book, chapter, state, "p2", now=now)
     check("build_request carries same-voice neighbour text across silence",
           mid["previous_text"] == "First paragraph.", str(mid["previous_text"]))
+    headed = {"stem": "h", "sections": [
+        {**speech("h1", "Preface"), "kind": "heading"}, speech("b1", "Seven more."),
+        {**speech("h2", "Who speaks?"), "kind": "heading"}, speech("b2", "The Dead.")]}
+    check("a heading sent as context is closed with a full stop, so the "
+          "paragraph's first word is not read as part of it",
+          gen.build_request(book, headed, {"sections": {}}, "b1", now=now)["previous_text"] == "Preface."
+          and gen.build_request(book, headed, {"sections": {}}, "b2", now=now)["previous_text"] == "Who speaks?"
+          and gen.build_request(book, headed, {"sections": {}}, "h2", now=now)["previous_text"] == "Seven more.")
     check("build_request never sends next_text (it left blips after the last word)",
           "next_text" not in mid and mid["speech"]["id"] == "p2", str(sorted(mid)))
     check("build_request keeps a recent previous request id when stitchable",

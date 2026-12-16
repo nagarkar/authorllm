@@ -352,6 +352,17 @@ def recent_request_id(entry: dict | None, now: datetime) -> str | None:
     return None
 
 
+def context_text(prev: dict) -> str:
+    """The section before, as the model is told it. A heading is written
+    without a full stop ("Preface"); sent that way the model hears it and
+    the paragraph's first word as one phrase and pauses for a second after
+    that word, so a heading is closed with a full stop."""
+    text = prev["text"]
+    if prev.get("kind") == "heading" and text.rstrip()[-1:] not in ".!?:;…”\"’'":
+        return text.rstrip() + "."
+    return text
+
+
 def build_request(book: dict, chapter: dict, state: dict, section_id: str,
                   now: datetime | None = None) -> dict:
     """Everything one ElevenLabs call needs (commands.rs::build_request).
@@ -380,7 +391,7 @@ def build_request(book: dict, chapter: dict, state: dict, section_id: str,
                       "stability": float(speech["stability"]),
                       "similarity": float(speech["similarity"]),
                       "speed": float(speech.get("speed", 1.0))},
-            "previous_text": prev["text"] if prev else None,
+            "previous_text": context_text(prev) if prev else None,
             "previous_request_ids": prev_ids, "next_request_ids": next_ids,
             "locators": locators}
 
