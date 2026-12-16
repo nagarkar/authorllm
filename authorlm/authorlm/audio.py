@@ -124,7 +124,9 @@ _CONFIG_DEFAULTS: dict = {
 }
 
 # name → (low, high, the value that means "no change")
-EFFECT_KEYS = {"pitch": (0.5, 1.5, 1.0), "shadow": (0.0, 1.0, 0.0)}
+EFFECT_KEYS = {"pitch": (0.5, 1.5, 1.0), "shadow": (0.0, 1.0, 0.0),
+               "rumble": (0.0, 300.0, 0.0), "denoise": (0.0, 40.0, 0.0),
+               "gate": (0.0, 9.0, 0.0)}
 
 _ENUMS = {
     ("text", "footnotes"): ("drop", "inline", "end"),

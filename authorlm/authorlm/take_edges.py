@@ -24,7 +24,10 @@ A role may also carry an effect (`[effects]` in audiobook.toml, by cast
 key): `pitch` lowers or raises the voice without changing its pace, and
 `shadow` lays a quieter, deeper copy of the voice `SHADOW_DELAY_MS`
 behind it, so one reading sounds like more than one throat with no drift
-between them. The effect is part of the cleaned copy and of its recipe;
+between them. A voice that comes back with noise under it can have it
+taken out first: `rumble` cuts everything below that many Hz, `denoise`
+lowers steady broadband noise by that many dB, and `gate` turns the gaps
+between phrases down by that ratio. The effect is part of the cleaned copy and of its recipe;
 `clean_edges` makes the copy again from the raw take when the declared
 effect changes, so changing an effect costs nothing.
 
@@ -78,6 +81,10 @@ SHADOW_DELAY_MS = 22
 SHADOW_VOICE_GAIN = 0.85     # the voice itself, leaving room for the shadow
 
 
+DENOISE_FLOOR_DB = -48       # where `denoise` takes the noise to be
+GATE_THRESHOLD = 0.003       # `gate` acts below this level (about -50 dB)
+GATE_ATTACK_MS = 5
+GATE_RELEASE_MS = 150
 LEVEL_PEAK = 0.84            # the limiter's ceiling after levelling (-1.5 dBFS)
 LEVEL_MAX_GAIN_DB = 24.0     # never more than this, up or down
 LEVEL_FLOOR_LUFS = -60.0     # quieter than this is silence: left as it is
@@ -99,9 +106,22 @@ def _pitch(factor: float) -> str:
 def effect_filter(effect: dict | None) -> str:
     """The ffmpeg filters for an effect, to follow the trim and fades (one
     input, one output); empty when there is none."""
-    if not effect or not (effect.get("pitch") or effect.get("shadow")):
+    if not effect:
         return ""
-    parts = [f"aresample={SR}"]
+    parts = []
+    # Noise first, on the voice as rendered: what is removed here is not
+    # there for the pitch, the shadow or the levelling to bring up.
+    if effect.get("rumble"):
+        parts.append(f"highpass=f={effect['rumble']:g}:p=2")
+    if effect.get("denoise"):
+        parts.append(f"afftdn=nr={effect['denoise']:g}:nf={DENOISE_FLOOR_DB}")
+    if effect.get("gate") and effect["gate"] > 1:
+        parts.append(f"agate=threshold={GATE_THRESHOLD}:ratio={effect['gate']:g}"
+                     f":attack={GATE_ATTACK_MS}:release={GATE_RELEASE_MS}")
+    if effect.get("pitch") or effect.get("shadow"):
+        parts.append(f"aresample={SR}")
+    if not parts:
+        return ""
     pitch = effect.get("pitch")
     if pitch:
         parts.append(_pitch(pitch))
