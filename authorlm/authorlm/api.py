@@ -3284,8 +3284,10 @@ def _find_style_law(db: Database, manuscript: dict, prefix: str,
 
 def _resolve_overrides(db: Database, manuscript: dict, overrides: str) -> str:
     """`overrides` names one id (prefix) or a comma list; `default:<key>`
-    names a workspace default (styles.default_laws), checked by key.
-    Returns the full ids, comma-joined."""
+    names a workspace default (styles.default_laws), checked by key, and
+    `lint:<code>` a lint check that is a law (lint.LAW_CHECKS), which the
+    law's files are then not held to. Returns the full ids, comma-joined."""
+    from . import lint as lint_mod
     from . import styles as st
 
     default_ids = {d["id"] for d in st.default_laws()}
@@ -3296,6 +3298,14 @@ def _resolve_overrides(db: Database, manuscript: dict, overrides: str) -> str:
                 raise LookupError(
                     f"no style default '{part}' (known: "
                     f"{', '.join(sorted(default_ids)) or 'none'})")
+            ids.append(part)
+        elif part.startswith(lint_mod.LINT_PREFIX):
+            code = part[len(lint_mod.LINT_PREFIX):]
+            if code not in lint_mod.LAW_CHECKS:
+                raise LookupError(
+                    f"no lint check '{part}' a law can displace (known: "
+                    + ", ".join(lint_mod.LINT_PREFIX + c
+                                for c in lint_mod.LAW_CHECKS) + ")")
             ids.append(part)
         else:
             ids.append(_find_style_law(
@@ -4988,12 +4998,17 @@ def filter_record(db: Database, manuscript: dict, config: dict,
             "SELECT name, introduced_in FROM concept_nodes WHERE "
             "manuscript_id = ? AND kind = 'concept' AND introduced_in IS "
             "NOT NULL", (mid,))]
+        from . import styles as styles_mod
+        law_skip = lint_mod.displaced_checks(
+            styles_mod.effective_layers(db, mid, rel))
         for edit in result["edits"]:
             old_unit = units[edit["n"] - 1]
             before = lint_mod.lint_text(old_unit, corpus=corpus,
-                                        concepts=concepts, this_file=rel)
+                                        concepts=concepts, this_file=rel,
+                                        skip=law_skip)
             after = lint_mod.lint_text(edit["new"], corpus=corpus,
-                                       concepts=concepts, this_file=rel)
+                                       concepts=concepts, this_file=rel,
+                                       skip=law_skip)
             for f in lint_mod.delta(before, after).findings:
                 if f.severity == "info":
                     continue

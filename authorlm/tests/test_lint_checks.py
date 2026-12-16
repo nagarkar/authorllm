@@ -212,10 +212,40 @@ def test_overlap_and_redefinition() -> None:
           same == [], [(f.message,) for f in same])
 
 
+def test_a_displaced_law_takes_its_check_with_it() -> None:
+    what = {"statement": "Don't start sentences with the word 'what'", "displaced_by": []}
+    that = {"statement": "State each side on its own terms; don't use 'this not that' language.",
+            "displaced_by": []}
+    other = {"statement": "Prefer short sentences.", "displaced_by": []}
+    check("laws in force keep their checks",
+          lint.displaced_checks([what, that, other]) == frozenset())
+    sermons = [{**what, "displaced_by": ["se-1"]}, that, other]
+    check("a file whose guide displaces the 'what' law is not held to what-opener",
+          lint.displaced_checks(sermons) == frozenset({"what-opener"}))
+    check("a book with no such law keeps the check",
+          lint.displaced_checks([other]) == frozenset())
+    check("a nearer law in force that restates it keeps the check",
+          lint.displaced_checks([what, {**what, "displaced_by": ["se-1"]}]) == frozenset())
+    named = {"statement": "Keep the preacher's cadence.", "displaced_by": [],
+             "overrides": "se-9, lint:what-opener"}
+    check("a law in force that names lint:what-opener displaces the check",
+          lint.displaced_checks([named, other]) == frozenset({"what-opener"}))
+    check("a displaced law's own lint: link does not count",
+          lint.displaced_checks([{**named, "displaced_by": ["se-2"]}]) == frozenset())
+    text = "What then have we said? That is not perfection, but death."
+    codes = {f.code for f in lint.lint_text(text).findings}
+    check("unscoped, both checks fire", {"what-opener", "this-not-that"} <= codes, codes)
+    codes = {f.code for f in lint.lint_text(
+        text, skip=lint.displaced_checks(sermons)).findings}
+    check("scoped, the displaced law's check is silent and the other still fires",
+          "what-opener" not in codes and "this-not-that" in codes, codes)
+
+
 def main() -> None:
     for t in (test_what_opener, test_term_in_definition, test_em_dashes,
               test_this_not_that_carveouts, test_sentence_length,
-              test_overlap_and_redefinition):
+              test_overlap_and_redefinition,
+              test_a_displaced_law_takes_its_check_with_it):
         print(f"{t.__name__}:")
         t()
     print("ALL CHECKS PASSED")

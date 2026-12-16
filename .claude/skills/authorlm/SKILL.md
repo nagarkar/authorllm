@@ -3874,6 +3874,13 @@ without naming it leaves both in the guide, so always link it. Linked on
 and `default:semicolons`; SMSTTD's "own chapters plain roman" law and DON's
 "Sanskrit roman in verse" law displace `default:italics`.
 
+**Freeing a guide's files from a lint check.** Two lint checks are one
+style law made mechanical: `what-opener` and `this-not-that`. A law in
+a guide can name the check in its `--overrides` list as
+`lint:what-opener` or `lint:this-not-that`; files under that guide are
+then not held to it, and every other file still is. A check whose law
+is still a row is also dropped wherever that row is displaced.
+
 ## Mid-writing standing instructions (ratify, don't just obey)
 When the author, during drafting or verdicts, states an instruction in the
 form of a general rule rather than a one-off correction ("don't shorten

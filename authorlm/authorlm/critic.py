@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import lint
+from . import lint, styles
 from .db import Database, loads
 from .revisions import _version_text, is_placeholder
 from .summaries import drafting_context_for_write_status
@@ -169,7 +169,9 @@ def lint_draft(db: Database, manuscript: dict, file: str, draft: str,
         brief = loads(writeup["metadata"], {}).get("brief") or ""
     return lint.lint_text(draft, corpus=corpus,
                           concepts=concept_provenance(db, manuscript["id"]),
-                          this_file=file, accepted=accepted, brief=brief)
+                          this_file=file, accepted=accepted, brief=brief,
+                          skip=lint.displaced_checks(
+                              styles.effective_layers(db, manuscript["id"], file)))
 
 
 def assemble(db: Database, manuscript: dict, writeup: dict, beat: dict,

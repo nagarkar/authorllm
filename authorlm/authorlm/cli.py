@@ -12791,7 +12791,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="retire: id (prefix) of the law that replaces this one")
     p.add_argument("--overrides",
                    help="add/edit: id (prefix) of the inherited element this displaces, "
-                        "or default:<key> for a workspace default; a comma list "
+                        "or default:<key> for a workspace default, or "
+                        "lint:what-opener / lint:this-not-that to free the law's "
+                        "files from that lint check; a comma list "
                         "displaces several; edit --overrides '' clears it")
     p.set_defaults(func=cmd_style)
 
