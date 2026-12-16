@@ -91,6 +91,13 @@ REGISTRY: list[Prompt] = [
            "make (the catalogue is filled in), the web, and that it changes "
            "nothing itself; first in every engine's standing context",
            file="engine-protocol.md", module=None),
+    Prompt("paragraph-comment", "the audiobook page's Comment box on a paragraph",
+           "how the agent answers a comment or question on one paragraph: "
+           "the editor-teacher's role, the four outcomes (answer, form, "
+           "inline edit, take it to a chat session), the structured reply, "
+           "and the reference material it stays consistent with; takes the "
+           "place of engine-protocol for these turns (para_comments.py)",
+           file="paragraph-comment.md", module=None),
     Prompt("interlocutor", "interlocutor run",
            "a whole-book reading from inside one tradition — the reading "
            "protocol, the verdict scale, the locus rule and the report "

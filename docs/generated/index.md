@@ -494,6 +494,12 @@ Canonical markdown: the normalizer that makes a no-op round trip through the Doc
 
 Export the Concept Graph as Obsidian stub notes.
 
+## `authorlm.para_comments`
+
+`authorlm/authorlm/para_comments.py`
+
+Comments on a paragraph of the audiobook page, answered by an agent.
+
 ## `authorlm.passes`
 
 `authorlm/authorlm/passes.py`
@@ -555,6 +561,12 @@ Named publishing formats: a stylesheet chosen by name for an export.
 `authorlm/authorlm/readings.py`
 
 Shared readings — one whole-essay reading for a family of global filters (issue #412).
+
+## `authorlm.reference`
+
+`authorlm/authorlm/reference.py`
+
+A manuscript's reference material, and what its chapters are generated from.
 
 ## `authorlm.register`
 
@@ -1553,6 +1565,18 @@ Pure Omni helpers: model gate, duration clamp, billed USD from token usage, and 
 `authorlm/tests/test_owner_edits.py`
 
 A file only the owner edits: `edits = "owner"` on its toc.toml entry.
+
+## `tests.test_para_comments`
+
+`authorlm/tests/test_para_comments.py`
+
+Comments on a paragraph of the audiobook page, answered by an agent (authorlm/para_comments.py, reference.py), hermetic.
+
+## `tests.test_para_comments_page`
+
+`authorlm/tests/test_para_comments_page.py`
+
+The page side of paragraph comments (`web/audiobook/src/commentThreads.ts`, run under node with a fake browser).
 
 ## `tests.test_paragraph_records`
 

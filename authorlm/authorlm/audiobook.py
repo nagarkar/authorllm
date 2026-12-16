@@ -25,6 +25,10 @@ refresh (2026-11-12), which goes up only while the Doc side has not
 moved; otherwise it is held back and named, with the Merge forms page
 to settle it. Nothing here spends until a
 generate or retake job runs, and each one is the author's tap.
+A card also takes a comment or a question (para_comments.py, 2026-12-15):
+an agent answers it on a thread of its own, off this queue, with words, a
+form on the Merge forms page, an inline edit through `edit`, or a prompt
+to take to a chat session.
 The Narration view (narration.py) puts several chapters on the same queue
 under one batch number, and can stop them.
 """
@@ -46,6 +50,7 @@ from . import api
 from . import audio
 from . import generation as gen
 from . import narration
+from . import para_comments
 
 # A test injects a stub ElevenLabs client and a stub preview renderer.
 CLIENT_FACTORY: Callable[[], audio.ElevenLabs] | None = None
@@ -53,7 +58,8 @@ PREVIEW_RENDERER: Callable[[Path, dict, str, int], Path] | None = None
 
 METHODS = ("manuscripts", "status", "refresh", "preview", "generate", "retake",
            "stitch", "jobs", "source", "edit", "push", "pull", "previewVoice",
-           "narration", "narrationVoices", "generateChapters", "joinChapters", "stop")
+           "narration", "narrationVoices", "generateChapters", "joinChapters", "stop",
+           *para_comments.METHODS)
 # The page's preview-voice drop-down offers these beside whatever
 # audiobook.toml names (2026-11-16: "the current voice and the Alex voice").
 PREVIEW_VOICE_CHOICES = ("Jamie (Premium)", "Alex")
@@ -860,6 +866,10 @@ def dispatch(method: str, params: dict[str, Any],
         return narration.join(s, list(params.get("stems") or []))
     if method == "stop":
         return narration.stop(s)
+    if method in para_comments.METHODS:
+        # A comment or question on a paragraph, answered by an agent
+        # (para_comments.py); the turn runs on its own thread.
+        return para_comments.dispatch(s, method, params)
     if method == "source":
         return s.source(params["stem"], params["id"])
     if method == "edit":

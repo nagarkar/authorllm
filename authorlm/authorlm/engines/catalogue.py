@@ -17,6 +17,10 @@ current (Q20b). One entry per read:
 
 Adding an entry makes it available to every engine at once.
 
+**Reference material** (`reference_list`, `reference_text`): the files
+the manuscript's reference.toml names (reference.py), which sit outside
+the book. Only those files; anything else is declined.
+
 **Limits.** Only the book is readable: an essay is any file in toc.toml's
 reading order (`summaries._context_units`, minus the files the toc never
 lists); never drafts, exports, `_retired`, profiles' neighbours or anything
@@ -392,6 +396,32 @@ def _earlier_instances(reader: BookReader, args: dict) -> str:
     return json.dumps(got, ensure_ascii=False, indent=1, default=str)
 
 
+def _reference_list(reader: BookReader, args: dict) -> str:
+    from .. import reference
+
+    ref = reference.load(reader.manuscript)
+    if not ref.files:
+        return "This manuscript names no reference material."
+    lines = ["The manuscript's reference material (name, size). Reference "
+             "is read to stay consistent with; it is never text to edit."]
+    lines += [f"- {f.name} ({f.chars:,} characters)" for f in ref.files]
+    return "\n".join(lines)
+
+
+def _reference_text(reader: BookReader, args: dict) -> str:
+    from .. import reference
+
+    name = args.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise Declined("name the reference file; 'reference_list' lists them")
+    found = reference.load(reader.manuscript).by_name(name.strip())
+    if found is None:
+        raise Declined(f"'{name}' is not in this manuscript's reference "
+                       "material (reference.toml); only those files can be "
+                       "read. Ask for 'reference_list' to see them.")
+    return found.text()
+
+
 _FILE = {"file": {"type": "string",
                   "description": "the essay's file name as the reading order lists it"}}
 
@@ -459,6 +489,18 @@ CATALOGUE: tuple[Request, ...] = (
             "author's decisions and the discussion. Context to weigh, never "
             "binding.",
             dict(_FILE), ("file",), _earlier_instances),
+    Request("reference_list",
+            "The manuscript's reference material, by name and size: files "
+            "outside the book that it must stay consistent with (its "
+            "reference.toml).",
+            {}, (), _reference_list),
+    Request("reference_text",
+            "The whole text of one file of the manuscript's reference "
+            "material. Use it before you answer from a reference file you "
+            "were not given whole.",
+            {"name": {"type": "string",
+                      "description": "the file's name as reference_list gives it"}},
+            ("name",), _reference_text),
 )
 
 BY_NAME = {r.name: r for r in CATALOGUE}

@@ -1,0 +1,131 @@
+"""The page side of paragraph comments (`web/audiobook/src/commentThreads.ts`,
+run under node with a fake browser).
+
+Owner, 2026-12-15: a comment or question on any paragraph, answered by an
+agent; and the owner's rule that every choice on a page survives a reload.
+These checks pin:
+- a half-typed comment, the paragraph and the thread it is on come back
+  after a reload (browser storage), and Send or Cancel clears them;
+- threads are painted under the paragraph they are on now, and a thread
+  whose paragraph was reworded goes to the top of the chapter;
+- an open box follows its thread when an edit gives the paragraph a new id;
+- the page asks often while an answer is on its way and seldom otherwise,
+  and notices the answers that arrived between two reads;
+- the Merge forms link names the file's tab.
+The node part is skipped when node is absent.
+Run: python3 tests/test_para_comments_page.py
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+SRC = ROOT / "web" / "audiobook" / "src" / "commentThreads.ts"
+PASSED = 0
+
+HARNESS = r"""
+const store = new Map();
+globalThis.localStorage = { getItem: k => store.has(k) ? store.get(k) : null,
+  setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) };
+const P = await import(SRC);
+const out = {};
+const a = "a".repeat(32), b = "b".repeat(32), c = "c".repeat(32);
+P.saveCommentDraft("Course", "04-verbs", { id: a, thread: "", text: "Why this ve" });
+out.draft = P.loadCommentDraft("Course", "04-verbs");
+out.otherChapter = P.loadCommentDraft("Course", "05-adverbs");
+out.keys = [...store.keys()];
+P.saveCommentDraft("Course", "04-verbs", { id: a, thread: "pc-1", text: "And then?" });
+out.reply = P.loadCommentDraft("Course", "04-verbs");
+P.saveCommentDraft("Course", "04-verbs", null);
+out.cleared = P.loadCommentDraft("Course", "04-verbs");
+store.set("authorlm.commentDraft.Course.broken", "{not json");
+out.broken = P.loadCommentDraft("Course", "broken");
+const item = (id, state, extra = {}) => ({ id, state, comment: "q", progress: {}, elapsed: 12.4, applied: null, ...extra });
+const threads = [
+  { id: "pc-1", sectionId: a, found: "id", paragraphText: "A", items: [item("pc-1", "done")] },
+  { id: "pc-2", sectionId: a, found: "id", paragraphText: "A", items: [item("pc-2", "running")] },
+  { id: "pc-3", sectionId: null, found: "earlier", paragraphText: "Old words", items: [item("pc-3", "done")] },
+  { id: "pc-4", sectionId: c, found: "place", paragraphText: "C", items: [item("pc-4", "done")] },
+];
+const g = P.groupThreads(threads, [a, b]);
+out.underA = g.bySection[a].map(t => t.id);
+out.underB = g.bySection[b] || null;
+out.earlier = g.earlier.map(t => t.id);
+out.targetSame = P.draftTarget({ id: a, thread: "", text: "x" }, threads, [a, b]);
+out.targetMoved = P.draftTarget({ id: "old", thread: "pc-1", text: "x" }, threads, [a, b]);
+out.targetGone = P.draftTarget({ id: "old", thread: "", text: "x" }, threads, [a, b]);
+out.targetNone = P.draftTarget(null, threads, [a, b]);
+out.pollBusy = P.pollMs(1); out.pollIdle = P.pollMs(0);
+const before = { threads };
+const after = { threads: [threads[0], { ...threads[1], items: [item("pc-2", "done", { applied: { old: "o", new: "n" } })] }, threads[2], threads[3]] };
+out.settled = P.settled(before, after).map(i => [i.id, !!i.applied]);
+out.settledFirstRead = P.settled(null, after).length;
+out.formsFile = P.formsFile("#Course/forms:04-strong%20verbs.md");
+out.formsNone = P.formsFile("#Course/forms");
+out.waiting = P.waitingLine(item("x", "running", { progress: { requests: 3 } }));
+out.waitingOne = P.waitingLine(item("x", "running", { progress: { requests: 1 } }));
+out.estimate = P.estimateLine({ engine: "openai-api", model: "m", input: 41234, output: 800, dollars: 0.0623, why: "" });
+out.estimateUnknown = P.estimateLine({ engine: "openai-api", model: "", input: 10, output: 800, dollars: null, why: "no model named" });
+console.log(JSON.stringify(out));
+"""
+
+
+def check(label: str, condition: bool, context: object = "") -> None:
+    global PASSED
+    assert condition, f"FAIL: {label}\n{context}"
+    PASSED += 1
+    print(f"  ok: {label}")
+
+
+def main() -> None:
+    if not shutil.which("node"):
+        print("  skipped: node is not installed")
+        return
+    script = "const SRC = " + json.dumps(str(SRC)) + ";\n" + HARNESS
+    done = subprocess.run(["node", "--experimental-strip-types", "--no-warnings",
+                           "--input-type=module", "-e", script],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    r = json.loads(done.stdout)
+    a, c = "a" * 32, "c" * 32
+    check("a half-typed comment comes back after a reload, on its paragraph",
+          r["draft"] == {"id": a, "thread": "", "text": "Why this ve"}, r["draft"])
+    check("it belongs to one chapter", r["otherChapter"] is None)
+    check("the storage key is the one the code comment names",
+          r["keys"] == ["authorlm.commentDraft.Course.04-verbs"], r["keys"])
+    check("a half-typed reply remembers its thread",
+          r["reply"] == {"id": a, "thread": "pc-1", "text": "And then?"}, r["reply"])
+    check("Send or Cancel clears it", r["cleared"] is None)
+    check("a damaged stored value reads as nothing", r["broken"] is None)
+    check("threads are painted under the paragraph they are on, oldest first",
+          r["underA"] == ["pc-1", "pc-2"] and r["underB"] is None, r)
+    check("a thread on an earlier wording, or on a paragraph the page does not "
+          "have yet, goes to the top of the chapter",
+          r["earlier"] == ["pc-3", "pc-4"], r["earlier"])
+    check("the open box stays on its paragraph", r["targetSame"] == a)
+    check("the open box follows its thread to the paragraph's new id",
+          r["targetMoved"] == a, r["targetMoved"])
+    check("a box whose paragraph is gone has no card",
+          r["targetGone"] is None and r["targetNone"] is None)
+    check("the page asks every 2 s while an answer is on its way, every 20 s otherwise",
+          r["pollBusy"] == 2000 and r["pollIdle"] == 20000)
+    check("an answer that arrived between two reads is noticed, with its edit",
+          r["settled"] == [["pc-2", True]] and r["settledFirstRead"] == 0, r["settled"])
+    check("the Merge forms link names the file's tab",
+          r["formsFile"] == "04-strong verbs.md" and r["formsNone"] == "")
+    check("the waiting line says how long and how many reads",
+          r["waiting"] == "The agent is answering… 12 s · 3 reads"
+          and r["waitingOne"].endswith("1 read"), r["waiting"])
+    check("a billed engine's estimate is said in dollars before sending",
+          "billed: about $0.062 for about 41,234 tokens in. Send it?" in r["estimate"]
+          and "cost unknown (no model named)" in r["estimateUnknown"], r["estimate"])
+    print(f"\nAll {PASSED} checks passed.")
+
+
+if __name__ == "__main__":
+    main()
