@@ -2791,7 +2791,10 @@ to choose an ElevenLabs voice just to listen with Mac `say`.
    of a deeper copy of the same reading laid just behind it (0 to 1).
    `authorlm audio edges -m <ms>` applies a change to the existing takes
    from their raw files, and every stitch does the same first; nothing
-   is rendered again. The author chooses the values by ear.
+   is rendered again. The author chooses the values by ear. A voice
+   with noise under it takes three more keys in the same table:
+   `rumble = 90` (cut below that many Hz), `denoise = 18` (dB off
+   steady noise) and `gate = 3` (gaps between phrases turned down).
    Voices come back from ElevenLabs at different loudness (one can
    sit 11 dB under another). `[takes] loudness_lufs = -20` brings
    every take to one loudness, peaks held under -1.5 dB; 0 (the

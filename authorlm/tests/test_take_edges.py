@@ -222,6 +222,30 @@ class FileTests(unittest.TestCase):
         entry = generation.load_state(self.root, "c")["sections"][sid]
         self.assertEqual(entry["edges"]["recipe"], te.EDGE_RECIPE)
 
+    def test_noise_under_a_voice_is_removed_for_that_voice_only(self) -> None:
+        import random
+        rnd = random.Random(7)
+        def noisy(part: list[float]) -> list[float]:
+            return [x + rnd.uniform(-0.002, 0.002)
+                    + 0.004 * math.sin(2 * math.pi * 50 * i / SR) for i, x in enumerate(part)]
+        rel = f"audio/noisy.{self.Q}.mp3"
+        self.write_mp3(rel, clip(noisy(tone(800)), noisy(quiet(900)), noisy(tone(800))))
+        def gap_db(out_rel: str) -> float:
+            a = te.decode(self.ffmpeg, self.root / out_rel)
+            body = a[int(SR * 1.1): int(SR * 1.5)]
+            return 10 * math.log10(sum(x * x for x in body) / len(body) + 1e-12)
+        plain = te.clean_take(self.ffmpeg, self.root, rel, self.Q)
+        before = gap_db(plain["rel"])
+        fx = {"rumble": 90.0, "denoise": 18.0, "gate": 3.0}
+        info = te.clean_take(self.ffmpeg, self.root, rel, self.Q, effect=fx)
+        self.assertEqual(info["recipe"], te.EDGE_RECIPE + ";fx:denoise=18,gate=3,rumble=90")
+        self.assertLess(gap_db(info["rel"]), before - 15)
+        out = te.decode(self.ffmpeg, self.root / info["rel"])
+        self.assertGreater(max(abs(x) for x in out[SR // 4: SR // 2]), 0.2)
+        f = te.effect_filter({"rumble": 90.0, "pitch": 0.92})
+        self.assertLess(f.index("highpass"), f.index("asetrate"))
+        self.assertEqual(te.effect_filter({"level": -20.0}), "")
+
     def test_effects_table_is_checked_by_name(self) -> None:
         from authorlm import audio
         audio._validate_effects({"the_dead": {"pitch": 0.92, "shadow": 0.28}}, "t")
