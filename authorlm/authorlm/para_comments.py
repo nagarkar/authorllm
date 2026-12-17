@@ -14,6 +14,8 @@ dive."). The page's methods (`METHODS`, reached through
     comment {stem, id, text, thread?, confirmed?} -> the comment, running
     commentRetry {comment}                -> the same comment, running again
     commentApply {comment}                -> its proposed wording, applied
+    commentDismiss {thread}               -> the thread hidden (not deleted)
+    commentRestore {thread}               -> a dismissed thread shown again
 
 **One row per comment** (`paragraph_comments`, db.py): the author's words,
 then the agent's answer on the same row. A follow-up is another row of the
@@ -79,7 +81,8 @@ from urllib.parse import quote
 from . import api, reference
 from .db import Database, ko_fields, loads, now_iso
 
-METHODS = ("comments", "comment", "commentRetry", "commentApply")
+METHODS = ("comments", "comment", "commentRetry", "commentApply",
+           "commentDismiss", "commentRestore")
 ORIGIN = "paragraph-comment"
 OUTCOMES = ("answer", "form", "inline", "chat")
 PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "paragraph-comment.md"
@@ -641,10 +644,67 @@ def _anchor(db: Database, rows: list[dict], speech: list[dict]) -> tuple[str | N
     return hit["id"], how
 
 
+def _dismissed(rows: list[dict]) -> str | None:
+    """When the thread was dismissed, or None: every row of a dismissed
+    thread carries the time."""
+    return rows[0].get("dismissed_at") or None
+
+
+def _form_waiting(db: Database, rows: list[dict]) -> bool:
+    """Whether a form this thread staged still waits on Merge forms."""
+    for r in rows:
+        form = loads(r["detail"], {}).get("form") or {}
+        if form.get("staged") and form.get("id"):
+            hit = db.one("SELECT state FROM doc_threads WHERE id = ?", (form["id"],))
+            if hit is not None and hit["state"] == "written":
+                return True
+    return False
+
+
+def _thread_rows(s, db: Database, thread_id: str) -> list[dict]:
+    rows = [dict(r) for r in db.all(
+        "SELECT * FROM paragraph_comments WHERE thread_id = ? AND "
+        "manuscript_id = ? ORDER BY created_at", (thread_id, s.manuscript["id"]))]
+    if not rows:
+        raise LookupError("no such thread")
+    _reap(db, rows)
+    return rows
+
+
+FORM_STAYS = ("This thread's form is still waiting on the Merge forms page; "
+              "it stays there.")
+
+
+def dismiss(s, db: Database, thread_id: str) -> dict:
+    """Hide a thread (owner, 2026-12-16: "add a way to dismiss a thread").
+    Nothing is deleted and nothing is undone: an inline edit stays made, a
+    staged form stays on Merge forms (said in `note`). A thread whose
+    answer is on its way waits until it has finished or was interrupted."""
+    rows = _thread_rows(s, db, thread_id)
+    if any(r["state"] == "running" for r in rows):
+        raise ValueError("the agent is still answering this thread; dismiss "
+                         "it when the answer is here")
+    waiting = _form_waiting(db, rows)
+    at = _dismissed(rows) or now_iso()
+    for r in rows:
+        if not r.get("dismissed_at"):
+            db.update("paragraph_comments", r["id"], {"dismissed_at": at})
+    return {"thread": thread_id, "dismissedAt": at, "formWaiting": waiting,
+            "note": FORM_STAYS if waiting else ""}
+
+
+def restore(s, db: Database, thread_id: str) -> dict:
+    """Bring a dismissed thread back where it was."""
+    for r in _thread_rows(s, db, thread_id):
+        if r.get("dismissed_at"):
+            db.update("paragraph_comments", r["id"], {"dismissed_at": None})
+    return {"thread": thread_id, "dismissedAt": None}
+
+
 def threads(s, db: Database, stem: str) -> dict:
     """The chapter's threads as the page paints them, oldest first: each
     `{id, sectionId (None: on an earlier wording), found, paragraphText,
-    items}`; and the engine a new comment would run on."""
+    dismissedAt (None: shown), formWaiting, items}`; and the engine a new comment would run on."""
     chapter, speech = _chapter(s, stem)
     by_thread: dict[str, list[dict]] = {}
     for row in _rows(db, s, chapter["file"]):
@@ -654,6 +714,8 @@ def threads(s, db: Database, stem: str) -> dict:
         section_id, how = _anchor(db, rows, speech)
         out.append({"id": thread_id, "sectionId": section_id, "found": how,
                     "paragraphText": rows[-1]["paragraph_text"],
+                    "dismissedAt": _dismissed(rows),
+                    "formWaiting": _form_waiting(db, rows),
                     "items": [_item(r) for r in rows]})
     name, _model = engine_choice()
     ref = reference.load(s.manuscript)
@@ -679,11 +741,13 @@ def post(s, db: Database, stem: str, section_id: str, text: str,
         raise LookupError("this paragraph has changed: reload the chapter and "
                           "comment on it as it now stands")
     if thread_id:
-        first = db.one("SELECT id FROM paragraph_comments WHERE thread_id = ? "
+        first = db.one("SELECT id, dismissed_at FROM paragraph_comments WHERE thread_id = ? "
                        "AND manuscript_id = ? AND file = ? LIMIT 1",
                        (thread_id, s.manuscript["id"], chapter["file"]))
         if first is None:
             raise LookupError("that thread is not on this chapter")
+        if first["dismissed_at"]:
+            raise ValueError("this thread is dismissed; restore it to add to it")
         live = db.one("SELECT id FROM paragraph_comments WHERE thread_id = ? "
                       "AND state = 'running'", (thread_id,))
         if live is not None and not _orphaned(dict(db.one(
@@ -778,4 +842,8 @@ def dispatch(s, method: str, params: dict[str, Any]) -> dict:
         return retry(s, db, str(params.get("comment") or ""))
     if method == "commentApply":
         return apply_inline(s, db, str(params.get("comment") or ""))
+    if method == "commentDismiss":
+        return dismiss(s, db, str(params.get("thread") or ""))
+    if method == "commentRestore":
+        return restore(s, db, str(params.get("thread") or ""))
     raise ValueError(f"unknown comment method {method!r}")

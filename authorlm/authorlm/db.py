@@ -897,7 +897,10 @@ CREATE TABLE IF NOT EXISTS paragraph_comments (
     owner TEXT NOT NULL DEFAULT '',    -- "<pid>:<token>" of the server
                                   -- process running the turn
     started_at TEXT NOT NULL,
-    finished_at TEXT
+    finished_at TEXT,
+    dismissed_at TEXT             -- set on every row of a thread the author
+                                  -- dismissed (hidden, never deleted);
+                                  -- NULL again on Restore
 );
 CREATE INDEX IF NOT EXISTS idx_paragraph_comments_file
     ON paragraph_comments (manuscript_id, file, created_at);
@@ -1205,6 +1208,9 @@ class Database:
                 "NOT NULL DEFAULT '{}'")
         if "para_ids" not in self._columns("boards"):
             self._migrate_board_para_ids()
+        if "dismissed_at" not in self._columns("paragraph_comments"):
+            self.conn.execute(
+                "ALTER TABLE paragraph_comments ADD COLUMN dismissed_at TEXT")
         if "law_id" not in self._columns("workflow_decisions"):
             self.conn.execute(
                 "ALTER TABLE workflow_decisions ADD COLUMN law_id TEXT "

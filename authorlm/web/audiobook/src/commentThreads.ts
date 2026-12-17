@@ -10,6 +10,15 @@
 //   half-typed text in it → localStorage `authorlm.commentDraft.<ms>.<stem>`,
 //   JSON {id, thread, text}: half-made text, personal, not worth a link;
 //   Send or Cancel clears it;
+// - whether a thread is dismissed (owner, 2026-12-16: "add a way to dismiss
+//   a thread") → the server's database (paragraph_comments.dismissed_at):
+//   hidden, never deleted, the same on the phone and the Mac;
+// - whether the chapter's "Dismissed (n)" list is open → localStorage
+//   `authorlm.dismissedOpen.<ms>.<stem>` ("1" when open; closed by
+//   default): a personal view setting, not worth a link;
+// - the "Dismissed · Restore" line left where a thread was → not kept: it
+//   is a moment's undo, and the thread is in the Dismissed list after a
+//   reload;
 // - nothing in the URL: the chapter is already there, and a thread is found
 //   under its paragraph.
 // No React in this file, so tests/test_para_comments_page.py runs it under node.
@@ -30,7 +39,11 @@ export interface CommentItem {
 export interface Thread {
   id: string; sectionId: string | null; found: "id" | "text" | "place" | "earlier";
   paragraphText: string; items: CommentItem[];
+  dismissedAt: string | null;   // set: hidden, listed under "Dismissed (n)"
+  formWaiting: boolean;         // a form it staged still waits on Merge forms
 }
+// Mirrors para_comments.dismiss.
+export interface DismissReply { thread: string; dismissedAt: string | null; formWaiting?: boolean; note?: string; }
 export interface Comments {
   stem: string; threads: Thread[]; running: number;
   engine: { name: string; billed: boolean };
@@ -72,15 +85,46 @@ export function loadCommentDraft(ms: string, stem: string): CommentDraft | null 
 // (shown at the top of the chapter, on the earlier wording). A thread whose
 // paragraph the page does not have yet (the export is a poll behind) waits
 // with the earlier ones rather than vanish.
-export function groupThreads(threads: Thread[], sectionIds: string[]): { bySection: Record<string, Thread[]>; earlier: Thread[] } {
+// A dismissed thread is in neither: it is listed in `dismissed`, newest
+// dismissal first.
+export function groupThreads(threads: Thread[], sectionIds: string[]): { bySection: Record<string, Thread[]>; earlier: Thread[]; dismissed: Thread[] } {
   const have = new Set(sectionIds);
   const bySection: Record<string, Thread[]> = {};
   const earlier: Thread[] = [];
+  const dismissed: Thread[] = [];
   for (const t of threads) {
-    if (t.sectionId && have.has(t.sectionId)) (bySection[t.sectionId] ||= []).push(t);
+    if (t.dismissedAt) dismissed.push(t);
+    else if (t.sectionId && have.has(t.sectionId)) (bySection[t.sectionId] ||= []).push(t);
     else earlier.push(t);
   }
-  return { bySection, earlier };
+  dismissed.sort((x, y) => (y.dismissedAt || "").localeCompare(x.dismissedAt || ""));
+  return { bySection, earlier, dismissed };
+}
+
+// The number on a card's Comment button: the comments of its threads that
+// are shown (a dismissed thread is not in `shown`).
+export const commentCount = (shown: Thread[] | undefined): number => (shown || []).reduce((n, t) => n + t.items.length, 0);
+
+// A thread whose answer is still on its way cannot be dismissed (nor
+// replied to) until it has finished or was interrupted.
+export const canDismiss = (t: Thread): boolean => !t.items.some(i => i.state === "running");
+
+// Where a dismissed thread sat, for the list: its paragraph's number, or
+// that it was on an earlier wording.
+export function dismissedWhere(t: Thread, sectionIds: string[]): string {
+  const at = t.sectionId ? sectionIds.indexOf(t.sectionId) : -1;
+  return at >= 0 ? `¶ ${at + 1}` : "an earlier wording";
+}
+
+const dismissedOpenKey = (ms: string, stem: string) => `authorlm.dismissedOpen.${ms}.${stem}`;
+export function saveDismissedOpen(ms: string, stem: string, open: boolean): void {
+  if (ms && stem) remember(dismissedOpenKey(ms, stem), open ? "1" : "");
+}
+export const loadDismissedOpen = (ms: string, stem: string): boolean => !!ms && !!stem && recall(dismissedOpenKey(ms, stem)) === "1";
+
+// The line left where a thread was dismissed.
+export function dismissedLine(note: string): string {
+  return note ? `Thread dismissed. ${note}` : "Thread dismissed.";
 }
 
 // A draft opened on a paragraph that an edit has since given a new id

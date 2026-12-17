@@ -11,7 +11,10 @@ These checks pin:
 - an open box follows its thread when an edit gives the paragraph a new id;
 - the page asks often while an answer is on its way and seldom otherwise,
   and notices the answers that arrived between two reads;
-- the Merge forms link names the file's tab.
+- the Merge forms link names the file's tab;
+- a dismissed thread (owner, 2026-12-16: "add a way to dismiss a thread")
+  leaves its paragraph and the card's count and is listed apart, and
+  whether that list is open survives a reload.
 The node part is skipped when node is absent.
 Run: python3 tests/test_para_comments_page.py
 """
@@ -45,12 +48,13 @@ P.saveCommentDraft("Course", "04-verbs", null);
 out.cleared = P.loadCommentDraft("Course", "04-verbs");
 store.set("authorlm.commentDraft.Course.broken", "{not json");
 out.broken = P.loadCommentDraft("Course", "broken");
+const T = (t) => ({ dismissedAt: null, formWaiting: false, ...t });
 const item = (id, state, extra = {}) => ({ id, state, comment: "q", progress: {}, elapsed: 12.4, applied: null, ...extra });
 const threads = [
-  { id: "pc-1", sectionId: a, found: "id", paragraphText: "A", items: [item("pc-1", "done")] },
-  { id: "pc-2", sectionId: a, found: "id", paragraphText: "A", items: [item("pc-2", "running")] },
-  { id: "pc-3", sectionId: null, found: "earlier", paragraphText: "Old words", items: [item("pc-3", "done")] },
-  { id: "pc-4", sectionId: c, found: "place", paragraphText: "C", items: [item("pc-4", "done")] },
+  T({ id: "pc-1", sectionId: a, found: "id", paragraphText: "A", items: [item("pc-1", "done")] }),
+  T({ id: "pc-2", sectionId: a, found: "id", paragraphText: "A", items: [item("pc-2", "running")] }),
+  T({ id: "pc-3", sectionId: null, found: "earlier", paragraphText: "Old words", items: [item("pc-3", "done")] }),
+  T({ id: "pc-4", sectionId: c, found: "place", paragraphText: "C", items: [item("pc-4", "done")] }),
 ];
 const g = P.groupThreads(threads, [a, b]);
 out.underA = g.bySection[a].map(t => t.id);
@@ -71,6 +75,24 @@ out.waiting = P.waitingLine(item("x", "running", { progress: { requests: 3 } }))
 out.waitingOne = P.waitingLine(item("x", "running", { progress: { requests: 1 } }));
 out.estimate = P.estimateLine({ engine: "openai-api", model: "m", input: 41234, output: 800, dollars: 0.0623, why: "" });
 out.estimateUnknown = P.estimateLine({ engine: "openai-api", model: "", input: 10, output: 800, dollars: null, why: "no model named" });
+const withGone = [...threads,
+  T({ id: "pc-5", sectionId: a, found: "id", paragraphText: "A", dismissedAt: "2026-12-16T10:00:00Z", items: [item("pc-5", "done"), item("pc-6", "done")] }),
+  T({ id: "pc-7", sectionId: null, found: "earlier", paragraphText: "Gone", dismissedAt: "2026-12-16T11:00:00Z", formWaiting: true, items: [item("pc-7", "failed")] }),
+];
+const gd = P.groupThreads(withGone, [a, b]);
+out.dUnderA = gd.bySection[a].map(t => t.id);
+out.dEarlier = gd.earlier.map(t => t.id);
+out.dismissed = gd.dismissed.map(t => t.id);
+out.noneDismissed = g.dismissed.length;
+out.count = [P.commentCount(gd.bySection[a]), P.commentCount(gd.bySection[b]), P.commentCount(g.bySection[a])];
+out.canDismiss = [P.canDismiss(threads[0]), P.canDismiss(threads[1]), P.canDismiss(withGone[5])];
+out.where = [P.dismissedWhere(withGone[4], [b, a]), P.dismissedWhere(withGone[5], [b, a])];
+out.openDefault = P.loadDismissedOpen("Course", "04-verbs");
+P.saveDismissedOpen("Course", "04-verbs", true);
+out.openKept = [P.loadDismissedOpen("Course", "04-verbs"), P.loadDismissedOpen("Course", "05-adverbs"), store.get("authorlm.dismissedOpen.Course.04-verbs")];
+P.saveDismissedOpen("Course", "04-verbs", false);
+out.openClosed = [P.loadDismissedOpen("Course", "04-verbs"), store.has("authorlm.dismissedOpen.Course.04-verbs")];
+out.lines = [P.dismissedLine(""), P.dismissedLine("This thread's form is still waiting on the Merge forms page; it stays there.")];
 console.log(JSON.stringify(out));
 """
 
@@ -124,6 +146,23 @@ def main() -> None:
     check("a billed engine's estimate is said in dollars before sending",
           "billed: about $0.062 for about 41,234 tokens in. Send it?" in r["estimate"]
           and "cost unknown (no model named)" in r["estimateUnknown"], r["estimate"])
+    check("a dismissed thread is under no paragraph and not with the earlier ones",
+          r["dUnderA"] == ["pc-1", "pc-2"] and r["dEarlier"] == ["pc-3", "pc-4"], r)
+    check("dismissed threads are listed apart, the latest dismissal first",
+          r["dismissed"] == ["pc-7", "pc-5"] and r["noneDismissed"] == 0, r["dismissed"])
+    check("the card's Comment count leaves dismissed threads out",
+          r["count"] == [2, 0, 2], r["count"])
+    check("a thread whose answer is on its way cannot be dismissed; a failed one can",
+          r["canDismiss"] == [True, False, True], r["canDismiss"])
+    check("the Dismissed list says where each thread sat",
+          r["where"] == ["¶ 2", "an earlier wording"], r["where"])
+    check("the Dismissed list is closed by default", r["openDefault"] is False)
+    check("opened, it is open after a reload, for that chapter only (browser storage)",
+          r["openKept"] == [True, False, "1"], r["openKept"])
+    check("closed again, the stored value is gone", r["openClosed"] == [False, False])
+    check("the line left behind says the thread was dismissed, and that a waiting form stays",
+          r["lines"][0] == "Thread dismissed." and r["lines"][1].startswith("Thread dismissed. ")
+          and "Merge forms" in r["lines"][1], r["lines"])
     print(f"\nAll {PASSED} checks passed.")
 
 

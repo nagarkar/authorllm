@@ -13,7 +13,8 @@ import { DevEdit } from "./DevEdit";
 import { MergeForms, type FormsActions, type FormsTab } from "./MergeForms";
 import { FiltersLenses } from "./FiltersLenses";
 import { BatchProgress, Narration, NarrationDoors, type Batch, type NarrationTab } from "./Narration";
-import { CardComments, EarlierComments, placeComments, useParaComments } from "./ParaComments";
+import { CardComments, DismissedComments, EarlierComments, placeComments, useParaComments } from "./ParaComments";
+import { commentCount } from "./commentThreads";
 
 // Mirrors audiobook.Session.status (authorlm/audiobook.py).
 interface ChapterSummary { stem: string; title: string; total: number; generated: number; previewed: number; remaining: number; remainingCharacters: number; stitched: string | null; stitchStale: boolean; }
@@ -562,9 +563,11 @@ export function App() {
 
       {mode === "chapters" && chapter && chapter.stem === stem && comments.data?.stem === stem && <EarlierComments c={comments} threads={placed.earlier}
         orphanDraft={!!comments.draft && !placed.boxOn} onForms={openFormsFile} />}
+      {mode === "chapters" && chapter && chapter.stem === stem && comments.data?.stem === stem && <DismissedComments c={comments} threads={placed.dismissed}
+        sectionIds={chapter.sections.map(x => x.id)} onForms={openFormsFile} />}
       {mode === "chapters" && chapter && chapter.sections.map(sec => (
         <Card key={sec.id} sec={sec} stem={stem}
-          commentCount={(placed.bySection[sec.id] || []).reduce((n, t) => n + t.items.length, 0)}
+          commentCount={commentCount(placed.bySection[sec.id])}
           onComment={() => comments.open(sec.id)}
           below={<CardComments c={comments} id={sec.id} ordinal={sec.ordinal} threads={placed.bySection[sec.id] || []}
             boxOpen={placed.boxOn === sec.id} onForms={openFormsFile} />}
