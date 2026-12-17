@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { VolumeSlider } from "./audioGain";
+import { VolumeSlider, useAudioEpoch } from "./audioGain";
 
 export function TryText() {
+  const audioEpoch = useAudioEpoch();
   const [markdown, setMarkdown] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
   const [busy, setBusy] = useState(false);
@@ -61,7 +62,7 @@ export function TryText() {
           {busy ? "Preparing audio…" : "▶ Listen"}
         </button>
         {error && <p className="bad" role="alert">{error}</p>}
-        {audioUrl && <audio ref={player} src={audioUrl} controls aria-label="Pasted text audio" />}
+        {audioUrl && <audio key={audioEpoch} ref={player} src={audioUrl} controls aria-label="Pasted text audio" />}
       </form>
     </main>
   );

@@ -858,6 +858,12 @@ The audiobook page's sound mixes with other apps' (web/audiobook/src/audioMix.ts
 
 Issue #300, 2026-10-26: Mac say preview must not require an ElevenLabs voice.
 
+## `tests.test_audio_revive`
+
+`authorlm/tests/test_audio_revive.py`
+
+A dead sound chain on the audiobook page is noticed and replaced (web/audiobook/src/audioRevive.ts, audioGain.tsx).
+
 ## `tests.test_audio_section_ids`
 
 `authorlm/tests/test_audio_section_ids.py`

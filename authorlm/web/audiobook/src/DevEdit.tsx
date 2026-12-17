@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listenVoice, pageManuscript } from "./ListenVoice";
 import type { ReactNode } from "react";
+import { useAudioEpoch } from "./audioGain";
 import type { Transport } from "./transport";
 import { MarkdownBox } from "./MarkdownBox";
 
@@ -420,6 +421,7 @@ function DecisionCard({ d, onDecide }: { d: Decision & {why?: string}; onDecide:
 // Reads the letter aloud with the Mac preview voice, through the same road as
 // the Try text page (/api/try-text); nothing is saved.
 export function Listen({ markdown, label = "▶ Listen to the letter", wait = "Preparing audio… (a minute or two for the whole letter)" }: { markdown: string; label?: string; wait?: string }) {
+  const audioEpoch = useAudioEpoch();
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -448,7 +450,7 @@ export function Listen({ markdown, label = "▶ Listen to the letter", wait = "P
     <div className="listen">
       {!url && <button className="pill on" disabled={busy || !markdown.trim()} onClick={() => void listen()}>
         {busy ? wait : label}</button>}
-      {url && <audio ref={player} src={url} controls aria-label="Read aloud" />}
+      {url && <audio key={audioEpoch} ref={player} src={url} controls aria-label="Read aloud" />}
       {error && <span className="bad">{error}</span>}
     </div>
   );

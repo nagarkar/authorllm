@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { VolumeSlider } from "./audioGain";
+import { VolumeSlider, useAudioEpoch } from "./audioGain";
 import { ParaNav } from "./ParaNav";
 import { chapterHash, loadDraft, loadTime, parseChapterHash, retryUrl, saveDraft, saveTime, seekWhenReady, watchLoad, type Clip, type Draft, type Source } from "./listenPlace";
 import { recall, remember } from "./remember";
@@ -323,6 +323,20 @@ export function App() {
     setStuck({source: clip.source, id: clip.id, ordinal: sec.ordinal, why});
   }, [start]);
 
+  // The page replaced a dead sound chain (audioRevive.ts): the player below
+  // is a new element, so the clip that was playing starts again on it from
+  // where it was kept.
+  const audioEpoch = useAudioEpoch();
+  useEffect(() => {
+    if (audioEpoch === 0) return;
+    const clip = nowRef.current;
+    const sec = clip && chapterRef.current?.sections.find(s => s.id === clip.id);
+    if (!clip || !sec) return;
+    const url = (clip.source === "preview" ? sec.previewUrl : sec.takeUrl) || "";
+    tries.current = 0;
+    start(clip.source, sec, {at: loadTime(latestMs.current, latestStem.current, clip, url)});
+  }, [audioEpoch, start]);
+
   const onAudioPlay = useCallback(() => {
     const el = audioRef.current;
     const clip = nowRef.current;
@@ -600,7 +614,7 @@ export function App() {
             start(stuck.source, sec, {at: loadTime(ms, stem, stuck), attempt: ++retries.current});
           }}>Retry</button>
         </div>}
-        <audio ref={audioRef} controls onEnded={onEnded} onPlay={onAudioPlay}
+        <audio key={audioEpoch} ref={audioRef} controls onEnded={onEnded} onPlay={onAudioPlay}
           onPlaying={() => { tries.current = 0; setStuck(null); }}
           onPause={() => { setPaused(true); keepTime(true); }}
           onTimeUpdate={() => keepTime(false)} />
@@ -642,6 +656,7 @@ function JobStrip({jobs, held, onForms, onStop}: {jobs: Status["jobs"]; held: He
 }
 
 function ChapterBar({chapter, onGenerateAll, onStitch}: {chapter: Chapter; onGenerateAll: () => void; onStitch: () => void}) {
+  const audioEpoch = useAudioEpoch();
   const ready = chapter.remaining === 0 && chapter.total > 0;
   return (
     <div className="chapter-bar">
@@ -656,7 +671,7 @@ function ChapterBar({chapter, onGenerateAll, onStitch}: {chapter: Chapter; onGen
           {chapter.stitched ? (chapter.stitchStale ? "Re-stitch (stale)" : "Re-stitch") : "Stitch"}
         </button>
       </div>
-      {chapter.stitchedUrl && <div className="stitched-row"><audio className="stitched" controls preload="none" src={chapter.stitchedUrl} />
+      {chapter.stitchedUrl && <div className="stitched-row"><audio key={audioEpoch} className="stitched" controls preload="none" src={chapter.stitchedUrl} />
         <a className="pill" href={`${chapter.stitchedUrl}&download=1`} download>⤓ Download</a></div>}
     </div>
   );

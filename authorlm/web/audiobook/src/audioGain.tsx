@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ClockWatch, SAMPLE_MS } from "./audioRevive";
 
 // The page's own volume (author's ask 2026-11-21): turn the phone down for
 // YouTube and still hear Listen at a normal level. iPhone Safari ignores an
@@ -13,6 +14,39 @@ let gain: GainNode | null = null;
 const routed = new WeakSet<HTMLMediaElement>();
 const live = new Set<HTMLMediaElement>();      // routed elements, for pause/resume
 let heldForBackground: HTMLMediaElement[] = [];
+const clockWatch = new ClockWatch();
+// Bumped when a dead context is replaced (audioRevive.ts): players keyed on
+// it are made anew, since an element once routed stays tied to its context.
+const EPOCH_EVENT = "authorlm-audio-epoch";
+let epoch = 0;
+
+export function useAudioEpoch(): number {
+  const [e, setE] = useState(epoch);
+  useEffect(() => {
+    const on = () => setE(epoch);
+    window.addEventListener(EPOCH_EVENT, on);
+    return () => window.removeEventListener(EPOCH_EVENT, on);
+  }, []);
+  return e;
+}
+
+function rebuild() {
+  const old = ctx;
+  live.forEach(el => { try { el.pause(); } catch { /* gone */ } });
+  live.clear();
+  ctx = null;
+  gain = null;
+  try { void old?.close(); } catch { /* already closed */ }
+  // After the pause events, so the place kept is the old player's.
+  window.setTimeout(() => { epoch += 1; window.dispatchEvent(new Event(EPOCH_EVENT)); }, 50);
+}
+
+function watchClock() {
+  if (!ctx || ![...live].some(el => el.isConnected && !el.paused && !el.ended)) return;
+  const verdict = clockWatch.sample(performance.now(), ctx.currentTime, ctx.state);
+  if (verdict === "resume") void ctx.resume().catch(() => {});
+  else if (verdict === "rebuild") rebuild();
+}
 
 export function pageVolume(): number {
   try { const v = parseFloat(localStorage.getItem(KEY) || ""); return isFinite(v) ? Math.min(MAX, Math.max(0, v)) : 1; } catch { return 1; }
@@ -66,6 +100,11 @@ export function installPageVolume() {
   document.addEventListener("play", e => {
     if (e.target instanceof HTMLMediaElement) route(e.target);
   }, true);
+  window.setInterval(watchClock, SAMPLE_MS);
+  // A tap is when Safari lets a page start its sound again.
+  const wake = () => { if (ctx && ctx.state !== "running") void ctx.resume().catch(() => {}); };
+  document.addEventListener("pointerdown", wake, true);
+  document.addEventListener("touchend", wake, true);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") holdForBackground();
     else void resumeFromBackground();

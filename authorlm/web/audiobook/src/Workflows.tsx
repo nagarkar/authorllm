@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { useAudioEpoch } from "./audioGain";
 import type { Transport } from "./transport";
 import { recall, remember } from "./remember";
 import { diffWords } from "./wordDiff";
@@ -666,6 +667,7 @@ const PLAN_PARTS: [string, string[]][] = [["Listen", ["after"]]];
 // `authorlm.wf.listenMenu.<ms>.<instance>.<label>`), so it survives a
 // reload; choosing an item closes it.
 function ListenBar({ before, reason, after, manuscript, plan = false, menuKey }: { before: string; reason: string; after: string; manuscript: string; plan?: boolean; menuKey: string }) {
+  const audioEpoch = useAudioEpoch();
   const [busy, setBusy] = useState("");
   const [menu, setMenu] = useOpen(menuKey, false);
   const [playing, setPlaying] = useState(false);
@@ -724,7 +726,7 @@ function ListenBar({ before, reason, after, manuscript, plan = false, menuKey }:
         {parts.map(([label, which]) => <button key={label} role="menuitem" className="wf-listen-item" onClick={() => pick(label, which)}>▶ {label}</button>)}
         <button role="menuitem" className="wf-listen-item" onClick={() => { setMenu(false); stop(); }}>■ Stop</button>
       </div>}
-      {url && <audio ref={player} src={url} controls aria-label="Read aloud" onEnded={() => setPlaying(false)} />}
+      {url && <audio key={audioEpoch} ref={player} src={url} controls aria-label="Read aloud" onEnded={() => setPlaying(false)} />}
       {error && <span className="bad">{error}</span>}
     </div>
   );
