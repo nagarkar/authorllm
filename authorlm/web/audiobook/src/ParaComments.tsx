@@ -1,15 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { request } from "./transport";
 import {
-  draftTarget, estimateLine, formsFile, groupThreads, loadCommentDraft, pollMs, saveCommentDraft, settled, waitingLine,
-  type CommentDraft, type CommentItem, type Comments, type Estimate, type PostReply, type Thread,
+  canDismiss, dismissedLine, dismissedWhere, draftTarget, estimateLine, formsFile, groupThreads, loadCommentDraft,
+  loadDismissedOpen, pollMs, saveCommentDraft, saveDismissedOpen, settled, waitingLine,
+  type CommentDraft, type CommentItem, type Comments, type DismissReply, type Estimate, type PostReply, type Thread,
 } from "./commentThreads";
 
 // The Browse view's paragraph comments (commentThreads.ts says where each
 // piece of state lives). `useParaComments` reads the chapter's threads and
 // owns the open comment box; `CardComments` paints one paragraph's threads
 // and the box under its card; `EarlierComments` the threads whose paragraph
-// has since been reworded, at the top of the chapter.
+// has since been reworded, at the top of the chapter; `DismissedComments`
+// the chapter's dismissed threads, closed by default, each with Restore.
 
 const shortWhen = (iso: string) => {
   const d = new Date(iso);
@@ -32,6 +34,14 @@ export interface ParaComments {
   send: (id: string, confirmed?: boolean) => Promise<void>;
   retry: (comment: string) => Promise<void>;
   apply: (comment: string) => Promise<void>;
+  // The thread just dismissed, for the "Thread dismissed · Restore" line
+  // left where it was (a moment's undo; not kept across a reload).
+  gone: { thread: string; sectionId: string | null; line: string } | null;
+  dismissedOpen: boolean;    // the "Dismissed (n)" list; localStorage, per chapter
+  setDismissedOpen: (open: boolean) => void;
+  dismiss: (t: Thread) => Promise<void>;
+  restore: (thread: string) => Promise<void>;
+  forget: () => void;        // put the "Thread dismissed" line away
 }
 
 export function useParaComments(ms: string, stem: string, active: boolean, onChapterChanged: () => void): ParaComments {
@@ -42,6 +52,8 @@ export function useParaComments(ms: string, stem: string, active: boolean, onCha
   const [error, setError] = useState("");
   const [errorOn, setErrorOn] = useState("");
   const [confirm, setConfirm] = useState<Estimate | null>(null);
+  const [gone, setGone] = useState<ParaComments["gone"]>(null);
+  const [dismissedOpen, setOpen] = useState(false);
   const last = useRef<Comments | null>(null);
   const reload = useRef<() => void>(() => {});
   const changed = useRef(onChapterChanged);
@@ -55,7 +67,9 @@ export function useParaComments(ms: string, stem: string, active: boolean, onCha
     setData(null);
     setError("");
     setConfirm(null);
+    setGone(null);
     setDraft(loadCommentDraft(ms, stem));
+    setOpen(loadDismissedOpen(ms, stem));
   }, [ms, stem]);
 
   useEffect(() => {
@@ -131,7 +145,41 @@ export function useParaComments(ms: string, stem: string, active: boolean, onCha
   const retry = useCallback((comment: string) => act("commentRetry", comment, false), [act]);
   const apply = useCallback((comment: string) => act("commentApply", comment, true), [act]);
 
-  return {data, draft, sending, acting, error, errorOn, confirm, open, type, cancel, send, retry, apply};
+
+  const setDismissedOpen = useCallback((open: boolean) => {
+    setOpen(open);
+    saveDismissedOpen(where.current.ms, where.current.stem, open);
+  }, []);
+  // `acting` and `errorOn` carry the thread's id here (a thread's id is its
+  // first comment's, so an error shows under that comment).
+  const dismiss = useCallback(async (t: Thread) => {
+    setActing(t.id); setError(""); setErrorOn(t.id);
+    try {
+      const r = await request<DismissReply>("commentDismiss", {thread: t.id});
+      // A reply half-typed on the thread goes with it.
+      setDraft(cur => {
+        if (!cur || cur.thread !== t.id) return cur;
+        saveCommentDraft(where.current.ms, where.current.stem, null);
+        return null;
+      });
+      setGone({thread: t.id, sectionId: t.sectionId, line: dismissedLine(r.note || "")});
+      reload.current();
+    } catch (err) { setError((err as Error).message); }
+    finally { setActing(""); }
+  }, []);
+  const restore = useCallback(async (thread: string) => {
+    setActing(thread); setError(""); setErrorOn(thread);
+    try {
+      await request<DismissReply>("commentRestore", {thread});
+      setGone(cur => cur && cur.thread === thread ? null : cur);
+      reload.current();
+    } catch (err) { setError((err as Error).message); }
+    finally { setActing(""); }
+  }, []);
+  const forget = useCallback(() => setGone(null), []);
+
+  return {data, draft, sending, acting, error, errorOn, confirm, open, type, cancel, send, retry, apply,
+    gone, dismissedOpen, setDismissedOpen, dismiss, restore, forget};
 }
 
 // The page's threads split by paragraph, and the paragraph the open box is on.
@@ -229,22 +277,50 @@ function Box({c, id, ordinal}: {c: ParaComments; id: string; ordinal: number}) {
   </div>;
 }
 
-// Under one paragraph card: its threads, each with Reply, and the open box.
+// The line left where a thread was just dismissed: what happened (and, when
+// its form still waits, that the form stays on Merge forms), with Restore.
+function Gone({c}: {c: ParaComments}) {
+  const g = c.gone;
+  if (!g) return null;
+  const busy = c.acting === g.thread;
+  return <div className="moved pc-row pc-gone" role="status">
+    <span>{g.line}</span>
+    <span className="pc-gone-btns">
+      <button className="btn small-btn" disabled={busy} onClick={() => void c.restore(g.thread)}>{busy ? "Restoring…" : "Restore"}</button>
+      <button className="btn plain small-btn" aria-label="Put this line away" onClick={c.forget}>OK</button>
+    </span>
+  </div>;
+}
+
+function DismissButton({c, t}: {c: ParaComments; t: Thread}) {
+  const busy = c.acting === t.id;
+  return <button className="btn plain small-btn pc-dismiss" disabled={busy}
+    title="Hide this thread. Nothing is deleted or undone; it can be restored from the Dismissed list at the top of the chapter."
+    onClick={() => void c.dismiss(t)}>{busy ? "Dismissing…" : "✕ Dismiss"}</button>;
+}
+
+// Under one paragraph card: its threads, each with Reply and Dismiss, and
+// the open box.
 export function CardComments({c, id, ordinal, threads, boxOpen, onForms}: {
   c: ParaComments; id: string; ordinal: number; threads: Thread[]; boxOpen: boolean; onForms: (file: string) => void;
 }) {
-  if (!threads.length && !boxOpen) return null;
+  const goneHere = !!c.gone && c.gone.sectionId === id;
+  if (!threads.length && !boxOpen && !goneHere) return null;
   const d = c.draft;
   return <div className="pc">
     {threads.map(t => {
-      const waiting = t.items.some(i => i.state === "running");
+      const waiting = !canDismiss(t);
       const replying = boxOpen && !!d && d.thread === t.id;
       return <div key={t.id} className="pc-thread">
         {t.items.map(i => <Item key={i.id} i={i} c={c} onForms={onForms} />)}
-        {replying ? <Box c={c} id={id} ordinal={ordinal} />
-          : !waiting && <button className="btn plain small-btn pc-reply" onClick={() => c.open(id, t.id)}>↩ Reply</button>}
+        {replying && <Box c={c} id={id} ordinal={ordinal} />}
+        {!waiting && <div className="pc-acts">
+          {!replying && <button className="btn plain small-btn pc-reply" onClick={() => c.open(id, t.id)}>↩ Reply</button>}
+          <DismissButton c={c} t={t} />
+        </div>}
       </div>;
     })}
+    {goneHere && <Gone c={c} />}
     {boxOpen && d && !d.thread && <Box c={c} id={id} ordinal={ordinal} />}
   </div>;
 }
@@ -255,7 +331,8 @@ export function CardComments({c, id, ordinal, threads, boxOpen, onForms}: {
 export function EarlierComments({c, threads, orphanDraft, onForms}: {
   c: ParaComments; threads: Thread[]; orphanDraft: boolean; onForms: (file: string) => void;
 }) {
-  if (!threads.length && !orphanDraft) return null;
+  const goneHere = !!c.gone && c.gone.sectionId === null;
+  if (!threads.length && !orphanDraft && !goneHere) return null;
   return <section className="card pc-earlier" aria-label="Comments on an earlier wording">
     <div className="card-head">Comments on an earlier wording</div>
     {orphanDraft && c.draft && <div className="moved pc-row">
@@ -265,6 +342,33 @@ export function EarlierComments({c, threads, orphanDraft, onForms}: {
     {threads.map(t => <div key={t.id} className="pc-thread">
       <p className="pc-old">{t.paragraphText}</p>
       {t.items.map(i => <Item key={i.id} i={i} c={c} onForms={onForms} />)}
+      {canDismiss(t) && <div className="pc-acts"><DismissButton c={c} t={t} /></div>}
     </div>)}
+    {goneHere && <Gone c={c} />}
   </section>;
+}
+
+// At the top of the chapter: the dismissed threads, closed by default, each
+// with Restore. Whether it is open lives in localStorage, per chapter
+// (commentThreads.ts), so it is as it was left after a reload.
+export function DismissedComments({c, threads, sectionIds, onForms}: {
+  c: ParaComments; threads: Thread[]; sectionIds: string[]; onForms: (file: string) => void;
+}) {
+  if (!threads.length) return null;
+  return <details className="card pc-dismissed" open={c.dismissedOpen}
+    onToggle={e => { const open = (e.currentTarget as HTMLDetailsElement).open; if (open !== c.dismissedOpen) c.setDismissedOpen(open); }}>
+    <summary>Dismissed ({threads.length})</summary>
+    {c.dismissedOpen && threads.map(t => {
+      const busy = c.acting === t.id;
+      return <div key={t.id} className="pc-thread">
+        <span className="pc-who">On {dismissedWhere(t, sectionIds)} · dismissed {shortWhen(t.dismissedAt || "")}</span>
+        <p className="pc-old">{t.paragraphText}</p>
+        {t.items.map(i => <Item key={i.id} i={i} c={c} onForms={onForms} />)}
+        {t.formWaiting && <div className="pc-note">Its form is still waiting on the Merge forms page.</div>}
+        <div className="pc-acts">
+          <button className="btn small-btn" disabled={busy} onClick={() => void c.restore(t.id)}>{busy ? "Restoring…" : "Restore"}</button>
+        </div>
+      </div>;
+    })}
+  </details>;
 }

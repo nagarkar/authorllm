@@ -2669,6 +2669,16 @@ thread finds its paragraph again by id, then exact text, then (after its
 own inline edit) by place; otherwise it is shown at the top of the
 chapter on its earlier wording. Do not answer these threads in chat
 unless the author asks: the page's agent does.
+- *Dismissing a thread* (2026-12-16): every thread, under a paragraph
+  or on an earlier wording, has **✕ Dismiss** (not while its answer is
+  on its way). It hides the thread and deletes nothing
+  (`paragraph_comments.dismissed_at`); an inline edit stays made and a
+  staged form stays on Merge forms, which the line left behind says.
+  That line has **Restore**; so does each thread under **Dismissed (n)**
+  at the top of the chapter (closed by default; open or closed is kept
+  per chapter in the browser). A card's Comment count leaves dismissed
+  threads out, and a dismissed thread takes no reply until restored.
+  Methods: `commentDismiss`, `commentRestore` (`{thread}`).
 - *Engine*: `[engines] comment_engine` in `authorlm/config.toml` (global;
   default `claude-headless`, the subscription) and `[engines]
   comment_model` (default: that engine's own model). On a billed engine

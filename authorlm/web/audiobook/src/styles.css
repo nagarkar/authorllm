@@ -728,3 +728,16 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .pc-reply{align-self:flex-start}
 .pc-earlier .pc-thread{margin-top:10px}
 .btn.small-btn.pc-reply,.pc .btn.small-btn,.pc-earlier .btn.small-btn{min-height:44px;border-color:var(--line)}
+/* Dismissing a thread (ParaComments.tsx): Reply and Dismiss on one row,
+   the "Thread dismissed · Restore" line, and the chapter's Dismissed list. */
+.pc-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.pc-acts .pc-dismiss{margin-left:auto;color:var(--muted)}
+.pc-gone .pc-gone-btns{flex:0 0 auto;display:flex;gap:8px}
+.pc-dismissed{padding:0 12px}
+.pc-dismissed>summary{min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:700;color:var(--muted);list-style:none}
+.pc-dismissed>summary::-webkit-details-marker{display:none}
+.pc-dismissed>summary::after{content:" ▸";margin-left:6px}
+.pc-dismissed[open]>summary::after{content:" ▾"}
+.pc-dismissed>summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.pc-dismissed .pc-thread{padding:12px 0;border-top:1px dashed var(--line)}
+.pc-dismissed .btn.small-btn,.pc-gone .btn.small-btn{min-height:44px;border-color:var(--line)}

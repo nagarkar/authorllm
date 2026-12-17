@@ -503,6 +503,174 @@ def check_form(s) -> None:
     gdocs._save_mapping(s.db, s.manuscript, meta)
 
 
+# ------------------------------------------------------------ dismissing
+
+def check_dismiss(s) -> None:
+    """Owner, 2026-12-16: "add a way to dismiss a thread". Hidden, never
+    deleted; nothing it did is undone."""
+    para = paragraph(s, 7)
+    count = lambda: s.db.one("SELECT COUNT(*) AS n FROM paragraph_comments")["n"]  # noqa: E731
+    FAKE.queue.append({"outcome": "answer", "text": "Because it is plain."})
+    out = call("comment", stem=STEM, id=para["id"], text="Why so plain?")
+    thread = out["thread"]
+    FAKE.queue.append({"outcome": "answer", "text": "Yes."})
+    call("comment", stem=STEM, id=para["id"], text="Still?", thread=thread)
+    view = thread_of(call("comments", stem=STEM), thread)
+    check("a thread is shown until it is dismissed",
+          view["dismissedAt"] is None and view["formWaiting"] is False, view)
+    rows_before = count()
+    done = call("commentDismiss", thread=thread)
+    view = thread_of(call("comments", stem=STEM), thread)
+    check("Dismiss marks the whole thread dismissed and deletes nothing",
+          done["dismissedAt"] and view["dismissedAt"] == done["dismissedAt"]
+          and len(view["items"]) == 2 and count() == rows_before
+          and view["sectionId"] == para["id"], view)
+    check("no form waiting: no note", done["note"] == "" and not done["formWaiting"])
+    marks = s.db.all("SELECT dismissed_at FROM paragraph_comments WHERE thread_id = ?",
+                     (thread,))
+    check("every row of the thread carries the time",
+          len(marks) == 2 and all(m["dismissed_at"] == done["dismissedAt"] for m in marks))
+    again = call("commentDismiss", thread=thread)
+    check("dismissing twice keeps the first time",
+          again["dismissedAt"] == done["dismissedAt"])
+    try:
+        call("comment", stem=STEM, id=para["id"], text="More.", thread=thread)
+        added = True
+    except ValueError as err:
+        added = False
+        check("a dismissed thread takes no follow-up, and says to restore it",
+              "restore" in str(err), err)
+    check("nothing was sent to the agent for it", not added and count() == rows_before)
+    back = call("commentRestore", thread=thread)
+    view = thread_of(call("comments", stem=STEM), thread)
+    check("Restore shows it again under its paragraph",
+          back["dismissedAt"] is None and view["dismissedAt"] is None
+          and view["sectionId"] == para["id"] and len(view["items"]) == 2, view)
+    try:
+        call("commentDismiss", thread="pc-nope")
+        missing = False
+    except LookupError:
+        missing = True
+    check("a thread that does not exist is said, not passed over", missing)
+
+    # A thread whose answer is on its way waits.
+    FAKE.gate = threading.Event()
+    FAKE.queue.append({"outcome": "answer", "text": "Here."})
+    s.inline = False
+    real_db = s._thread_db
+    s._thread_db = lambda: api.open_db(WS)
+    where = {"manuscript": "Scratch", "stem": STEM}
+    try:
+        out = audiobook.dispatch("comment", {**where, "id": para["id"],
+                                             "text": "And this?"}, workspace=WS)
+        try:
+            audiobook.dispatch("commentDismiss", {**where, "thread": out["thread"]},
+                               workspace=WS)
+            check("a thread still being answered cannot be dismissed yet", False)
+        except ValueError as err:
+            check("a thread still being answered cannot be dismissed yet",
+                  "still answering" in str(err), err)
+        check("and it stays shown", thread_of(
+            audiobook.dispatch("comments", where, workspace=WS),
+            out["thread"])["dismissedAt"] is None)
+        FAKE.gate.set()
+        pc.wait(out["id"], 10)
+    finally:
+        FAKE.gate = None
+        s.inline = True
+        s._thread_db = real_db
+    done = call("commentDismiss", thread=out["thread"])
+    check("once the answer is here it can be dismissed", bool(done["dismissedAt"]))
+
+    # An interrupted turn can be dismissed.
+    FAKE.queue.append({"outcome": "answer", "text": "x"})
+    out = call("comment", stem=STEM, id=para["id"], text="Lost one.")
+    s.db.update("paragraph_comments", out["id"], {
+        "state": "running", "owner": "999999:gone", "finished_at": None})
+    done = call("commentDismiss", thread=out["thread"])
+    view = thread_of(call("comments", stem=STEM), out["thread"])
+    check("an interrupted thread can be dismissed",
+          bool(done["dismissedAt"]) and view["items"][0]["interrupted"], view)
+
+
+def check_dismiss_keeps_what_was_done(s) -> None:
+    """Dismissing does not undo an inline edit or withdraw a staged form."""
+    para = paragraph(s, 6)
+    found = s._locate(STEM, para["id"])[2]
+    new = found["markdown"] + " Kept."
+    FAKE.queue.append({"outcome": "inline", "text": "Done.", "proposed": new,
+                       "reason": "asked"})
+    out = call("comment", stem=STEM, id=para["id"], text="Edit inline: add Kept.")
+    done = call("commentDismiss", thread=out["thread"])
+    view = thread_of(call("comments", stem=STEM), out["thread"])
+    check("dismissing a thread leaves its inline edit in the file",
+          new in text_of(s) and view["items"][0]["applied"] is not None
+          and done["note"] == "", done)
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        api.collect(s.db, s.manuscript, {})
+    tab = strip_embed_lines(text_of(s))
+    fake = _SurgicalDocFake([("Scratch", ""), (FILE, tab)], render=True)
+    meta = gdocs._mapping(s.db, s.manuscript)
+    links = meta.setdefault("gdocs", {})
+    links["_master_id"] = "doc-fake"
+    links["_container_tab"] = "tab-1"
+    links[FILE] = {"tab_id": "tab-2", "checked_out": True,
+                   "pushed_hash": _h(normalize_markdown(tab))}
+    gdocs._save_mapping(s.db, s.manuscript, meta)
+    para = paragraph(s, 4)
+    found = s._locate(STEM, para["id"])[2]
+    FAKE.queue.append({"outcome": "form", "text": "A close.",
+                       "proposed": found["markdown"] + " The end.", "reason": "a close"})
+    try:
+        with _google(fake), contextlib.redirect_stdout(io.StringIO()):
+            out = call("comment", stem=STEM, id=para["id"], text="Close it.")
+        view = thread_of(call("comments", stem=STEM), out["thread"])
+        check("a thread with a staged form says the form is waiting",
+              view["items"][0]["formStaged"] and view["formWaiting"] is True, view)
+        form_id = pc.loads(s.db.one("SELECT detail FROM paragraph_comments WHERE id = ?",
+                                    (out["id"],))["detail"], {})["form"]["id"]
+        done = call("commentDismiss", thread=out["thread"])
+        state = s.db.one("SELECT state FROM doc_threads WHERE id = ?", (form_id,))["state"]
+        check("dismissing it says, in one line, that the form stays on Merge forms",
+              done["formWaiting"] and "Merge forms" in done["note"]
+              and "stays" in done["note"] and "\n" not in done["note"], done)
+        check("and the form is not withdrawn", state == "written", state)
+        s.db.update("doc_threads", form_id, {"state": "resolved"})
+        call("commentRestore", thread=out["thread"])
+        view = thread_of(call("comments", stem=STEM), out["thread"])
+        done = call("commentDismiss", thread=out["thread"])
+        check("a form already settled is not mentioned",
+              view["formWaiting"] is False and done["note"] == "", done)
+    finally:
+        meta["gdocs"] = {}
+        gdocs._save_mapping(s.db, s.manuscript, meta)
+
+
+def check_dismiss_column_added(s) -> None:
+    """A database made before the column gains it, keeping its rows."""
+    import sqlite3
+    import tempfile
+    from authorlm.db import Database
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "old.db"
+        Database(path).conn.close()
+        conn = sqlite3.connect(path)
+        conn.execute("ALTER TABLE paragraph_comments RENAME TO pc_new")
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(pc_new)")
+                if r[1] != "dismissed_at"]
+        conn.execute(f"CREATE TABLE paragraph_comments AS SELECT {', '.join(cols)} "
+                     "FROM pc_new")
+        conn.execute("DROP TABLE pc_new")
+        conn.commit()
+        conn.close()
+        db = Database(path)
+        names = [r[1] for r in db.conn.execute("PRAGMA table_info(paragraph_comments)")]
+        db.conn.close()
+        check("an older database gains the dismissed_at column on open",
+              "dismissed_at" in names, names)
+
+
 # ------------------------------------------------------------ re-matching
 
 def check_rematch(s) -> None:
@@ -746,6 +914,9 @@ def main() -> None:
         check_attempts(s)
         check_background(s)
         check_billed(s)
+        check_dismiss(s)
+        check_dismiss_keeps_what_was_done(s)
+        check_dismiss_column_added(s)
     finally:
         audiobook._SESSIONS.clear()
         shutil.rmtree(ws, ignore_errors=True)
