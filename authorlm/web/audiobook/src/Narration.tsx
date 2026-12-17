@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { seekWhenReady } from "./listenPlace";
 import { recall, remember } from "./remember";
 import { request } from "./transport";
+import { useAudioEpoch } from "./audioGain";
 
 // The Narration view (authorlm/narration.py): the paid ElevenLabs voices that
 // read the book, and several chapters generated or joined at once.
@@ -103,6 +104,7 @@ export function BatchProgress({ batch, onStop }: { batch: Batch; onStop: () => v
 interface Playing { kind: "sample" | "book" | "joined"; id: string; }
 
 export function Narration({ manuscript, tab, onTab, onChapter }: { manuscript: string; tab: NarrationTab; onTab: (t: NarrationTab) => void; onChapter: (stem: string) => void }) {
+  const audioEpoch = useAudioEpoch();
   const [book, setBook] = useState<Book | null>(null);
   const [info, setInfo] = useState<Voices | null>(null);
   const [checking, setChecking] = useState(false);
@@ -330,7 +332,7 @@ export function Narration({ manuscript, tab, onTab, onChapter }: { manuscript: s
       <footer className={`player nar-foot${now || tab === "chapters" ? "" : " empty"}`}>
         <div className={`nar-player${now ? "" : " off"}`}>
           <div className="small">{clip?.label ?? ""}</div>
-          <audio ref={audioRef} controls preload="metadata" onPlay={() => setPaused(false)}
+          <audio key={audioEpoch} ref={audioRef} controls preload="metadata" onPlay={() => setPaused(false)}
             onPause={() => { setPaused(true); keep(true); }} onTimeUpdate={() => keep(false)}
             onError={() => { if (now) setError(`${clip?.label ?? "The recording"} did not load. Try Play again.`); }} />
         </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAudioEpoch } from "./audioGain";
 import type { Transport } from "./transport";
 
 // Mirrors workbench.Session's replies (authorlm/workbench.py).
@@ -29,6 +30,7 @@ export function tryHint(note: string): string {
 }
 
 export function Workbench({transport, manuscript, initialTerm}: {transport: Transport; manuscript?: string; initialTerm?: string}) {
+  const audioEpoch = useAudioEpoch();
   const [state, setState] = useState<State | null>(null);
   const [term, setTerm] = useState<string>("");
   const [say, setSay] = useState("");
@@ -397,7 +399,7 @@ export function Workbench({transport, manuscript, initialTerm}: {transport: Tran
 
   return (
     <div className="wb">
-      <audio ref={player} preload="auto" style={{display: "none"}} />
+      <audio key={audioEpoch} ref={player} preload="auto" style={{display: "none"}} />
       <section className="picker">
       <h2 className="picker-title">Find a word</h2>
       <div className="bar">
@@ -490,7 +492,7 @@ export function Workbench({transport, manuscript, initialTerm}: {transport: Tran
                   {clip && (
                     <>
                       <div className="spoken">heard ({MODE_LABEL[clip.mode]}{clip.at ? `, ${clip.at}` : ""}{clip.dictionary_version ? `, dictionary ${clip.dictionary_version.slice(0, 8)}…` : ""}): “{clip.spoken}”</div>
-                      <audio controls preload="auto" ref={(el) => { audioEls.current[c.cast] = el; }} src={`data:audio/mpeg;base64,${clip.audio_base64}`} />
+                      <audio key={audioEpoch} controls preload="auto" ref={(el) => { audioEls.current[c.cast] = el; }} src={`data:audio/mpeg;base64,${clip.audio_base64}`} />
                     </>
                   )}
                 </div>
