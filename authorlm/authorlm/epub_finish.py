@@ -189,13 +189,13 @@ def link_notes_back(epub: Path) -> int:
 
 def _rewrite(epub: Path, change) -> bool:
     """Run `change(name, text)` over every page of the built file and
-    write the file again when a page changed."""
+    its package file, and write the file again when one changed."""
     with zipfile.ZipFile(epub) as source:
         items = [(info, source.read(info.filename))
                  for info in source.infolist()]
     changed, any_change = [], False
     for info, data in items:
-        if info.filename.endswith(".xhtml"):
+        if info.filename.endswith((".xhtml", ".opf")):
             page = data.decode("utf-8")
             new = change(info.filename, page)
             if new != page:
@@ -240,7 +240,55 @@ def add_landmarks(epub: Path) -> bool:
         end = page.find("</ol>", at)
         return page if end < 0 else page[:end] + items + page[end:]
 
-    return _rewrite(epub, add)
+    _rewrite(epub, add)
+    place_contents(epub)
+    return True
+
+
+# The pages a reader meets before the contents page.
+_BEFORE_CONTENTS = ("titlepage", "copyright-page", "dedication", "epigraph")
+
+
+def place_contents(epub: Path) -> bool:
+    """Put the contents page in the reading order: after the cover, the
+    title page, the copyright page, a dedication and an epigraph, before
+    everything else. The landmarks point at it, and a landmark must be a
+    page of the reading order. Returns whether it was placed."""
+    epub = Path(epub)
+    with zipfile.ZipFile(epub) as source:
+        early = {n.rsplit("/", 1)[-1] for n in source.namelist()
+                 if re.search(r"/ch\d+\.xhtml$", n) and any(
+                     f'epub:type="{kind}"' in source.read(n).decode("utf-8")
+                     for kind in _BEFORE_CONTENTS)}
+
+    def place(name: str, package: str) -> str:
+        if not name.endswith(".opf"):
+            return package
+        nav = re.search(r'<item\b[^>]*\bproperties="[^"]*\bnav\b[^"]*"[^>]*>',
+                        package)
+        ident = nav and re.search(r'\bid="([^"]+)"', nav.group(0))
+        if not ident or re.search(
+                rf'<itemref\b[^>]*idref="{re.escape(ident.group(1))}"',
+                package):
+            return package
+        files = dict(re.findall(
+            r'<item\b[^>]*\bid="([^"]+)"[^>]*\bhref="([^"]+)"', package))
+        files.update((i, h) for h, i in re.findall(
+            r'<item\b[^>]*\bhref="([^"]+)"[^>]*\bid="([^"]+)"', package))
+        at = package.find("<itemref")
+        if at < 0:
+            return package
+        for ref in re.finditer(r'<itemref\b[^>]*idref="([^"]+)"[^>]*/>',
+                               package):
+            page = files.get(ref.group(1), "").rsplit("/", 1)[-1]
+            if page in early or "cover" in page:
+                at = ref.end()
+            else:
+                break
+        return (package[:at] + f'\n    <itemref idref="{ident.group(1)}" />'
+                + package[at:])
+
+    return _rewrite(epub, place)
 
 
 def light_cover(cover: Path, root: Path) -> Path:

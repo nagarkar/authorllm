@@ -110,6 +110,18 @@ def main() -> int:
               'epub:type="toc"' in marks
               and f'href="text/{b["chapters"][2].rsplit("/", 1)[-1]}" epub:type="bodymatter"' in marks,
               marks)
+        opf = next(t for n, t in b["texts"].items() if n.endswith(".opf"))
+        order = re.findall(r'<itemref\b[^>]*idref="([^"]+)"', opf)
+        check("the contents page is read after the title page and before the preface",
+              "nav" in order and order.index("nav") == order.index("ch001_xhtml") + 1
+              and order.index("nav") < order.index("ch002_xhtml"), order)
+        if shutil.which("epubcheck") is None:
+            print("SKIP: epubcheck is not installed, so the built book is not validated")
+        else:
+            import subprocess
+            done = subprocess.run(["epubcheck", str(part)], capture_output=True, text=True)
+            check("epubcheck finds no error in the built book",
+                  done.returncode == 0, (done.stdout + done.stderr)[-1500:])
         where = dict((label, name) for name, label in b["entries"])
         check("the continuation file is inside the preface's chapter",
               where["The Background"] == where["Preface"] == where["The Title"], b["entries"])
