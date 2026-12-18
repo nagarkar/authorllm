@@ -114,6 +114,49 @@ def main() -> int:
         check("the note stays with the chapter before it, on a page of its own",
               "Sermon Two" in held and 'class="authorlm-file' in held)
 
+        print("a sold ebook: pictures, notes, identity")
+        from PIL import Image
+        plates = ms / "_illustrations"
+        (plates / "prompts").mkdir(parents=True)
+        Image.effect_noise((1536, 1024), 60).convert("RGB").save(plates / "a-lamp-0000-0000-01.png")
+        (plates / "prompts" / "a-lamp.md").write_text(
+            'A clay lamp in a "tall" niche. Ink engraving on parchment.\n', encoding="utf-8")
+        (ms / "one.md").write_text(
+            "# Sermon One\n\n[Illustration: A clay lamp… ⇢ a-lamp.md]\n"
+            "![](_illustrations/a-lamp-0000-0000-01.png)\n\nFirst.[^n]\n\n"
+            "[^n]: A note.\n\n# Sermon Two\n\nSecond.\n", encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,one"])
+        check("export succeeds", code == 0, out)
+        sold = ms / "_exports" / "The Whole Book - title+one.epub"
+        b = book(sold)
+        page = next(t for t in b["texts"].values() if "Sermon One</h1>" in t)
+        check("the picture says its description's first sentence to a screen reader",
+              "alt=\"A clay lamp in a 'tall' niche.\"" in page.replace("&#39;", "'"), page)
+        check("it is a JPEG in the book, and no figure caption was made of the description",
+              any(n.endswith(".jpg") for n in b["names"])
+              and not any(n.endswith(".png") for n in b["names"])
+              and "<figcaption" not in page, b["names"])
+        check("the manuscript's own picture is untouched",
+              (plates / "a-lamp-0000-0000-01.png").is_file())
+        check("the book is smaller than its picture file",
+              sold.stat().st_size < (plates / "a-lamp-0000-0000-01.png").stat().st_size)
+        check("the note links back to its marker",
+              'href="#fnref1" role="doc-backlink"' in page and 'id="fnref1"' in page, page)
+        css = "".join(zipfile.ZipFile(sold).read(n).decode() for n in b["names"] if n.endswith(".css"))
+        check("a picture is held within the page", "max-width: 100%" in css and "max-height" in css)
+        nav = next(t for n, t in b["texts"].items() if n.endswith("nav.xhtml"))
+        check("the contents page is headed Contents", ">Contents<" in nav, nav[:600])
+        ident = lambda path: re.search(r"<dc:identifier[^>]*>([^<]*)", next(
+            t for n, t in book(path)["texts"].items() if n.endswith(".opf"))).group(1)
+        first_id = ident(sold)
+        run(w + ["export", "epub", "--chapters", "title,one"])
+        check("a rebuild is the same book", ident(sold) == first_id and first_id.startswith("urn:uuid:"),
+              first_id)
+        with zipfile.ZipFile(sold) as z:
+            check("the file is still a valid package: mimetype first, stored",
+                  z.infolist()[0].filename == "mimetype"
+                  and z.infolist()[0].compress_type == zipfile.ZIP_STORED)
+
         print("one file alone")
         code, out = run(w + ["export", "epub", "--file", "two.md"])
         check("export succeeds", code == 0, out)

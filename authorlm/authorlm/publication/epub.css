@@ -37,3 +37,17 @@ h1, h2, h3, h4, h5, h6 {
   break-before: page;
   page-break-before: always;
 }
+
+/* A picture never runs past the page, and a tall one leaves room for the
+   words under it: a portrait plate would otherwise fill a phone screen. */
+img {
+  max-width: 100%;
+  max-height: 70vh;
+  width: auto;
+  height: auto;
+}
+
+p > img:only-child {
+  display: block;
+  margin: 1em auto;
+}
