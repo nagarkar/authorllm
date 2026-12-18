@@ -211,6 +211,19 @@ def main() -> int:
               600 < size[0] < 700 and 200 < size[1] < 300, size)
         run(w + ["export", "set", "picture_paper", ""])
 
+        print("a book with a copyright page")
+        (ms / "rights.md").write_text(
+            "# Copyright\n\nCopyright © 2026 Ada Q. Writer. All rights reserved.\n",
+            encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,one",
+                             "--page", "rights.md:after=title.md"])
+        check("export succeeds", code == 0, out)
+        b = book(next((ms / "_exports").glob("*rights*.epub"), sold))
+        first = b["texts"][b["chapters"][0]]
+        check("the title page names the author and leaves the rights to that page",
+              "Ada Q. Writer" in first and "Copyright ©" not in first
+              and any("All rights reserved" in t for t in b["texts"].values()), first)
+
         print("one file alone")
         code, out = run(w + ["export", "epub", "--file", "two.md"])
         check("export succeeds", code == 0, out)

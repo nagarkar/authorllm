@@ -129,11 +129,14 @@ function Pandoc(doc)
       if has_class(block, "authorlm-title-page") then
         -- The generated title page is off when the book has its own
         -- (export.py), so the author and the copyright line it carried
-        -- are set here, unless the page already names them.
-        local said = pandoc.utils.stringify(pandoc.Div(inner))
+        -- are set here, unless the book already names them.
+        -- The page names its author itself or is given the name. A book
+        -- with a copyright page says its rights there, once.
+        local said = {author = pandoc.utils.stringify(pandoc.Div(inner)),
+                      rights = pandoc.utils.stringify(pandoc.Div(doc.blocks))}
         for _, key in ipairs({"author", "rights"}) do
           local value = doc.meta[key] and pandoc.utils.stringify(doc.meta[key]) or ""
-          if value ~= "" and not said:find(value, 1, true) then
+          if value ~= "" and not said[key]:find(value, 1, true) then
             table.insert(rest, pandoc.Div({pandoc.Para({pandoc.Str(value)})},
               pandoc.Attr("", {"authorlm-" .. key})))
           end
