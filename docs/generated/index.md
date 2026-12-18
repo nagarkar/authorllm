@@ -1680,6 +1680,12 @@ Lazy-preview stamp and orphan sweep (#227).
 
 `generation.pronunciation_diff` / `param_diff` flag a stale take for re-render.
 
+## `tests.test_read_list`
+
+`authorlm/tests/test_read_list.py`
+
+The audiobook page's reading list: chapters picked, ordered and read through from start to finish.
+
 ## `tests.test_readings`
 
 `authorlm/tests/test_readings.py`
