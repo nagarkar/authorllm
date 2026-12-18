@@ -685,10 +685,12 @@ def publish_pages(manuscript: dict, variant: str,
             raise LookupError(f"--page {page.path}: '{page.anchor}' is not in "
                               f"this export (it has: {', '.join(order)})")
         place_page(order, parents, page.path, page.where, page.anchor)
-    from .structure import TOC_FILENAME, matter_map, tab_titles
+    from .structure import (TOC_FILENAME, heading_styles, matter_map,
+                            tab_titles)
 
     matter = matter_map(files)
     named = tab_titles(files.get(TOC_FILENAME) or "")
+    headings = heading_styles(files.get(TOC_FILENAME) or "")
     level = continuation_level(manuscript)
     outputs = publish_outputs(fmt, variant)
     author = (manuscript.get("author") or "").strip() or (
@@ -771,6 +773,8 @@ def publish_pages(manuscript: dict, variant: str,
                         else "authorlm-essay")
                 if is_continuation(name, files[name], level):
                     role += " .authorlm-continuation"
+                if name in headings:
+                    role += f" .authorlm-heading-{headings[name]}"
                 text = (f"::: {{.authorlm-file .{role} "
                         f".authorlm-matter-{matter.get(name, 'main')}}}\n"
                         f"{text}\n:::")

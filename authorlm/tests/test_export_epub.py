@@ -52,7 +52,10 @@ def book(path: Path) -> dict:
     entries = [(href.split("#")[0].split("/")[-1], re.sub(r"<[^>]+>", "", label).strip())
                for href, label in re.findall(r'<a href="([^"]+)"[^>]*>(.*?)</a>', nav, re.S)]
     opf = next(texts[n] for n in names if n.endswith(".opf"))
+    with zipfile.ZipFile(path) as z:
+        css = "\n".join(z.read(n).decode() for n in names if n.endswith(".css"))
     return {"chapters": chapters, "entries": entries, "names": names, "texts": texts,
+            "css": css, "nav": " ".join(label for _file, label in entries),
             "title": re.search(r"<dc:title[^>]*>([^<]*)", opf).group(1)}
 
 
@@ -248,6 +251,70 @@ def main() -> int:
         check("the title page names the author and leaves the rights to that page",
               "Ada Q. Writer" in first and "Copyright ©" not in first
               and any("All rights reserved" in t for t in b["texts"].values()), first)
+
+        print("a page whose heading is not printed as a title")
+        toc_path = ms / "toc.toml"
+        toc_before = toc_path.read_text(encoding="utf-8")
+        (ms / "dedication.md").write_text(
+            "# Dedication\n\n*To the reader*\n", encoding="utf-8")
+        (ms / "close.md").write_text(
+            "# **This is the end of the book.**\n\nMore follows.\n",
+            encoding="utf-8")
+        toc_path.write_text(
+            toc_before.rstrip("\n")
+            + '\n\n[[chapter]]\nfile = "rights.md"\nmatter = "front"\n'
+              'heading = "hidden"\n'
+            + '\n[[chapter]]\nfile = "dedication.md"\nmatter = "front"\n'
+              'heading = "hidden"\n'
+            + '\n[[chapter]]\nfile = "close.md"\nheading = "plain"\n',
+            encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters",
+                             "title,rights,dedication,one,close"])
+        check("export succeeds", code == 0, out)
+        b = book(max((ms / "_exports").glob("*.epub"),
+                     key=lambda p: p.stat().st_mtime))
+        whole = "\n".join(b["texts"][c] for c in b["chapters"])
+        check("the copyright heading carries the hidden class",
+              re.search(r'<h1[^>]*class="[^"]*authorlm-heading-hidden[^"]*"[^>]*>'
+                        r'\s*Copyright', whole) is not None, whole[:600])
+        check("the dedication is marked as one, with its heading hidden",
+              re.search(r'<section[^>]*class="[^"]*authorlm-dedication', whole)
+              is not None
+              and re.search(r'<h1[^>]*authorlm-heading-hidden[^>]*>\s*Dedication',
+                            whole) is not None, whole[:600])
+        check("a dedication stands alone: no epigraph class on it",
+              "authorlm-epigraph-page" not in whole)
+        check("the closing line carries the plain class",
+              re.search(r'<h1[^>]*authorlm-heading-plain', whole) is not None)
+        check("the stylesheet hides the one and sets the other as text",
+              "h1.authorlm-heading-hidden" in b["css"]
+              and "h1.authorlm-heading-plain" in b["css"], b["css"][-400:])
+        check("the contents list still names the hidden pages",
+              "Copyright" in b["nav"] and "Dedication" in b["nav"], b["nav"])
+        (ms / "epigraph.md").write_text(
+            "# Epigraph\n\n*A line from elsewhere.*\n\n— Its Author\n",
+            encoding="utf-8")
+        toc_path.write_text(
+            toc_before.rstrip("\n")
+            + '\n\n[[chapter]]\nfile = "epigraph.md"\nmatter = "front"\n'
+              'heading = "hidden"\n', encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,epigraph,one"])
+        check("export succeeds", code == 0, out)
+        b = book(max((ms / "_exports").glob("*.epub"),
+                     key=lambda p: p.stat().st_mtime))
+        whole = "\n".join(b["texts"][c] for c in b["chapters"])
+        check("an epigraph page is marked as one and left out of the contents",
+              re.search(r'<section[^>]*class="[^"]*authorlm-epigraph-page', whole)
+              is not None and "Epigraph" not in b["nav"]
+              and "A line from elsewhere." in whole, b["nav"])
+        toc_path.write_text(
+            toc_before.rstrip("\n")
+            + '\n\n[[chapter]]\nfile = "rights.md"\nheading = "gone"\n',
+            encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,rights,one"])
+        check("a misspelt value stops the export and names the file",
+              code != 0 and "rights.md" in out and "hidden" in out, out)
+        toc_path.write_text(toc_before, encoding="utf-8")
 
         print("one file alone")
         code, out = run(w + ["export", "epub", "--file", "two.md"])

@@ -117,6 +117,25 @@ function Pandoc(doc)
           heading.attributes["epub:type"] = kind
         end
       end
+      -- toc.toml `heading`: a page named by a heading that is not set as
+      -- a title (structure.HEADING_KEY). The class rides on the heading;
+      -- epub.css leaves it off the page or sets it as a paragraph.
+      for _, style in ipairs({"hidden", "plain"}) do
+        if has_class(block, "authorlm-heading-" .. style) then
+          table.insert(heading.classes, "authorlm-heading-" .. style)
+        end
+      end
+      -- A dedication and an epigraph each stand alone on a page.
+      local alone = {dedication = "authorlm-dedication",
+                     epigraph = "authorlm-epigraph-page"}
+      local kind_class = alone[heading.attributes["epub:type"] or ""]
+      if kind_class then
+        table.insert(heading.classes, kind_class)
+      end
+      if heading.attributes["epub:type"] == "epigraph" then
+        -- An epigraph is met on the way in; a contents list does not name it.
+        table.insert(heading.classes, "unlisted")
+      end
       if said_heading:match("%.%s*$") then
         -- A heading that is a sentence (a closing line) is not a title
         -- to list in the contents.

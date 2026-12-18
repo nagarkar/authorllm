@@ -86,3 +86,38 @@ aside[role="doc-footnote"] {
 .authorlm-narration em {
   font-style: normal;
 }
+
+/* A page named by a heading that a book does not print as a title (toc.toml
+   `heading`): a copyright page and a dedication have none, and a closing
+   line is a sentence. "hidden" leaves it off the page; the contents list
+   still names the page. "plain" sets it as an ordinary paragraph. */
+h1.authorlm-heading-hidden {
+  display: none;
+}
+h1.authorlm-heading-plain {
+  font-size: 1em;
+  font-weight: normal;
+  line-height: inherit;
+  text-align: left;
+  margin: 0 0 1em;
+}
+h1.authorlm-heading-plain strong {
+  font-weight: normal;
+}
+
+/* A dedication stands alone, centred, a little way down its page. Pandoc
+   puts the heading's class on its section too. */
+section.authorlm-dedication {
+  text-align: center;
+  margin-top: 25%;
+}
+
+/* An epigraph on a page of its own: set in from both edges, a little way
+   down, its source on the line under it at the right. */
+section.authorlm-epigraph-page {
+  margin: 25% 1.5em 0;
+}
+section.authorlm-epigraph-page p:last-child {
+  text-align: right;
+  font-size: 0.9em;
+}

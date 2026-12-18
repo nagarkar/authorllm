@@ -268,6 +268,37 @@ def toc_summary(toc_text: str, file: str) -> str | None:
     return toc_summaries(toc_text).get(file)
 
 
+# A page whose heading names it but is not printed as a title (owner). A
+# copyright page and a dedication carry no heading in a book, and a closing
+# line is a sentence, not a title; yet every chapter tab of the Doc must
+# open with a heading (gdocs.check_tab_anchors), and the contents list and
+# the tab are named from it. So the heading stays in the file and the Doc,
+# and `heading` on the file's [[chapter]] entry in toc.toml says how an
+# ebook sets it: "hidden" leaves it off the page (the contents list still
+# names the page), "plain" sets it as an ordinary paragraph. Default: a
+# title. Ebook only so far: print and Word still set the heading.
+HEADING_KEY = "heading"
+HEADING_VALUES = ("hidden", "plain")
+
+
+def heading_styles(toc_text: str) -> dict[str, str]:
+    """file -> "hidden" or "plain", for the files whose toc entry sets
+    `heading` to one of them. Any other value raises ValueError naming the
+    file, so a misspelling is not silently printed as a title."""
+    out: dict[str, str] = {}
+    for file, attrs in toc_attrs(toc_text).items():
+        if HEADING_KEY not in attrs:
+            continue
+        value = attrs[HEADING_KEY]
+        if value not in HEADING_VALUES:
+            raise ValueError(
+                f"toc.toml: {file} has heading = {value!r}; use "
+                + " or ".join(f'"{v}"' for v in HEADING_VALUES)
+                + ", or leave it out for a title")
+        out[file] = value
+    return out
+
+
 TAB_TITLE_KEY = "tab_title"
 
 
