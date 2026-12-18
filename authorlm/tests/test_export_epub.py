@@ -185,6 +185,22 @@ def main() -> int:
                   z.infolist()[0].filename == "mimetype"
                   and z.infolist()[0].compress_type == zipfile.ZIP_STORED)
 
+        print("an engraving melds into a white page")
+        import io
+        Image.new("RGB", (1536, 1024), (236, 221, 190)).save(plates / "a-lamp-0000-0000-01.png")
+        corner = lambda: Image.open(io.BytesIO(next(
+            zipfile.ZipFile(sold).read(n) for n in zipfile.ZipFile(sold).namelist()
+            if n.endswith(".jpg") and "cover" not in n))).getpixel((20, 20))
+        run(w + ["export", "epub", "--chapters", "title,one"])
+        check("by default a picture keeps its paper", max(corner()) < 245 and corner()[2] < 200, corner())
+        run(w + ["export", "set", "picture_paper", "white"])
+        code, out = run(w + ["export", "epub", "--chapters", "title,one"])
+        check("with picture_paper = white the paper is white in the book",
+              code == 0 and min(corner()) >= 250, (out, corner()))
+        check("and the manuscript's own picture still has its paper",
+              Image.open(plates / "a-lamp-0000-0000-01.png").getpixel((20, 20)) == (236, 221, 190))
+        run(w + ["export", "set", "picture_paper", ""])
+
         print("one file alone")
         code, out = run(w + ["export", "epub", "--file", "two.md"])
         check("export succeeds", code == 0, out)

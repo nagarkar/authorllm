@@ -424,6 +424,10 @@ SETTINGS_KEYS = {
     "cover_image": "path to an epub cover image; empty = no cover",
     "description": "one or two sentences a store or a reader's library "
                    "shows for the book (epub metadata); empty = none",
+    "picture_paper": "'white' takes the tinted paper out of an ebook's "
+                     "pictures so they meld into a white page (for "
+                     "engravings; the picture files are untouched); "
+                     "empty = pictures as drawn",
     "pdf_engine": "pandoc --pdf-engine for pdf export, default xelatex "
                   "(pdflatex cannot set the manuscript's unicode)",
     "pdf_font": "main font for pdf export (a wide-coverage face such as "
@@ -455,6 +459,7 @@ SETTINGS_KEYS = {
 _SETTINGS_DEFAULTS = {"title": "", "variant": "images",
                       "language": "en", "reference_docx": "",
                       "cover_image": "", "description": "",
+                      "picture_paper": "",
                       "pdf_engine": "xelatex",
                       "pdf_font": "", "pdf_mathfont": "STIX Two Math",
                       "continuation_level": "", "contact": "",
@@ -1114,7 +1119,8 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         result_format = sheet["name"]
     if fmt == "epub":
         from . import epub_finish
-        text, small = epub_finish.shrink_pictures(text, root)
+        text, small = epub_finish.shrink_pictures(
+            text, root, (settings.get("picture_paper") or "").strip())
         warnings.extend(small)
     md_path.write_text(text, encoding="utf-8")
     result = {"markdown": str(md_path), "variant": variant,
