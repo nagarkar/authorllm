@@ -111,3 +111,13 @@ section.authorlm-dedication {
   text-align: center;
   margin-top: 25%;
 }
+
+/* An epigraph on a page of its own: set in from both edges, a little way
+   down, its source on the line under it at the right. */
+section.authorlm-epigraph-page {
+  margin: 25% 1.5em 0;
+}
+section.authorlm-epigraph-page p:last-child {
+  text-align: right;
+  font-size: 0.9em;
+}

@@ -282,6 +282,8 @@ def main() -> int:
               is not None
               and re.search(r'<h1[^>]*authorlm-heading-hidden[^>]*>\s*Dedication',
                             whole) is not None, whole[:600])
+        check("a dedication stands alone: no epigraph class on it",
+              "authorlm-epigraph-page" not in whole)
         check("the closing line carries the plain class",
               re.search(r'<h1[^>]*authorlm-heading-plain', whole) is not None)
         check("the stylesheet hides the one and sets the other as text",
@@ -289,6 +291,22 @@ def main() -> int:
               and "h1.authorlm-heading-plain" in b["css"], b["css"][-400:])
         check("the contents list still names the hidden pages",
               "Copyright" in b["nav"] and "Dedication" in b["nav"], b["nav"])
+        (ms / "epigraph.md").write_text(
+            "# Epigraph\n\n*A line from elsewhere.*\n\n— Its Author\n",
+            encoding="utf-8")
+        toc_path.write_text(
+            toc_before.rstrip("\n")
+            + '\n\n[[chapter]]\nfile = "epigraph.md"\nmatter = "front"\n'
+              'heading = "hidden"\n', encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,epigraph,one"])
+        check("export succeeds", code == 0, out)
+        b = book(max((ms / "_exports").glob("*.epub"),
+                     key=lambda p: p.stat().st_mtime))
+        whole = "\n".join(b["texts"][c] for c in b["chapters"])
+        check("an epigraph page is marked as one and left out of the contents",
+              re.search(r'<section[^>]*class="[^"]*authorlm-epigraph-page', whole)
+              is not None and "Epigraph" not in b["nav"]
+              and "A line from elsewhere." in whole, b["nav"])
         toc_path.write_text(
             toc_before.rstrip("\n")
             + '\n\n[[chapter]]\nfile = "rights.md"\nheading = "gone"\n',
