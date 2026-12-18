@@ -36,6 +36,8 @@ from pathlib import Path
 MEDIA_DIR = "_exports/.epub-media"
 JPEG_QUALITY = 85
 ALT_LIMIT = 240
+PAPER_LIFT = 270   # over 255, so the paper's grain goes to white too
+EDGE_FADE = 0.035  # share of the shorter side that fades out at each edge
 
 _PICTURE = re.compile(
     r"^!\[(?P<alt>[^\]]*)\]\((?P<src>[^)\s]+\.png)\)(?P<attrs>\{[^}]*\})?[ \t]*$",
@@ -80,16 +82,23 @@ def paper_to_white(image):
              .resize(image.size))
     bands = []
     for ink, sheet in zip(image.split(), paper.split()):
-        # A little over full white, so the paper's grain goes too.
         band = ImageMath.lambda_eval(
             lambda args: args["convert"](
-                args["min"](args["float"](args["ink"]) * 262
+                args["min"](args["float"](args["ink"]) * PAPER_LIFT
                             / args["max"](args["float"](args["sheet"]), 1), 255),
                 "L"),
             ink=ink, sheet=sheet)
         bands.append(band)
-    from PIL import Image
-    return Image.merge("RGB", bands)
+    from PIL import Image, ImageDraw
+    white = Image.merge("RGB", bands)
+    # Whatever grain is left must not draw the picture's rectangle: the
+    # outermost strip fades to pure white.
+    edge = max(8, round(min(white.size) * EDGE_FADE))
+    mask = Image.new("L", white.size, 0)
+    ImageDraw.Draw(mask).rectangle(
+        (edge, edge, white.width - edge - 1, white.height - edge - 1), fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(edge / 2.5))
+    return Image.composite(white, Image.new("RGB", white.size, "white"), mask)
 
 
 def shrink_pictures(text: str, root: Path,
