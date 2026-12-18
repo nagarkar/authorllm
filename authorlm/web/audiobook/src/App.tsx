@@ -3,6 +3,8 @@ import { VolumeSlider, useAudioEpoch } from "./audioGain";
 import { ParaNav } from "./ParaNav";
 import { chapterHash, loadDraft, loadTime, parseChapterHash, retryUrl, saveDraft, saveTime, seekWhenReady, watchLoad, type Clip, type Draft, type Source } from "./listenPlace";
 import { recall, remember } from "./remember";
+import { ReadList } from "./ReadingList";
+import { after, loadList, loadReading, saveList, saveReading } from "./readList";
 import { VoicePicker } from "./ListenVoice";
 import { boardsTransport, deveditTransport, formsTransport, request, runsTransport, setManuscript, styleTransport, workbenchTransport, workflowTransport } from "./transport";
 import { Boards } from "./Boards";
@@ -169,6 +171,21 @@ export function App() {
   // paragraph a new one, and the old recording is then never resumed.
   const loadedUrl = useRef("");
   const [continuous, setContinuous] = useState(true);
+  // The reading list (readList.ts): the chapters to read through in order,
+  // and whether reading through is on. Both are kept per manuscript in
+  // browser storage. `carry` names the kind of clip to start once the next
+  // chapter on the list has been drawn.
+  const latestMsRef = useRef(ms);
+  latestMsRef.current = ms;
+  const [readList, setReadList] = useState<string[]>(() => loadList(ms));
+  const [reading, setReading] = useState<boolean>(() => loadReading(ms));
+  const [listOpen, setListOpen] = useState(false);
+  const [listNote, setListNote] = useState("");
+  const carry = useRef<Source | null>(null);
+  const [carryTick, setCarryTick] = useState(0);
+  useEffect(() => { setReadList(loadList(ms)); setReading(loadReading(ms)); setListNote(""); carry.current = null; }, [ms]);
+  const changeList = useCallback((list: string[]) => { setReadList(list); saveList(latestMsRef.current, list); }, []);
+  const setReadingOn = useCallback((on: boolean) => { setReading(on); saveReading(latestMsRef.current, on); }, []);
   const audioRef = useRef<HTMLAudioElement>(null);
   const busy = !!(status?.jobs.running || status?.jobs.queued.length);
 
@@ -381,8 +398,50 @@ export function App() {
       start(now.source, next);
       document.getElementById(`card-${next.id}`)?.scrollIntoView({block: "center", behavior: "smooth"});
     }
-    else setNow(null);
-  }, [now, playable, start]);
+    else if (dir === 1 && reading && after(readList, stem)) {
+      // The end of a chapter on the reading list: on to the next one. The
+      // effect below starts its first clip once it is drawn.
+      carry.current = now.source;
+      setNow(null);
+      setStem(after(readList, stem));
+      window.scrollTo({top: 0});
+    }
+    else {
+      if (dir === 1 && reading && readList.includes(stem)) { setReadingOn(false); setListNote("The reading list is finished."); }
+      setNow(null);
+    }
+  }, [now, playable, start, reading, readList, stem, setReadingOn]);
+
+  // Read from a chapter on the list: open it and start its first clip.
+  const readFrom = useCallback((from: string) => {
+    if (!from) return;
+    audioRef.current?.pause();
+    carry.current = nowRef.current?.source || "preview";
+    setListNote("");
+    setReadingOn(true);
+    setContinuous(true);
+    setNow(null);
+    setStem(from);
+    setMode("chapters");
+    setCarryTick(t => t + 1);
+    window.scrollTo({top: 0});
+  }, [setReadingOn]);
+
+  // The chapter the list moved to is drawn: start its first clip of the
+  // kind that was playing (the free preview when it has no paid take, and
+  // the other way round). A chapter with nothing to play is passed over.
+  useEffect(() => {
+    const source = carry.current;
+    if (!source || mode !== "chapters" || !chapter || chapter.stem !== stem || !audioRef.current) return;
+    carry.current = null;
+    const has = (k: Source) => chapter.sections.find(x => k === "preview" ? x.previewUrl : x.takeUrl);
+    const other: Source = source === "preview" ? "take" : "preview";
+    const kind = has(source) ? source : has(other) ? other : null;
+    if (kind) { tries.current = 0; start(kind, has(kind)!); return; }
+    const next = after(readList, stem);
+    if (next) { setListNote(`${chapter.title} has nothing to play yet; it was passed over.`); carry.current = source; setStem(next); }
+    else { setReadingOn(false); setListNote(`${chapter.title} has nothing to play yet. The reading list is finished.`); }
+  }, [chapter, stem, mode, start, readList, carryTick, setReadingOn]);
 
   // A reload puts the clip named in the hash back in the player, at the time
   // it was left, ready to resume (not playing: a phone plays only on a tap),
@@ -599,11 +658,16 @@ export function App() {
       ))}
 
       {mode === "chapters" && <footer className={now ? "player on" : "player"}>
+        {listOpen && <ReadList chapters={book.chapters} list={readList.filter(s => book.chapters.some(c => c.stem === s))}
+          reading={reading} current={stem} note={listNote} onList={changeList} onRead={readFrom}
+          onStop={() => setReadingOn(false)} onClose={() => setListOpen(false)} />}
         <div className="player-row">
           <span className="now display">{now ? `¶ ${playable.find(s => s.id === now.id)?.ordinal ?? "?"} · ${now.source}${paused ? " · paused" : ""}` : "nothing playing"}</span>
           <button className="nav" onClick={() => step(-1)} disabled={!now} aria-label="Previous">⏮</button>
           <button className="nav" onClick={() => step(1)} disabled={!now} aria-label="Next">⏭</button>
           <button className={`chip${continuous ? " on" : ""}`} aria-pressed={continuous} onClick={() => setContinuous(!continuous)}>walk on</button>
+          <button className={`chip${reading ? " on" : ""}`} aria-expanded={listOpen} onClick={() => setListOpen(!listOpen)}>
+            {reading && readList.includes(stem) ? `list ${readList.indexOf(stem) + 1}/${readList.length}` : "list"}</button>
         </div>
         {stuck && <div className="player-stuck" role="alert">
           ¶ {stuck.ordinal} {stuck.source} did not load ({stuck.why}). The Mac may be busy or restarting.

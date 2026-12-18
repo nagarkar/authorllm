@@ -741,3 +741,17 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .pc-dismissed>summary:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .pc-dismissed .pc-thread{padding:12px 0;border-top:1px dashed var(--line)}
 .pc-dismissed .btn.small-btn,.pc-gone .btn.small-btn{min-height:44px;border-color:var(--line)}
+
+/* The reading list, above the player (ReadingList.tsx). */
+.readlist{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);max-height:55vh;overflow-y:auto}
+.readlist-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.readlist-sub{flex:1 1 auto;color:var(--muted);font-size:13px}
+.readlist-items{list-style:decimal;margin:0;padding-left:1.6rem;display:flex;flex-direction:column;gap:4px}
+.readlist-items li{padding:2px 0}
+.readlist-items li>*{vertical-align:middle}
+.readlist-items li.on .readlist-title{font-weight:700}
+.readlist-title{display:inline-block;min-width:0;width:calc(100% - 190px);overflow-wrap:anywhere}
+.readlist-items .nav{min-width:40px;min-height:36px;margin-left:4px}
+.readlist-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.readlist-row select{flex:1 1 180px;min-width:0;min-height:36px;font:inherit}
+.readlist-note{color:var(--muted);font-size:13px}
