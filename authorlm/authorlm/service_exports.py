@@ -397,6 +397,25 @@ def style_sheet(manuscript: dict, pages, notes: str = "") -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+_BYLINE = re.compile(
+    r'<w:p>(?:(?!</w:p>).)*?<w:pStyle w:val="Author"\s*/>.*?</w:p>', re.DOTALL)
+
+
+def _drop_byline(docx: Path) -> None:
+    """Take out the author line pandoc sets above the first page from the
+    file's metadata. It is not the book's text: the book's own title page
+    follows it, and a proofreader would mark it as a stray line."""
+    kept = docx.with_name(docx.name + ".tmp")
+    with zipfile.ZipFile(docx) as src, \
+            zipfile.ZipFile(kept, "w", zipfile.ZIP_DEFLATED) as out:
+        for item in src.infolist():
+            data = src.read(item.filename)
+            if item.filename == "word/document.xml":
+                data = _BYLINE.sub("", data.decode("utf-8"), count=1).encode("utf-8")
+            out.writestr(item, data)
+    kept.replace(docx)
+
+
 def export_proofread(db, manuscript: dict, only: list[str] | None = None,
                      file: str | None = None,
                      added: list[AddedPage] | None = None,
@@ -443,6 +462,7 @@ def export_proofread(db, manuscript: dict, only: list[str] | None = None,
         built = Path(result["docx"])
         docx = built.with_name(built.stem + PROOF_SUFFIX + ".docx.new")
         built.replace(docx)
+        _drop_byline(docx)
         Path(result["markdown"]).unlink(missing_ok=True)
     finally:
         for kept, path in aside:

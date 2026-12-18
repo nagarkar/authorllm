@@ -128,6 +128,9 @@ def main() -> int:
         check("Times New Roman 12, double-spaced, unless told otherwise",
               'w:ascii="Times New Roman"' in st and '<w:sz w:val="24"/>' in st
               and 'w:line="480"' in st, st[:400])
+        check("the author line from the file's metadata is not on the first page",
+              'w:val="Author"' not in body(copy)
+              and 'w:val="Author"' in body(plain))
         check("the copy holds the text", "Naught was given" in re.sub(r"<[^>]+>", "", body(copy)))
         md = (exports / "The Whole Book - one - style sheet.md").read_text(encoding="utf-8")
         check("with no notes from the author, the sheet asks the standard thing",
@@ -166,6 +169,23 @@ def main() -> int:
         check("a publishing format replaces the proofreading format whole",
               code == 0 and (exports / "The Whole Book - one - shunn - proofreading copy.docx"
                              ).is_file(), out)
+        print("a page whose heading is not printed")
+        (ms / "toc.toml").write_text(
+            TOC.replace('file = "one.md"\n', 'file = "one.md"\nheading = "hidden"\n')
+               .replace('file = "two.md"\n', 'file = "two.md"\nheading = "plain"\n'),
+            encoding="utf-8")
+        code, out = run(w + ["export", "proofread"])
+        check("export succeeds", code == 0, out)
+        xml = body(exports / "The Whole Book - proofreading copy.docx")
+        flat = re.sub(r"<[^>]+>", "", xml)
+        heads = re.findall(r'<w:pStyle w:val="Heading1"\s*/>.*?</w:p>', xml, re.DOTALL)
+        check("a hidden heading is left out of the Word copy, its text kept",
+              "Sermon One" not in flat and "Naught was given" in flat, flat[:300])
+        check("a plain heading is an ordinary paragraph, not a title",
+              "Sermon Two" in flat
+              and not any("Sermon Two" in h for h in heads), heads)
+        check("each such page still starts on a new page",
+              xml.count('<w:br w:type="page"') >= 2, xml.count('w:type="page"'))
         print("ALL PASS")
         return 0
     finally:
