@@ -33,7 +33,10 @@ FILES = {
     "note.md": "A page with no heading at all.\n",
     "two.md": "*An epigraph above the heading.*\n\n# The Last Chapter\n\nLast.\n",
 }
-TOC = "".join(f'[[chapter]]\nfile = "{name}"\n\n' for name in FILES)
+FRONT = ("title.md", "preface.md", "preface-more.md")
+TOC = "".join(f'[[chapter]]\nfile = "{name}"\n'
+              + ('matter = "front"\n' if name in FRONT else "") + "\n"
+              for name in FILES)
 
 
 def book(path: Path) -> dict:
@@ -70,6 +73,7 @@ def main() -> int:
                  "--copyright-owner", "Ada Q. Writer"])
         run(w + ["export", "set", "title", "The Whole Book"])
         run(w + ["export", "set", "continuation_level", "2"])
+        run(w + ["export", "set", "description", "A book in six files."])
 
         print("part of the book")
         code, out = run(w + ["export", "epub", "--chapters", "title,preface,preface-more,one"])
@@ -79,6 +83,9 @@ def main() -> int:
         b = book(part)
         check("the reader sees the book's title, not the file's name",
               b["title"] == "The Whole Book", b["title"])
+        check("the package says what the book is",
+              "<dc:description>A book in six files.</dc:description>"
+              in next(t for n, t in b["texts"].items() if n.endswith(".opf")))
         check("no text of the book carries the selection",
               not any("title+preface" in t for t in b["texts"].values()))
         check("no second, generated title page",
@@ -90,9 +97,19 @@ def main() -> int:
         check("a chapter file per level-1 heading: title, preface, two sermons",
               len(b["chapters"]) == 4, b["chapters"])
         labels = [label for _, label in b["entries"]]
-        check("each has its contents entry, in order",
+        check("each chapter has its contents entry, in order; the title page has none",
               [x for x in labels if x in ("The Whole Book", "Preface", "Sermon One", "Sermon Two")]
-              == ["The Whole Book", "Preface", "Sermon One", "Sermon Two"], labels)
+              == ["Preface", "Sermon One", "Sermon Two"], labels)
+        nav = next(t for n, t in b["texts"].items() if n.endswith("nav.xhtml"))
+        marks = nav[nav.index('epub:type="landmarks"'):]
+        check("the title page and the preface are front matter; the body starts at Sermon One",
+              'epub:type="frontmatter"' in first
+              and 'epub:type="frontmatter"' in b["texts"][b["chapters"][1]]
+              and 'epub:type="bodymatter"' in b["texts"][b["chapters"][2]], first[:600])
+        check("the landmarks name the contents and the body's first page",
+              'epub:type="toc"' in marks
+              and f'href="text/{b["chapters"][2].rsplit("/", 1)[-1]}" epub:type="bodymatter"' in marks,
+              marks)
         where = dict((label, name) for name, label in b["entries"])
         check("the continuation file is inside the preface's chapter",
               where["The Background"] == where["Preface"] == where["The Title"], b["entries"])
@@ -136,6 +153,12 @@ def main() -> int:
               any(n.endswith(".jpg") for n in b["names"])
               and not any(n.endswith(".png") for n in b["names"])
               and "<figcaption" not in page, b["names"])
+        from authorlm.epub_finish import alt_attribute
+        check("a sentence that only gives the picture's shape is passed over",
+              alt_attribute("A tall upright picture. A stone niche with a lamp.")
+              == '{alt="A stone niche with a lamp."}'
+              and alt_attribute("A tall ladder standing free.")
+              == '{alt="A tall ladder standing free."}')
         check("the manuscript's own picture is untouched",
               (plates / "a-lamp-0000-0000-01.png").is_file())
         check("the book is smaller than its picture file",
