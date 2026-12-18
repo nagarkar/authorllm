@@ -3048,6 +3048,24 @@ Google's own markers) is printed as a warning. Never build tabs by hand.
   author's word; the comments stay on the file without their passages, so the
   next re-export stops again.
 
+**For a designer or a proofreader.** `authorlm export graphics` and
+`authorlm export proofread` take the same selection flags as the other exports
+(`--chapters`, `--file`, `--page`, or the whole book) and write into
+`_exports/`, so the Files page (`/files/<manuscript>/_exports/`) offers them
+for download. Neither calls a model.
+
+- `export graphics`: one zip, `<title> - graphics.zip`: the cover and every
+  picture the selection prints, at its stored size, numbered in reading
+  order, with `contents.md` (place, pixel size, caption, description).
+- `export proofread`: `<title> - proofreading copy.docx` and
+  `<title> - style sheet.docx`. The copy is Times New Roman 12, double-spaced
+  (the format the Parables review copy went out in); `--format` replaces keys
+  of it, `--publishing-format` replaces it whole, `--watermark` names the
+  reader. The style sheet opens with the author's notes from
+  `_exports/style-sheet.md` when that file exists (the author writes it; never
+  write or edit it unasked) and then lists what the text shows: capitalised
+  terms, old forms, hyphenated compounds, punctuation habits.
+
 **Teleprompter (2026-10-19).** "Export to teleprompter" means
 `authorlm export teleprompter --file <file> -m <manuscript> [--upload]`: the
 text the author reads on camera — every clip marked `voice: author`, its
