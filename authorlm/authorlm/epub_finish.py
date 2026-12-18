@@ -8,14 +8,19 @@ Rules (owner):
   The manuscript's own picture files are never changed: the copies live
   under `_exports/.epub-media/`.
 - A picture's description for a screen reader is its caption, or else
-  the first sentence of its illustration description.
+  the first sentence of its illustration description that says what is
+  in the picture (a sentence that only gives its shape is passed over).
+- A cover is a JPEG of ordinary weight too: a heavier one is re-encoded
+  into the same folder of copies.
+- A reader's app is told where the contents are and where the body
+  begins, so it can open the book there.
 - Every note links back to its marker. Pandoc's EPUB 3 notes are
   pop-ups with no way back in a reader that does not pop them up.
 - A book's identifier is the same at every build, so a store or a
   reader's library sees one book, not a new one each time.
 
-Exports: `alt_attribute`, `shrink_pictures`, `book_identifier`,
-`link_notes_back`.
+Exports: `alt_attribute`, `shrink_pictures`, `light_cover`,
+`book_identifier`, `link_notes_back`, `add_landmarks`.
 """
 from __future__ import annotations
 
@@ -35,6 +40,14 @@ _NOTE = re.compile(
     r'(<aside epub:type="footnote" role="doc-footnote" id="fn(?P<n>\d+)">)'
     r"(?P<body>.*?)</aside>", re.S)
 
+# "A tall upright picture." tells the illustrator the plate's shape and a
+# listener nothing.
+_SHAPE_ONLY = re.compile(
+    r"^(?:an?|the)\s+(?:(?:tall|wide|upright|square|portrait|landscape|"
+    r"vertical|horizontal|narrow|long|full-page|single)[\s,]+)+"
+    r"(?:picture|image|illustration|plate|format|composition)\.$", re.I)
+COVER_LIMIT = 1_000_000
+
 
 def alt_attribute(description: str) -> str:
     """` {alt="…"}` for a picture line: the description's first sentence,
@@ -42,7 +55,9 @@ def alt_attribute(description: str) -> str:
     words = " ".join((description or "").split())
     if not words:
         return ""
-    first = re.split(r"(?<=[.!?])\s", words, maxsplit=1)[0]
+    sentences = re.split(r"(?<=[.!?])\s", words)
+    first = next((s for s in sentences if not _SHAPE_ONLY.match(s)),
+                 sentences[0])
     if len(first) > ALT_LIMIT:
         first = first[:ALT_LIMIT].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     first = first.replace("\\", "").replace('"', "'")
@@ -115,19 +130,27 @@ def link_notes_back(epub: Path) -> int:
         count += 1
         return f"{m.group(1)}{body[:at]}{link}{body[at:]}</aside>"
 
+    if not _rewrite(epub, lambda name, page: _NOTE.sub(back, page)):
+        return 0
+    return count
+
+
+def _rewrite(epub: Path, change) -> bool:
+    """Run `change(name, text)` over every page of the built file and
+    write the file again when a page changed."""
     with zipfile.ZipFile(epub) as source:
         items = [(info, source.read(info.filename))
                  for info in source.infolist()]
-    changed = []
+    changed, any_change = [], False
     for info, data in items:
         if info.filename.endswith(".xhtml"):
             page = data.decode("utf-8")
-            new = _NOTE.sub(back, page)
+            new = change(info.filename, page)
             if new != page:
-                data = new.encode("utf-8")
+                data, any_change = new.encode("utf-8"), True
         changed.append((info, data))
-    if not count:
-        return 0
+    if not any_change:
+        return False
     scratch = epub.with_suffix(".epub.tmp")
     with zipfile.ZipFile(scratch, "w") as out:
         for info, data in changed:  # mimetype stays first and stored
@@ -135,4 +158,54 @@ def link_notes_back(epub: Path) -> int:
                       else zipfile.ZIP_DEFLATED)
             out.writestr(info.filename, data, compress_type=method)
     scratch.replace(epub)
-    return count
+    return True
+
+
+def add_landmarks(epub: Path) -> bool:
+    """Name the contents and the first page of the body among the built
+    file's landmarks. Returns whether the body's first page was found."""
+    epub = Path(epub)
+    with zipfile.ZipFile(epub) as source:
+        pages = sorted(n for n in source.namelist()
+                       if re.search(r"/ch\d+\.xhtml$", n))
+        start = next((n for n in pages if 'epub:type="bodymatter"'
+                      in source.read(n).decode("utf-8")), None)
+    if start is None:
+        return False
+    items = ('<li><a href="#toc" epub:type="toc">Contents</a></li>'
+             f'<li><a href="text/{start.rsplit("/", 1)[-1]}" '
+             'epub:type="bodymatter">Start of the book</a></li>')
+
+    def add(name: str, page: str) -> str:
+        if not name.endswith("nav.xhtml") or 'epub:type="bodymatter"' in page:
+            return page
+        at = page.find('epub:type="landmarks"')
+        if at < 0:  # pandoc writes the list only for a book with a cover
+            end = page.rfind("</body>")
+            block = ('<nav epub:type="landmarks" id="landmarks" '
+                     f'hidden="hidden"><ol>{items}</ol></nav>\n')
+            return page if end < 0 else page[:end] + block + page[end:]
+        end = page.find("</ol>", at)
+        return page if end < 0 else page[:end] + items + page[end:]
+
+    return _rewrite(epub, add)
+
+
+def light_cover(cover: Path, root: Path) -> Path:
+    """The cover to put in the book: itself, or a lighter JPEG copy when
+    it weighs more than COVER_LIMIT. The cover file is never changed."""
+    cover, root = Path(cover), Path(root)
+    try:
+        if cover.stat().st_size <= COVER_LIMIT:
+            return cover
+        from PIL import Image
+        target = root / MEDIA_DIR / (cover.stem + "-cover.jpg")
+        if (not target.is_file()
+                or target.stat().st_mtime < cover.stat().st_mtime):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with Image.open(cover) as image:
+                image.convert("RGB").save(target, "JPEG",
+                                          quality=JPEG_QUALITY, optimize=True)
+        return target if target.stat().st_size < cover.stat().st_size else cover
+    except (OSError, ImportError):
+        return cover

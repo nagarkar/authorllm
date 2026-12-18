@@ -422,6 +422,8 @@ SETTINGS_KEYS = {
     "reference_docx": "path to a pandoc reference .docx for Word styling "
                       "(fonts, margins); empty = pandoc defaults",
     "cover_image": "path to an epub cover image; empty = no cover",
+    "description": "one or two sentences a store or a reader's library "
+                   "shows for the book (epub metadata); empty = none",
     "pdf_engine": "pandoc --pdf-engine for pdf export, default xelatex "
                   "(pdflatex cannot set the manuscript's unicode)",
     "pdf_font": "main font for pdf export (a wide-coverage face such as "
@@ -452,7 +454,8 @@ SETTINGS_KEYS = {
 }
 _SETTINGS_DEFAULTS = {"title": "", "variant": "images",
                       "language": "en", "reference_docx": "",
-                      "cover_image": "", "pdf_engine": "xelatex",
+                      "cover_image": "", "description": "",
+                      "pdf_engine": "xelatex",
                       "pdf_font": "", "pdf_mathfont": "STIX Two Math",
                       "continuation_level": "", "contact": "",
                       "surname": "", "short_title": "",
@@ -1207,6 +1210,9 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         if (manuscript.get("publisher") or "").strip():
             command += ["--metadata",
                         f"publisher={manuscript['publisher'].strip()}"]
+        if (settings.get("description") or "").strip():
+            command += ["--metadata",
+                        f"description={settings['description'].strip()}"]
         if sheet:
             command += ["--css", str(format_tex)]
         if any(page.name == "title.md" for page in pages):
@@ -1216,7 +1222,8 @@ def export_published(db: Database, manuscript: dict, fmt: str,
             cover = Path(settings["cover_image"])
             if not cover.is_absolute():
                 cover = root / cover
-            command += ["--epub-cover-image", str(cover)]
+            command += ["--epub-cover-image",
+                        str(epub_finish.light_cover(cover, root))]
     def run_pandoc(extra: list[str], source: Path = md_path,
                    out: Path = out_path) -> None:
         proc = subprocess.run(["pandoc", str(source), "-o", str(out)]
@@ -1230,6 +1237,7 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         run_pandoc([])
         if fmt == "epub":
             epub_finish.link_notes_back(out_path)
+            epub_finish.add_landmarks(out_path)
         styles = None
         if sheet:
             styles = {**pubfmt.docx_format(sheet), **(parsed_format or {})}

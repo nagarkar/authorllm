@@ -76,6 +76,12 @@ local function chapter_heading(blocks)
   return nil
 end
 
+local front_kinds = {
+  preface = "preface", foreword = "foreword", dedication = "dedication",
+  acknowledgments = "acknowledgments", acknowledgements = "acknowledgments",
+  copyright = "copyright-page", epigraph = "epigraph",
+}
+
 local function extend(list, blocks, from, to)
   for index = from, to do
     if blocks[index].t ~= "RawBlock" then
@@ -97,7 +103,26 @@ function Pandoc(doc)
       local lead, rest = {}, {}
       extend(lead, inner, 1, at - 1)
       extend(rest, inner, at + 1, #inner)
-      table.insert(out, inner[at])
+      local heading = inner[at]
+      local said_heading = pandoc.utils.stringify(heading)
+      if has_class(block, "authorlm-title-page") then
+        -- The title page is where the book opens, not a chapter to turn to.
+        table.insert(heading.classes, "unlisted")
+        heading.attributes["epub:type"] = "titlepage"
+      elseif has_class(block, "authorlm-matter-front") then
+        -- Front matter a reader's app knows by name is marked as such, so
+        -- the app can open the book at the first page of its body.
+        local kind = front_kinds[said_heading:lower()]
+        if kind then
+          heading.attributes["epub:type"] = kind
+        end
+      end
+      if said_heading:match("%.%s*$") then
+        -- A heading that is a sentence (a closing line) is not a title
+        -- to list in the contents.
+        table.insert(heading.classes, "unlisted")
+      end
+      table.insert(out, heading)
       if #lead > 0 then
         table.insert(out, pandoc.Div(lead, pandoc.Attr("", {"authorlm-epigraph"})))
       end
