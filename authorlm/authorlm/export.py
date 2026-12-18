@@ -131,13 +131,53 @@ def published_text(text: str, keep_places: bool = False) -> str:
 # `[Voice: key | stability=0.6 | speed=0.95]`. Plain text on every road
 # exactly like [Omit:] — it goes to the Doc tabs so the pull round trip
 # survives — and stripped from every READER output here. The audio
-# export consumes it (audio.py); nothing else reads it.
+# export consumes it (audio.py); the ebook reads one thing from it, which
+# paragraphs are the narrator's (mark_narration).
 VOICE_LINE = re.compile(r"^\[Voice:\s*(?P<body>[^\]]*)\]\s*$", re.IGNORECASE)
 
 
 def strip_voice_lines(text: str) -> str:
     return "\n".join(line for line in text.split("\n")
                      if not VOICE_LINE.match(line))
+
+
+# The voice key that tells the frame story: the one who says what the
+# listeners did between the speeches.
+NARRATOR_VOICE = "narrator"
+
+
+def mark_narration(text: str) -> str:
+    """The voice lines go, as in strip_voice_lines, and what the narrator
+    says is wrapped as `authorlm-narration` so an ebook can set the frame
+    story apart from the speech around it (epub.css). A reader has no
+    voice to hear the change by. The narrator's part runs from its voice
+    line to the next voice line or heading; a part with no words left
+    (its lines were for the audiobook only) leaves nothing."""
+    out: list[str] = []
+    held: list[str] | None = None  # the narrator's lines, while they run
+
+    def close() -> None:
+        nonlocal held
+        if held is not None and any(line.strip() for line in held):
+            while held and not held[-1].strip():
+                held.pop()
+            out.extend(["::: authorlm-narration", *held, ":::", ""])
+        held = None
+
+    for line in text.split("\n"):
+        voice = VOICE_LINE.match(line)
+        if voice:
+            close()
+            key = voice.group("body").split("|")[0].strip().lower()
+            if key == NARRATOR_VOICE:
+                held = [""]
+            continue
+        if held is not None and (line.startswith("#")
+                                 or re.match(r"^\[\^[^\]]+\]:", line)):
+            close()  # a heading or a note's text is nobody's speech
+        (out if held is None else held).append(line)
+    close()
+    return "\n".join(out)
 
 
 # The full-line signature tag: `[Signature: _assets/signature.png]`.
@@ -669,7 +709,8 @@ def publish_pages(manuscript: dict, variant: str,
         # Clip, Collage and Montage tags are podcast-only (docs/video-clips-design.md
         # §6): the tag lines go, every word of prose stays.
         text, _media_tags = strip_for_book(text, name)
-        text = strip_voice_lines(text)
+        text = (mark_narration(text) if fmt == "epub"
+                else strip_voice_lines(text))
         text = resolve_signatures(text, root, author, outputs)
         # An unresolved [Footnote: …] or [Explain: …] tag never reaches
         # a reader: a shorthand instruction inside a sentence reads as
