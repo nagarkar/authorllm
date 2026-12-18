@@ -1,5 +1,7 @@
 /* The title heading: large, but it must fit a phone screen on one page. */
-.authorlm-book-title {
+/* Pandoc puts a heading's class on its section too: naming the heading
+   alone keeps the rest of the title page at reading size. */
+h1.authorlm-book-title {
   font-size: 1.8em;
   line-height: 1.15;
   text-align: center;
@@ -50,4 +52,19 @@ img {
 p > img:only-child {
   display: block;
   margin: 1em auto;
+}
+
+/* A note's marker is a small raised figure, upright even in italic text. */
+a.footnote-ref {
+  vertical-align: super;
+  font-size: 0.7em;
+  font-style: normal;
+  line-height: 0;
+  text-decoration: none;
+}
+
+/* The contents page is a plain list of titles, not a numbered one. */
+nav ol {
+  list-style-type: none;
+  padding-left: 1em;
 }

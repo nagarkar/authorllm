@@ -108,7 +108,7 @@ def link_notes_back(epub: Path) -> int:
         if "doc-backlink" in body:
             return m.group(0)
         link = (f' <a href="#fnref{m.group("n")}" role="doc-backlink" '
-                'title="Back to the text">↩</a>')
+                'title="Back to the text">↩\ufe0e</a>')
         at = body.rfind("</p>")
         if at < 0:
             return m.group(0)
