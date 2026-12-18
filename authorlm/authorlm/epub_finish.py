@@ -37,6 +37,8 @@ MEDIA_DIR = "_exports/.epub-media"
 JPEG_QUALITY = 85
 ALT_LIMIT = 240
 PAPER_LIFT = 270   # over 255, so the paper's grain goes to white too
+TRIM_INK = 200     # a tone darker than this is drawing, not paper
+TRIM_MARGIN = 0.04 # share of the longer side kept around the drawing
 EDGE_FADE = 0.035  # share of the shorter side that fades out at each edge
 
 _PICTURE = re.compile(
@@ -98,7 +100,16 @@ def paper_to_white(image):
     ImageDraw.Draw(mask).rectangle(
         (edge, edge, white.width - edge - 1, white.height - edge - 1), fill=255)
     mask = mask.filter(ImageFilter.GaussianBlur(edge / 2.5))
-    return Image.composite(white, Image.new("RGB", white.size, "white"), mask)
+    white = Image.composite(white, Image.new("RGB", white.size, "white"), mask)
+    # Empty paper around a small drawing is now empty page: cut it away,
+    # leaving a margin, so an emblem does not sit in a tall blank block.
+    drawn = white.convert("L").point(lambda v: 255 if v < TRIM_INK else 0).getbbox()
+    if drawn:
+        pad = round(max(white.size) * TRIM_MARGIN)
+        box = (max(0, drawn[0] - pad), max(0, drawn[1] - pad),
+               min(white.width, drawn[2] + pad), min(white.height, drawn[3] + pad))
+        white = white.crop(box)
+    return white
 
 
 def shrink_pictures(text: str, root: Path,

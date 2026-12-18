@@ -199,6 +199,16 @@ def main() -> int:
               code == 0 and min(corner()) >= 250, (out, corner()))
         check("and the manuscript's own picture still has its paper",
               Image.open(plates / "a-lamp-0000-0000-01.png").getpixel((20, 20)) == (236, 221, 190))
+        from PIL import ImageDraw
+        emblem = Image.new("RGB", (1536, 1024), (236, 221, 190))
+        ImageDraw.Draw(emblem).rectangle((500, 450, 1000, 570), fill=(30, 25, 20))
+        emblem.save(plates / "a-lamp-0000-0000-01.png")
+        run(w + ["export", "epub", "--chapters", "title,one"])
+        size = Image.open(io.BytesIO(next(
+            zipfile.ZipFile(sold).read(n) for n in zipfile.ZipFile(sold).namelist()
+            if n.endswith(".jpg") and "cover" not in n))).size
+        check("a small drawing loses the empty paper around it, keeping a margin",
+              600 < size[0] < 700 and 200 < size[1] < 300, size)
         run(w + ["export", "set", "picture_paper", ""])
 
         print("one file alone")
