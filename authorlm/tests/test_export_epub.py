@@ -144,6 +144,11 @@ def main() -> int:
               'href="#fnref1" role="doc-backlink"' in page and 'id="fnref1"' in page, page)
         css = "".join(zipfile.ZipFile(sold).read(n).decode() for n in b["names"] if n.endswith(".css"))
         check("a picture is held within the page", "max-width: 100%" in css and "max-height" in css)
+        check("only the title heading is enlarged, not the whole title page, "
+              "and a note's marker is a small raised figure",
+              "h1.authorlm-book-title" in css and "\n.authorlm-book-title {" not in css
+              and "a.footnote-ref" in css and "vertical-align: super" in css)
+        check("the way back is a text arrow, not an emoji", "↩\ufe0e</a>" in page, page[-400:])
         nav = next(t for n, t in b["texts"].items() if n.endswith("nav.xhtml"))
         check("the contents page is headed Contents", ">Contents<" in nav, nav[:600])
         ident = lambda path: re.search(r"<dc:identifier[^>]*>([^<]*)", next(
