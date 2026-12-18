@@ -636,6 +636,24 @@ def publish_markdown(manuscript: dict, variant: str,
     return joined_pages(pages), order, warnings
 
 
+PAGE_BREAK = ('```{=openxml}\n<w:p><w:r><w:br w:type="page"/></w:r></w:p>\n```')
+_FIRST_H1 = re.compile(r"^# +(.*)$", re.MULTILINE)
+
+
+def unprinted_heading(text: str, style: str) -> str:
+    """A Word file's page whose heading is not printed as a title (the
+    toc.toml `heading` setting, `structure.heading_styles`): "hidden"
+    drops the file's first level-1 heading, "plain" sets its words as an
+    ordinary paragraph. The page still starts on a new page, which the
+    heading used to bring."""
+    m = _FIRST_H1.search(text)
+    if not m:
+        return text
+    words = re.sub(r"^\*\*(.*)\*\*$", r"\1", m.group(1).strip())
+    put = PAGE_BREAK + (f"\n\n{words}" if style == "plain" else "")
+    return text[:m.start()] + put + text[m.end():]
+
+
 def joined_pages(pages: list[DocPage]) -> str:
     combined = "\n\n".join(page.text for page in pages)
     return combined + "\n" if combined else ""
@@ -768,6 +786,8 @@ def publish_pages(manuscript: dict, variant: str,
             if title in {p.title for p in pages}:
                 title = f"{title} ({Path(name).stem})"
             text = namespace_footnotes(text, tokens[name])
+            if fmt == "docx" and name in headings:
+                text = unprinted_heading(text, headings[name])
             if semantic_sections:
                 role = ("authorlm-title-page" if name == "title.md"
                         else "authorlm-essay")

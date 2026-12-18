@@ -276,7 +276,7 @@ def toc_summary(toc_text: str, file: str) -> str | None:
 # and `heading` on the file's [[chapter]] entry in toc.toml says how an
 # ebook sets it: "hidden" leaves it off the page (the contents list still
 # names the page), "plain" sets it as an ordinary paragraph. Default: a
-# title. Ebook only so far: print and Word still set the heading.
+# title. An ebook and a Word file follow it; a print PDF still sets the heading.
 HEADING_KEY = "heading"
 HEADING_VALUES = ("hidden", "plain")
 
