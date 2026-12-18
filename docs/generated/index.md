@@ -1518,6 +1518,12 @@ Pure helpers behind Veo clip generation: duration buckets, day spend, prompt com
 
 `hygiene.mentioned_in` is the groundedness gate for concepts and edges.
 
+## `tests.test_menu_layer`
+
+`authorlm/tests/test_menu_layer.py`
+
+The menu of views on a phone (`web/audiobook/src/styles.css`).
+
 ## `tests.test_merge_changes`
 
 `authorlm/tests/test_merge_changes.py`

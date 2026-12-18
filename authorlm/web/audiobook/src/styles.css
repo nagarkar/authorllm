@@ -298,6 +298,12 @@ header .popover select{width:100%;max-width:none;flex:none;background:var(--grou
 .popover .page-volume{margin:0;color:var(--ink)}
 .popover .page-volume input{accent-color:var(--band)}
 .pop-note{font-size:12px;color:var(--muted)}
+/* The menu of views covers the whole screen, the player bar included. Its
+   backdrop is inside the header, whose own layer (z-index 5) sits under the
+   player bar (30), so the last entries (Audition, Files) lay hidden behind
+   the bar on a phone and no scroll could reach them. While the menu is open
+   the header rises above the bar. */
+header:has(.sheet-backdrop){z-index:45}
 .sheet-backdrop{position:fixed;inset:0;z-index:40;background:rgba(20,10,30,.55);display:flex;align-items:flex-start;justify-content:center;padding:max(10px,env(safe-area-inset-top)) 10px 10px}
 .sheet{width:min(30rem,100%);max-height:calc(100dvh - 20px);overflow:auto;display:grid;gap:4px;padding:10px;border-radius:14px;background:var(--panel);color:var(--ink);box-shadow:0 18px 50px rgba(0,0,0,.35)}
 .sheet-head{display:flex;gap:10px;align-items:center;padding:2px 4px 6px}
