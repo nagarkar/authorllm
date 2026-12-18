@@ -117,6 +117,17 @@ function Pandoc(doc)
           heading.attributes["epub:type"] = kind
         end
       end
+      -- toc.toml `heading`: a page named by a heading that is not set as
+      -- a title (structure.HEADING_KEY). The class rides on the heading;
+      -- epub.css leaves it off the page or sets it as a paragraph.
+      for _, style in ipairs({"hidden", "plain"}) do
+        if has_class(block, "authorlm-heading-" .. style) then
+          table.insert(heading.classes, "authorlm-heading-" .. style)
+        end
+      end
+      if heading.attributes["epub:type"] == "dedication" then
+        table.insert(heading.classes, "authorlm-dedication")
+      end
       if said_heading:match("%.%s*$") then
         -- A heading that is a sentence (a closing line) is not a title
         -- to list in the contents.
