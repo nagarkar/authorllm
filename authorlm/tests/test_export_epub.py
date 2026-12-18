@@ -153,12 +153,25 @@ def main() -> int:
         (ms / "one.md").write_text(
             "# Sermon One\n\n[Illustration: A clay lamp… ⇢ a-lamp.md]\n"
             "![](_illustrations/a-lamp-0000-0000-01.png)\n\nFirst.[^n]\n\n"
+            "[Voice: narrator]\n\nThe listeners stirred, and one *of them* asked:\n\n"
+            "[Voice: the_dead]\n\n“Speak plainly!”\n\n[Voice: narrator]\n\n"
+            "[Only: audio]\n\nThis is the end of Sermon One.\n\n[/Only]\n\n"
             "[^n]: A note.\n\n# Sermon Two\n\nSecond.\n", encoding="utf-8")
         code, out = run(w + ["export", "epub", "--chapters", "title,one"])
         check("export succeeds", code == 0, out)
         sold = ms / "_exports" / "The Whole Book - title+one.epub"
         b = book(sold)
         page = next(t for t in b["texts"].values() if "Sermon One</h1>" in t)
+        told = re.findall(r'<div class="authorlm-narration">(.*?)</div>', page, re.S)
+        check("what the narrator tells is set apart, and nothing else is",
+              len(told) == 1 and "The listeners stirred" in told[0]
+              and "Speak plainly" not in told[0] and "First." not in told[0], page)
+        check("no voice line and no audiobook-only line reaches the reader",
+              "[Voice" not in page and "This is the end" not in page
+              and "Speak plainly" in page, page)
+        check("the stylesheet sets the narrator's part in italics with space above",
+              any(".authorlm-narration" in z for z in [__import__("zipfile").ZipFile(sold).read(n).decode()
+                                                       for n in b["names"] if n.endswith(".css")]))
         check("the picture says its description's first sentence to a screen reader",
               "alt=\"A clay lamp in a 'tall' niche.\"" in page.replace("&#39;", "'"), page)
         check("it is a JPEG in the book, and no figure caption was made of the description",

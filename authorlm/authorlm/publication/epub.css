@@ -75,3 +75,14 @@ aside[role="doc-footnote"] {
   font-size: 0.85em;
   line-height: 1.35;
 }
+
+/* The frame story, told by the narrator between the speeches: set apart by
+   space above and by italics, since a reader has no voice to tell it by.
+   What is italic inside it turns upright, as emphasis does in italic text. */
+.authorlm-narration {
+  margin-top: 1.6em;
+  font-style: italic;
+}
+.authorlm-narration em {
+  font-style: normal;
+}
