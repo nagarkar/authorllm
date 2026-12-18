@@ -14,6 +14,10 @@ Rules (owner):
   into the same folder of copies.
 - A reader's app is told where the contents are and where the body
   begins, so it can open the book there.
+- An ebook's page colour is the reader's, not the book's. A book of
+  engravings on tinted paper may set `picture_paper = "white"` so its
+  pictures meld into the common white page; the default leaves every
+  picture's colours alone, since a colour plate has no paper to remove.
 - Every note links back to its marker. Pandoc's EPUB 3 notes are
   pop-ups with no way back in a reader that does not pop them up.
 - A book's identifier is the same at every build, so a store or a
@@ -64,7 +68,32 @@ def alt_attribute(description: str) -> str:
     return f'{{alt="{first}"}}'
 
 
-def shrink_pictures(text: str, root: Path) -> tuple[str, list[str]]:
+def paper_to_white(image):
+    """The picture with its paper taken out: an engraving drawn on tinted
+    paper keeps its ink and its accent colour and loses the tint, so on a
+    white page it has no edge. The paper is read from the picture itself,
+    as the lightest tone near each place, and divided out."""
+    from PIL import ImageChops, ImageFilter, ImageMath
+    small = image.resize((max(1, image.width // 8), max(1, image.height // 8)))
+    paper = (small.filter(ImageFilter.MaxFilter(9))
+             .filter(ImageFilter.GaussianBlur(12))
+             .resize(image.size))
+    bands = []
+    for ink, sheet in zip(image.split(), paper.split()):
+        # A little over full white, so the paper's grain goes too.
+        band = ImageMath.lambda_eval(
+            lambda args: args["convert"](
+                args["min"](args["float"](args["ink"]) * 262
+                            / args["max"](args["float"](args["sheet"]), 1), 255),
+                "L"),
+            ink=ink, sheet=sheet)
+        bands.append(band)
+    from PIL import Image
+    return Image.merge("RGB", bands)
+
+
+def shrink_pictures(text: str, root: Path,
+                    paper: str = "") -> tuple[str, list[str]]:
     """The text with each PNG picture line pointed at a JPEG copy.
     Returns (text, warnings). A picture that cannot be read keeps its
     line as it was."""
@@ -80,7 +109,8 @@ def shrink_pictures(text: str, root: Path) -> tuple[str, list[str]]:
         source = root / m.group("src")
         if not source.is_file():
             return m.group(0)
-        target = root / MEDIA_DIR / (source.stem + ".jpg")
+        target = root / MEDIA_DIR / (
+            source.stem + ("-white" if paper == "white" else "") + ".jpg")
         try:
             if (not target.is_file()
                     or target.stat().st_mtime < source.stat().st_mtime):
@@ -93,6 +123,8 @@ def shrink_pictures(text: str, root: Path) -> tuple[str, list[str]]:
                         image = flat
                     else:
                         image = image.convert("RGB")
+                    if paper == "white":
+                        image = paper_to_white(image)
                     image.save(target, "JPEG", quality=JPEG_QUALITY,
                                optimize=True)
         except OSError as exc:
