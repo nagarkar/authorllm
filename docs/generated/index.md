@@ -604,6 +604,12 @@ Revision Collector, version history and Revision Analyzer (RFC AuthorLM §17.3�
 
 The Filters and lenses page (`runs_page.dispatch`, `/api/runs`): browse every filter and lens a manuscript sees, edit an artifact's text in place, and ask for runs of one or more of them on one or more tabs.
 
+## `authorlm.service_exports`
+
+`authorlm/authorlm/service_exports.py`
+
+Exports made to hand to an outside service: a graphics package for a designer and a proofreading copy for a proofreader.
+
 ## `authorlm.sessions`
 
 `authorlm/authorlm/sessions.py`
@@ -1787,6 +1793,12 @@ Summary hierarchy, step 3 (docs/summary-hierarchy-design.md §3.3, §3.5, §4.5,
 `authorlm/tests/test_separate_tag_lines.py`
 
 `gdocs.separate_tag_lines` blanks between consecutive `[…]` tag lines in the bytes handed to a markdown import.
+
+## `tests.test_service_exports`
+
+`authorlm/tests/test_service_exports.py`
+
+`export graphics` and `export proofread` (`authorlm/service_exports.py`): what a designer and a proofreader are handed.
 
 ## `tests.test_setup_web_build`
 

@@ -6831,6 +6831,10 @@ def cmd_export(args):
         _export_upload(args, db, manuscript, result["docx"])
         return
 
+    if args.action in ("graphics", "proofread"):
+        _export_for_service(args, db, manuscript)
+        return
+
     import tempfile
 
     if args.as_of:
@@ -6839,6 +6843,69 @@ def cmd_export(args):
     with tempfile.TemporaryDirectory(prefix="authorlm-doc-") as build:
         _export_build(args, db, manuscript,
                       Path(build) if args.as_doc else None)
+
+
+def _export_for_service(args, db, manuscript: dict) -> None:
+    """export graphics | proofread: a designer's package of pictures, or
+    a proofreader's Word copy with its style sheet (service_exports.py)."""
+    from . import export as ex
+    from . import service_exports as service
+
+    for flag, given in (("--as-of", args.as_of), ("--as-doc", args.as_doc),
+                        ("--notice", args.notice),
+                        ("--print-ready", args.print_ready),
+                        ("--profile", args.profile)):
+        if given:
+            raise SystemExit(ui.yellow(
+                f"{flag} does not go with export {args.action}"))
+    graphics = args.action == "graphics"
+    if graphics:
+        for flag, given in (("--watermark", args.watermark),
+                            ("--format", args.format),
+                            ("--publishing-format", args.publishing_format),
+                            ("--variant", args.variant)):
+            if given:
+                raise SystemExit(ui.yellow(
+                    f"{flag} does not go with export graphics: the package "
+                    "holds the pictures as they are stored"))
+    chapters = [c for part in (args.chapters or [])
+                for c in part.split(",") if c.strip()]
+    try:
+        added = [ex.parse_page(p) for p in args.page or []]
+        if graphics:
+            result = service.export_graphics(
+                manuscript, only=chapters or None, file=args.file, added=added)
+        else:
+            result = service.export_proofread(
+                db, manuscript, only=chapters or None, file=args.file,
+                added=added, variant=args.variant, watermark=args.watermark,
+                docx_format=args.format,
+                publishing_format=args.publishing_format)
+    except (RuntimeError, LookupError, ValueError) as err:
+        raise SystemExit(ui.yellow(f"export failed: {err}"))
+    if graphics:
+        print(f"Wrote {result['zip']}.")
+        print(ui.dim(f"  {result['pictures']} picture(s)"
+                     + (" and the cover" if result["cover"] else "")
+                     + ", with contents.md describing each"))
+        written = result["zip"]
+    else:
+        print(f"Wrote {result['docx']}.")
+        print(f"Wrote {result['style_sheet']}.")
+        if result["notes"]:
+            print(ui.dim(f"  with your notes from {result['notes']}"))
+        else:
+            print(ui.dim("  style sheet: measured from the text only. Your own "
+                         f"notes for the proofreader go in {result['notes_path']}"
+                         " (you write it); run this again to include them"))
+        written = result["docx"]
+    if chapters or args.page:
+        print(ui.dim(f"  chapters: {', '.join(result['files'])}"))
+    for warning in result["warnings"]:
+        print(ui.yellow(f"warning: {warning}"))
+    _export_upload(args, db, manuscript, written)
+    if args.upload and not graphics:
+        _export_upload(args, db, manuscript, result["style_sheet"])
 
 
 def _export_as_of(args, db, manuscript: dict) -> None:
@@ -12042,12 +12109,21 @@ def build_parser() -> argparse.ArgumentParser:
                "--page _drafts/note.md:after=title \\\n"
                "      --watermark 'Review copy for X' --upload --as-doc   "
                "one part, with a page the book does not have\n"
+               "  export graphics --chapters a,b     a zip for a designer: the "
+               "cover and each picture of that part at\n"
+               "      full size, with a description of each\n"
+               "  export proofread --chapters a,b --watermark 'Proofreading "
+               "copy for X'   a Word copy for a proofreader\n"
+               "      (Times New Roman 12, double-spaced, unless --format or "
+               "--publishing-format says otherwise) and\n"
+               "      a style sheet beside it\n"
                "  export doc-template                make (or count the tabs "
                "of) the Doc that gives those copies\n"
                "      their page numbers and diagonal watermark")
     p.add_argument("action",
                    choices=["show", "set", "check", "md", "docx", "epub",
-                            "pdf", "teleprompter", "doc-template"])
+                            "pdf", "teleprompter", "doc-template",
+                            "graphics", "proofread"])
     p.add_argument("key", nargs="?", help="setting name (set)")
     p.add_argument("value", nargs="?", help="setting value (set)")
     p.add_argument("--variant", choices=["images", "slots", "stripped"],
