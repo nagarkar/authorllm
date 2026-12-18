@@ -92,11 +92,22 @@ def test_silence_id_duration_and_ordinal() -> None:
           audio.silence_id(500, 0) == a)
 
 
+def test_a_heading_alone_is_not_a_chapter() -> None:
+    heading = {"type": "speech", "kind": "heading", "text": "Copyright"}
+    silence = {"type": "silence", "durationMs": 800}
+    prose = {"type": "speech", "kind": "paragraph", "text": "All rights reserved."}
+    check("a heading with nothing under it says nothing",
+          not audio.says_something([silence, heading, silence]))
+    check("a heading with prose under it is a chapter",
+          audio.says_something([silence, heading, prose]))
+
+
 def main() -> None:
     tests = [test_applicable_rules_whole_word_and_sorted,
              test_section_id_stable_under_voice_float_formatting,
              test_section_id_changes_with_inputs,
-             test_silence_id_duration_and_ordinal]
+             test_silence_id_duration_and_ordinal,
+             test_a_heading_alone_is_not_a_chapter]
     for t in tests:
         print(f"{t.__name__}:")
         t()

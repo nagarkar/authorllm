@@ -655,6 +655,12 @@ def pasted_speech(markdown: str) -> str:
 
 # --------------------------------------------------------- audio source
 
+def says_something(sections: list[dict]) -> bool:
+    """Whether a chapter's sections hold speech beyond its headings."""
+    return any(s["type"] == "speech" and s.get("kind") != "heading"
+               for s in sections)
+
+
 def audio_source(name: str, raw: str) -> str:
     """The stripped export's per-file pipeline: normalize, resolve the
     `audio` regions, strip the media tag lines (prose stays), the
@@ -1281,7 +1287,10 @@ def build(manuscript: dict, files: dict[str, str] | None = None,
         sections, w, title = chapter_sections(name, source, config, cast,
                                               default_key, rules)
         warnings += w
-        if not any(s["type"] == "speech" for s in sections):
+        # A page kept out of the audiobook ([Omit: audio] round all of its
+        # text) leaves its heading behind: a heading with nothing under it
+        # is not a chapter to read out.
+        if not says_something(sections):
             warnings.append(f"{name}: yields no speech — omitted")
             continue
         if previous is not None and is_continuation(name, files[name],
