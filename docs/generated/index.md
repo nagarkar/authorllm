@@ -296,6 +296,12 @@ Export files on the author's Drive: the export Doc and per-output uploads.
 
 Engines: who makes a per-essay workflow's model turns.
 
+## `authorlm.epub_finish`
+
+`authorlm/authorlm/epub_finish.py`
+
+What a sold ebook needs beyond pandoc's conversion: pictures small enough to deliver, each with words a screen reader can say, notes that lead back to their place, and one identity across builds.
+
 ## `authorlm.export`
 
 `authorlm/authorlm/export.py`

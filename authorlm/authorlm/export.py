@@ -611,8 +611,9 @@ def publish_pages(manuscript: dict, variant: str,
     `only` can name them. `added` places pages the selection does not
     have. An empty file has no page: its children move up to its parent.
     Returns (pages, order, warnings)."""
-    from .illus import (ILLUS_DIR, capture_embeds, parse_tag,
+    from .illus import (ILLUS_DIR, capture_embeds, load_prompts, parse_tag,
                         slot_candidates, slot_key)
+    from .epub_finish import alt_attribute
 
     root = Path(manuscript["path"])
     files = read_manuscript_files(root)
@@ -678,6 +679,7 @@ def publish_pages(manuscript: dict, variant: str,
         if variant != "slots":
             raw = (root / name).read_text(encoding="utf-8")
             picks = capture_embeds(raw)
+            described = load_prompts(root) if fmt == "epub" else {}
             lines: list[str] = []
             for line in text.split("\n"):
                 tag = parse_tag(line)
@@ -700,7 +702,13 @@ def publish_pages(manuscript: dict, variant: str,
                     lines.append(line)
                 else:
                     caption = tag.get("caption") or ""
-                    lines.append(f"![{caption}]({ILLUS_DIR}/{target})")
+                    # A caption is the picture's alt text already; without
+                    # one an ebook says the description's first sentence.
+                    alt = ""
+                    if fmt == "epub" and not caption:
+                        alt = alt_attribute(described.get(tag.get("ref") or "")
+                                            or tag["prompt"])
+                    lines.append(f"![{caption}]({ILLUS_DIR}/{target}){alt}")
             text = normalize_markdown("\n".join(lines)).rstrip("\n")
         if text:
             title = named.get(name) or page_title(text)
@@ -1101,6 +1109,10 @@ def export_published(db: Database, manuscript: dict, fmt: str,
             format_tex = md_path.with_suffix(".format.css")
             format_tex.write_text(pubfmt.epub_css(sheet), encoding="utf-8")
         result_format = sheet["name"]
+    if fmt == "epub":
+        from . import epub_finish
+        text, small = epub_finish.shrink_pictures(text, root)
+        warnings.extend(small)
     md_path.write_text(text, encoding="utf-8")
     result = {"markdown": str(md_path), "variant": variant,
               "files": order, "warnings": warnings}
@@ -1189,6 +1201,12 @@ def export_published(db: Database, manuscript: dict, fmt: str,
                     "--metadata", f"lang={settings['language'] or 'en'}"]
         if copyright_line:
             command += ["--metadata", f"rights={copyright_line}"]
+        command += ["--metadata", "toc-title=Contents",
+                    "--metadata", "identifier=" + epub_finish.book_identifier(
+                        manuscript["name"], shown)]
+        if (manuscript.get("publisher") or "").strip():
+            command += ["--metadata",
+                        f"publisher={manuscript['publisher'].strip()}"]
         if sheet:
             command += ["--css", str(format_tex)]
         if any(page.name == "title.md" for page in pages):
@@ -1210,6 +1228,8 @@ def export_published(db: Database, manuscript: dict, fmt: str,
 
     if not book:
         run_pandoc([])
+        if fmt == "epub":
+            epub_finish.link_notes_back(out_path)
         styles = None
         if sheet:
             styles = {**pubfmt.docx_format(sheet), **(parsed_format or {})}
