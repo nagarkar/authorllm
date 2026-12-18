@@ -66,6 +66,15 @@ OLD_FORMS = (
 # Dharma"): listing them would bury the terms a proofreader needs.
 _SMALL = frozenset("a an and at but by for in of on or the to".split())
 
+# Verbs spelled -ise in British and -ize in American English. A bare
+# "-ise" test would count rise, praise and wise.
+_ISE_STEMS = (
+    "actual|agon|apolog|author|bapt|categor|central|character|civil|critic|"
+    "crystall|emphas|energ|final|formal|general|harmon|ideal|immortal|legal|"
+    "local|material|maxim|memor|minim|modern|moral|neutral|normal|organ|"
+    "personal|ration|real|recogn|special|spiritual|stabil|summar|symbol|"
+    "sympath|synthes|util|visual")
+
 _IMAGE = re.compile(r"!\[(?P<caption>[^\]]*)\]\((?P<path>[^)\s]+)\)")
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’]*(?:-[A-Za-z][A-Za-z'’]*)*")
 _SENTENCE_END = re.compile(r"[.!?:;]['\"’”)\]]*$|^$")
@@ -298,8 +307,10 @@ def measure(pages) -> dict:
         "curly_double": text.count("“"), "straight_double": text.count('"'),
         "curly_single_open": text.count("‘"),
         "ellipsis_char": text.count("…"), "three_dots": text.count("..."),
-        "ise": len(re.findall(r"\b\w+is(?:e|es|ed|ing|ation)\b", text)),
-        "ize": len(re.findall(r"\b\w+iz(?:e|es|ed|ing|ation)\b", text)),
+        "ise": len(re.findall(rf"\b(?:{_ISE_STEMS})is(?:e|es|ed|ing|ation)\b",
+                              text, re.I)),
+        "ize": len(re.findall(rf"\b(?:{_ISE_STEMS})iz(?:e|es|ed|ing|ation)\b",
+                              text, re.I)),
         "our": len(re.findall(r"\b(?:col|hon|fav|lab|neighb|behavi|"
                               r"harb|rum|vig|sav)our", text, re.I)),
         "or": len(re.findall(r"\b(?:col|hon|fav|lab|neighb|behavi|"
@@ -347,8 +358,14 @@ def style_sheet(manuscript: dict, pages, notes: str = "") -> str:
               "Measured from the text. Where it does one thing throughout, "
               "that is the book's style; please query a departure from it "
               "and do not change the book to another style.", "",
-              f"- Comma before the last item of a list: "
-              f"{_habit(p['serial_comma'], p['no_serial_comma'], 'used', 'not used')}",
+              # A count cannot tell a list without the comma from a pair
+              # after a comma ("the Dead, unconvinced and shaken"), so the
+              # second number is offered as places to look, not as a verdict.
+              f"- Comma before the last item of a list: used "
+              f"{p['serial_comma']} time(s)"
+              + (f". {p['no_serial_comma']} other place(s) have a comma and "
+                 "then 'and' or 'or' with none before it; most will be pairs, "
+                 "not lists" if p["no_serial_comma"] else ""),
               f"- Dashes: {p['em_dash']} em dash(es), of which "
               f"{p['spaced_em_dash']} with a space each side; "
               f"{p['en_dash']} en dash(es)",

@@ -33,7 +33,7 @@ ONE = ("# Sermon One\n\n[Illustration: A clay lamp… ⇢ a-lamp.md | caption: T
        "![](_illustrations/a-lamp-0000-0000-01.png)\n\n"
        "The Dead came to Jerusalem, and the dead of old were with them. "
        "They asked for bread, water, and salt. Naught was given, lest they "
-       "stay. It was a well-worn road.\n")
+       "stay. The smoke would rise. It was a well-worn road.\n")
 TWO = ("# Sermon Two\n\n[Illustration: A stone gate… ⇢ a-gate.md]\n"
        "![](_illustrations/a-gate-0000-0000-02.png)\n\nSecond, said Jung.\n")
 FILES = {"title.md": "# **The Whole Book**\n", "one.md": ONE, "two.md": TWO}
@@ -138,7 +138,9 @@ def main() -> int:
               "| They |" not in md and "| The |" not in md and "| Naught |" not in md, md)
         check("old forms and hyphenated compounds are listed",
               "lest (1)" in md and "naught (1)" in md and "well-worn" in md, md)
-        check("a habit kept throughout is stated", "used, throughout (1)" in md, md)
+        check("the list comma is counted, and rise is not taken for an -ise spelling",
+              "of a list: used 1 time(s)" in md
+              and "-ise or -ize: does not come up" in md, md)
 
         print("the author's notes, and the docx options")
         (exports / "style-sheet.md").write_text(
