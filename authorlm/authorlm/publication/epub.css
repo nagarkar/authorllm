@@ -94,14 +94,14 @@ aside[role="doc-footnote"] {
 h1.authorlm-heading-hidden {
   display: none;
 }
-h1.authorlm-heading-plain {
+.authorlm-heading-plain {
   font-size: 1em;
   font-weight: normal;
   line-height: inherit;
-  text-align: left;
+  text-align: justify;
   margin: 0 0 1em;
 }
-h1.authorlm-heading-plain strong {
+.authorlm-heading-plain strong {
   font-weight: normal;
 }
 
