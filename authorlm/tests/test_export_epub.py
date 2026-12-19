@@ -129,6 +129,38 @@ def main() -> int:
         check("the continuation file is inside the preface's chapter",
               where["The Background"] == where["Preface"] == where["The Title"], b["entries"])
 
+        print("a contents list of chapters only")
+        ncx = lambda path: next((zipfile.ZipFile(path).read(n).decode()
+                                 for n in zipfile.ZipFile(path).namelist()
+                                 if n.endswith("toc.ncx")), "")
+        check("by default the device's menu names the headings inside a chapter too",
+              "The Title" in ncx(part) and "Sermon Two" in ncx(part), ncx(part))
+        code, out = run(w + ["export", "show"])
+        check("export show names the setting and its default",
+              "contents_show_subheadings = true" in out, out)
+        code, out = run(w + ["export", "set", "contents_show_subheadings", "sometimes"])
+        check("a value that is neither true nor false is turned away",
+              code != 0 and "true or false" in out, out)
+        code, out = run(w + ["export", "set", "contents_show_subheadings", "False"])
+        check("false is taken in any case", code == 0 and out.strip().endswith("= false"), out)
+        code, out = run(w + ["export", "epub", "--chapters", "title,preface,preface-more,one"])
+        check("export succeeds", code == 0, out)
+        b = book(part)
+        labels = [label for _, label in b["entries"]]
+        check("with contents_show_subheadings = false the contents page lists each "
+              "level-1 heading and nothing inside a chapter",
+              labels == ["Preface", "Sermon One", "Sermon Two"], labels)
+        check("and the device's menu lists the same",
+              "The Title" not in ncx(part) and "The Background" not in ncx(part)
+              and all(x in ncx(part) for x in ("Preface", "Sermon One", "Sermon Two")), ncx(part))
+        check("the headings themselves are still in the book",
+              any("The Title</h2>" in t for t in b["texts"].values())
+              and any("The Background</h2>" in t for t in b["texts"].values()))
+        run(w + ["export", "set", "contents_show_subheadings", "true"])
+        code, out = run(w + ["export", "epub", "--chapters", "title,preface,preface-more,one"])
+        check("set back to true, the headings inside a chapter are listed again",
+              code == 0 and "The Title" in [label for _, label in book(part)["entries"]], out)
+
         print("the whole book")
         code, out = run(w + ["export", "epub"])
         check("export succeeds", code == 0, out)
@@ -196,6 +228,26 @@ def main() -> int:
         check("the author's alt words go to the screen reader entire",
               alt_attribute(worded["alt"], whole=True)
               == '{alt="A lamp burns in a niche. A statue lies broken below."}')
+        sized = parse_tag("[Illustration: A clay lamp… ⇢ a-lamp.md | size: 60% | alt: A lamp.]")
+        check("a tag's size is read beside its other options, with or without the sign",
+              sized["size"] == "60%" and sized["alt"] == "A lamp." and sized["ref"] == "a-lamp.md"
+              and parse_tag("[Illustration: A lamp | size: 100]")["size"] == "100%"
+              and worded["size"] is None, sized)
+        check("a size that is not a share of the page is not taken, and is kept to be named",
+              all(parse_tag(f"[Illustration: A lamp | size: {bad}]")["size"] is None
+                  and parse_tag(f"[Illustration: A lamp | size: {bad}]")["bad_size"] == bad
+                  for bad in ("5%", "140%", "small", "3in")))
+        check("a rewritten tag keeps its size",
+              parse_tag(_tag_line("A clay lamp…", "a-lamp.md", None, None, None,
+                                  None, "A lamp.", "60%"))["size"] == "60%")
+        for written in ("huge", "60", ""):
+            again = parse_tag(_tag_line("A clay lamp…", "a-lamp.md", None, None, None, None, None,
+                                        parse_tag(f"[Illustration: A lamp | size: {written}]")["size_text"]))
+            check(f"a rewritten tag keeps a size written as '{written}', readable or not",
+                  again["size_text"] == written and again["ref"] == "a-lamp.md", again)
+        check("a tag with no size gains none in a rewrite",
+              "size" not in _tag_line("A lamp…", "a-lamp.md", None, None, None, None, None,
+                                      worded["size_text"]))
         check("a rewritten tag keeps its alt words",
               parse_tag(_tag_line("A clay lamp…", "a-lamp.md", None, None, ["ego"],
                                   None, worded["alt"]))["alt"] == worded["alt"])
@@ -224,6 +276,30 @@ def main() -> int:
             check("the file is still a valid package: mimetype first, stored",
                   z.infolist()[0].filename == "mimetype"
                   and z.infolist()[0].compress_type == zipfile.ZIP_STORED)
+
+        print("a picture made smaller, so its page holds the words under it")
+        one_before = (ms / "one.md").read_text(encoding="utf-8")
+        img = lambda: re.search(r"<img\b[^>]*>", next(
+            t for t in book(sold)["texts"].values() if "Sermon One</h1>" in t)).group(0)
+        check("without a size the picture carries no width of its own", "width" not in img(), img())
+        (ms / "one.md").write_text(one_before.replace(
+            "⇢ a-lamp.md]", "⇢ a-lamp.md | size: 60%]"), encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,one"])
+        check("with size: 60% the picture is 60% of the page's width, and still says its words",
+              code == 0 and re.search(r'style="[^"]*width:\s*60(\.0)?%', img()) is not None
+              and 'alt="A clay lamp in a' in img() and "height:" not in img(), (out, img()))
+        (ms / "one.md").write_text(one_before.replace(
+            "⇢ a-lamp.md]", "⇢ a-lamp.md | size: huge]"), encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,one"])
+        check("a size that cannot be read is named, and the picture is set full width",
+              code == 0 and "picture size 'huge'" in out and "width" not in img(), (out, img()))
+        (ms / "one.md").write_text(one_before.replace(
+            "⇢ a-lamp.md]", "⇢ a-lamp.md | size: ]"), encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,one"])
+        check("a size left empty is named too",
+              code == 0 and "picture size ''" in out and "width" not in img(), (out, img()))
+        (ms / "one.md").write_text(one_before, encoding="utf-8")
+        run(w + ["export", "epub", "--chapters", "title,one"])
 
         print("an engraving melds into a white page")
         import io
