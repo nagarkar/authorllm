@@ -29,12 +29,12 @@ import test_passes  # noqa: E402,F401  (pins config/.env away from the real ones
 
 from test_export_docx_format import check, run  # noqa: E402
 
-ONE = ("# Sermon One\n\n[Illustration: A clay lamp… ⇢ a-lamp.md | caption: The lamp]\n"
+ONE = ("# Sermon One\n\n[Illustration: A clay lamp… ⇢ a-lamp.md | caption: The lamp | cast: the-keeper]\n"
        "![](_illustrations/a-lamp-0000-0000-01.png)\n\n"
        "The Dead came to Jerusalem, and the dead of old were with them. "
        "They asked for bread, water, and salt. Naught was given, lest they "
        "stay. The smoke would rise. It was a well-worn road.\n")
-TWO = ("# Sermon Two\n\n[Illustration: A stone gate… ⇢ a-gate.md]\n"
+TWO = ("# Sermon Two\n\n[Illustration: A stone gate… ⇢ a-gate.md | cast: the-keeper]\n"
        "![](_illustrations/a-gate-0000-0000-02.png)\n\nSecond, said Jung.\n")
 FILES = {"title.md": "# **The Whole Book**\n", "one.md": ONE, "two.md": TWO}
 TOC = "".join(f'[[chapter]]\nfile = "{name}"\n\n' for name in FILES)
@@ -88,18 +88,22 @@ def main() -> int:
         with zipfile.ZipFile(whole) as z:
             names = sorted(n.split("/", 1)[1] for n in z.namelist())
             contents = z.read("The Whole Book - graphics/contents.md").decode("utf-8")
-            lamp = z.read("The Whole Book - graphics/01-a-lamp-0000-0000-01.png")
+            lamp = z.read("The Whole Book - graphics/01-sermon-one.png")
         check("the cover and each picture, numbered in reading order",
-              names == ["00-cover.jpg", "01-a-lamp-0000-0000-01.png",
-                        "02-a-gate-0000-0000-02.png", "contents.md"], names)
+              names == ["00-cover.jpg", "01-sermon-one.png",
+                        "02-sermon-two.png", "contents.md"], names)
         check("a picture is the stored file, untouched",
               lamp == (plates / "a-lamp-0000-0000-01.png").read_bytes())
         check("the contents page says where each picture sits and its size",
-              "## 1. Sermon One" in contents and "- In: one.md" in contents
+              "## 1. Sermon One" in contents and "one.md" not in contents
               and "300 x 200" in contents and "160 x 240" in contents, contents)
         check("and what it was meant to show, and its caption",
               "> A clay lamp in a tall niche, drawn in ink." in contents
               and "Caption printed under it: The lamp" in contents, contents)
+
+        check("a recurring figure is named plainly, with the pictures it is in",
+              "- Recurring figures in it: the keeper" in contents
+              and "- **the keeper**: pictures 1, 2" in contents, contents)
 
         print("a graphics package of a part")
         code, out = run(w + ["export", "graphics", "--chapters", "two"])
@@ -107,7 +111,7 @@ def main() -> int:
         with zipfile.ZipFile(exports / "The Whole Book - two - graphics.zip") as z:
             names = sorted(n.split("/", 1)[1] for n in z.namelist())
         check("only that part's pictures, with the cover",
-              names == ["00-cover.jpg", "01-a-gate-0000-0000-02.png",
+              names == ["00-cover.jpg", "01-sermon-two.png",
                         "contents.md"], names)
         code, out = run(w + ["export", "graphics", "--watermark", "X"])
         check("a docx option is turned away by name",

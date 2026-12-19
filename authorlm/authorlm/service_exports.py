@@ -129,6 +129,11 @@ def _plain(text: str) -> str:
     return re.sub(r"[*_`]", "", text).strip()
 
 
+def _figure(cast_id: str) -> str:
+    """A recurring figure's plain name, from its key: the-dead → the dead."""
+    return cast_id.replace("-", " ")
+
+
 def selection_pictures(manuscript: dict, pages) -> list[dict]:
     """Every picture the pages print, in reading order: {file, path,
     page, heading, caption, description, cast}. `description` is the
@@ -212,6 +217,10 @@ def export_graphics(manuscript: dict, only: list[str] | None = None,
               + (" and the cover" if cover else "")
               + ", each at the full size it is stored in. They are numbered "
               "in the order a reader meets them.", ""]
+    from .illus import cast_index
+
+    cast, _problems = cast_index(root)
+    figures: dict[str, list[int]] = {}
     width = max(2, len(str(len(pictures))))
     entries: list[tuple[Path, str]] = []
     if cover:
@@ -219,25 +228,48 @@ def export_graphics(manuscript: dict, only: list[str] | None = None,
         entries.append((cover, arc))
         lines += ["## Cover", "", f"- File: `{arc}`",
                   f"- Size in pixels: {_pixels(cover)}", ""]
+    # A designer knows the book by its headings, not by the manuscript's
+    # file names or a candidate's code: a picture is named for the heading
+    # it sits under, and a figure for its plain name.
     seen: dict[str, str] = {}
+    used: Counter[str] = Counter()
     for n, p in enumerate(pictures, start=1):
         if p["file"] in seen:
             arc = seen[p["file"]]
         else:
-            arc = f"{n:0{width}d}-{p['file']}"
+            slug = re.sub(r"[^a-z0-9]+", "-", p["heading"].lower()).strip("-") \
+                or "picture"
+            used[slug] += 1
+            if used[slug] > 1:
+                slug += f"-{used[slug]}"
+            arc = f"{n:0{width}d}-{slug}{p['path'].suffix.lower()}"
             seen[p["file"]] = arc
             entries.append((p["path"], arc))
+        names = [c.strip() for c in p["cast"].split(",") if c.strip()]
+        for cid in names:
+            figures.setdefault(cid, []).append(n)
         lines += [f"## {n}. {p['heading']}", "", f"- File: `{arc}`",
-                  f"- In: {p['page']}",
                   f"- Size in pixels: {_pixels(p['path'])}"]
         if p["caption"]:
             lines.append(f"- Caption printed under it: {p['caption']}")
-        if p["cast"]:
-            lines.append(f"- Recurring figures in it: {p['cast']}")
+        if names:
+            lines.append("- Recurring figures in it: "
+                         + ", ".join(_figure(c) for c in names))
         lines.append("")
         if p["description"]:
             lines += ["What it was meant to show:", "",
                       f"> {p['description']}", ""]
+    if figures:
+        lines += ["## Recurring figures", "",
+                  "A figure that appears in more than one picture should "
+                  "look the same in each.", ""]
+        for cid, where in figures.items():
+            line = (f"- **{_figure(cid)}**: picture"
+                    f"{'s' if len(where) > 1 else ''} "
+                    + ", ".join(str(n) for n in where))
+            about = (cast.get(cid) or {}).get("prompt") or ""
+            lines.append(line + (f". {about}" if about else ""))
+        lines.append("")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(f"{folder}/contents.md", "\n".join(lines).rstrip() + "\n")
         for path, arc in entries:
