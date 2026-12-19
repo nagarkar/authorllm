@@ -12,4 +12,4 @@ Purpose: cut words that do no work, inside sentences whose content is settled.
 
 Prefer cutting to rewriting. Keep the sentence's order. Never cut a qualifier, hedge, linking word, step, bridging clause, example or story.
 
-Leaves: repetition (`repetition`), plain wording (`plain-reader`).
+Leaves: repetition (`repetition`), plain wording (`plain-reader`), invented contrasts and announcements (`machine-habits`).
