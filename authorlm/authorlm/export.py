@@ -800,7 +800,7 @@ def publish_pages(manuscript: dict, variant: str,
                     # `size:` is the picture's width in an ebook, as a
                     # share of the page width: the one measure every
                     # reading system honours, Kindle included.
-                    if fmt == "epub" and tag.get("bad_size"):
+                    if fmt == "epub" and tag.get("bad_size") is not None:
                         warnings.append(
                             f"{name}: picture size '{tag['bad_size']}' is "
                             "not a share of the page width from 10% to "

@@ -240,6 +240,14 @@ def main() -> int:
         check("a rewritten tag keeps its size",
               parse_tag(_tag_line("A clay lamp…", "a-lamp.md", None, None, None,
                                   None, "A lamp.", "60%"))["size"] == "60%")
+        for written in ("huge", "60", ""):
+            again = parse_tag(_tag_line("A clay lamp…", "a-lamp.md", None, None, None, None, None,
+                                        parse_tag(f"[Illustration: A lamp | size: {written}]")["size_text"]))
+            check(f"a rewritten tag keeps a size written as '{written}', readable or not",
+                  again["size_text"] == written and again["ref"] == "a-lamp.md", again)
+        check("a tag with no size gains none in a rewrite",
+              "size" not in _tag_line("A lamp…", "a-lamp.md", None, None, None, None, None,
+                                      worded["size_text"]))
         check("a rewritten tag keeps its alt words",
               parse_tag(_tag_line("A clay lamp…", "a-lamp.md", None, None, ["ego"],
                                   None, worded["alt"]))["alt"] == worded["alt"])
@@ -285,6 +293,11 @@ def main() -> int:
         code, out = run(w + ["export", "epub", "--chapters", "title,one"])
         check("a size that cannot be read is named, and the picture is set full width",
               code == 0 and "picture size 'huge'" in out and "width" not in img(), (out, img()))
+        (ms / "one.md").write_text(one_before.replace(
+            "⇢ a-lamp.md]", "⇢ a-lamp.md | size: ]"), encoding="utf-8")
+        code, out = run(w + ["export", "epub", "--chapters", "title,one"])
+        check("a size left empty is named too",
+              code == 0 and "picture size ''" in out and "width" not in img(), (out, img()))
         (ms / "one.md").write_text(one_before, encoding="utf-8")
         run(w + ["export", "epub", "--chapters", "title,one"])
 

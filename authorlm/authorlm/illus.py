@@ -119,7 +119,7 @@ def parse_tag(line: str) -> dict | None:
     if not m or not line.strip().startswith("["):
         return None
     body = m.group("body")
-    caption = cast_id = prior = alt = size = bad_size = None
+    caption = cast_id = prior = alt = size = bad_size = size_text = None
     cast: list[str] = []
     options = list(_OPTION.finditer(body))
     for i, om in enumerate(options):
@@ -137,6 +137,10 @@ def parse_tag(line: str) -> dict | None:
         elif key == "alt":
             alt = value or None
         elif key == "size":
+            # `size_text` is the value as the author wrote it, kept so a
+            # rewrite of the tag never changes or drops it; `bad_size` is
+            # that text when it cannot be read (empty included).
+            size_text = value
             size = picture_size(value)
             bad_size = None if size else value
     if options:
@@ -153,7 +157,7 @@ def parse_tag(line: str) -> dict | None:
     return {"prompt": prompt, "caption": caption, "ref": ref,
             "malformed_ref": malformed_ref, "cast_id": cast_id,
             "cast": cast, "prior": prior, "alt": alt, "size": size,
-            "bad_size": bad_size}
+            "bad_size": bad_size, "size_text": size_text}
 
 
 # Preview embeds in prompt files: `![](../<candidate>)` lines at the end
@@ -399,8 +403,8 @@ def _tag_line(excerpt: str, ref: str | None, caption: str | None,
         body += f" | prior: {prior}"
     if alt:
         body += f" | alt: {alt}"
-    if size:
-        body += f" | size: {size}"
+    if size is not None:
+        body += f" | size: {size}".rstrip()
     return f"[Illustration: {body}]"
 
 
@@ -437,7 +441,7 @@ def externalize(root: Path, slot: dict) -> dict:
     lines[slot["line"] - 1] = _tag_line(
         _excerpt_of(slot["prompt"]), name, slot.get("caption"),
         slot.get("cast_id"), slot.get("cast"), slot.get("prior"),
-        slot.get("alt"), slot.get("size"))
+        slot.get("alt"), slot.get("size_text"))
     path.write_text("\n".join(lines), encoding="utf-8")
     return {"file": slot["file"], "ref": name,
             "desc_hash": slot["desc_hash"]}
@@ -559,7 +563,7 @@ def maintain_excerpts(root: Path) -> list[dict]:
                 lines[i] = _tag_line(expected, tag["ref"], tag["caption"],
                                      tag.get("cast_id"), tag.get("cast"),
                                      tag.get("prior"), tag.get("alt"),
-                                     tag.get("size"))
+                                     tag.get("size_text"))
                 changed = True
         if changed:
             path.write_text("\n".join(lines), encoding="utf-8")
