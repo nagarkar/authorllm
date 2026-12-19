@@ -772,11 +772,13 @@ def publish_pages(manuscript: dict, variant: str,
                 else:
                     caption = tag.get("caption") or ""
                     # A caption is the picture's alt text already; without
-                    # one an ebook says the description's first sentence.
+                    # one an ebook says the tag's `alt:` words, whole, or
+                    # failing those the description's first sentence.
                     alt = ""
                     if fmt == "epub" and not caption:
-                        alt = alt_attribute(described.get(tag.get("ref") or "")
-                                            or tag["prompt"])
+                        alt = alt_attribute(
+                            tag.get("alt") or described.get(tag.get("ref") or "")
+                            or tag["prompt"], whole=bool(tag.get("alt")))
                     lines.append(f"![{caption}]({ILLUS_DIR}/{target}){alt}")
             text = normalize_markdown("\n".join(lines)).rstrip("\n")
         if text:
@@ -1309,6 +1311,7 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         if fmt == "epub":
             epub_finish.link_notes_back(out_path)
             epub_finish.add_landmarks(out_path)
+            epub_finish.plain_headings_as_text(out_path)
         styles = None
         if sheet:
             styles = {**pubfmt.docx_format(sheet), **(parsed_format or {})}

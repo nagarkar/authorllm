@@ -57,16 +57,18 @@ _SHAPE_ONLY = re.compile(
 COVER_LIMIT = 1_000_000
 
 
-def alt_attribute(description: str) -> str:
+def alt_attribute(description: str, whole: bool = False) -> str:
     """` {alt="…"}` for a picture line: the description's first sentence,
-    cut at a word if it runs long; empty when there is nothing to say."""
+    cut at a word if it runs long; empty when there is nothing to say.
+    `whole` keeps every sentence: the author wrote these words for the
+    screen reader."""
     words = " ".join((description or "").split())
     if not words:
         return ""
     sentences = re.split(r"(?<=[.!?])\s", words)
-    first = next((s for s in sentences if not _SHAPE_ONLY.match(s)),
-                 sentences[0])
-    if len(first) > ALT_LIMIT:
+    first = words if whole else next(
+        (s for s in sentences if not _SHAPE_ONLY.match(s)), sentences[0])
+    if not whole and len(first) > ALT_LIMIT:
         first = first[:ALT_LIMIT].rsplit(" ", 1)[0].rstrip(",;:") + "…"
     first = first.replace("\\", "").replace('"', "'")
     return f'{{alt="{first}"}}'
@@ -185,6 +187,22 @@ def link_notes_back(epub: Path) -> int:
     if not _rewrite(epub, lambda name, page: _NOTE.sub(back, page)):
         return 0
     return count
+
+
+_PLAIN_HEADING = re.compile(
+    r'<h1(?P<attrs>[^>]*\bauthorlm-heading-plain\b[^>]*)>(?P<body>.*?)</h1>',
+    re.S)
+
+
+def plain_headings_as_text(epub: Path) -> bool:
+    """A heading the book sets as an ordinary paragraph becomes one in the
+    built file. A reader such as Kindle spreads a heading's words evenly
+    over its lines whatever the stylesheet says, so a sentence left as a
+    heading breaks early ("This is the end of Seven More / Sermons to the
+    Dead."). Runs after the contents list is made, so that still names
+    the page."""
+    return _rewrite(Path(epub), lambda name, page: _PLAIN_HEADING.sub(
+        lambda m: f'<p{m.group("attrs")}>{m.group("body")}</p>', page))
 
 
 def _rewrite(epub: Path, change) -> bool:

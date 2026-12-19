@@ -187,6 +187,18 @@ def main() -> int:
               == '{alt="A stone niche with a lamp."}'
               and alt_attribute("A tall ladder standing free.")
               == '{alt="A tall ladder standing free."}')
+        from authorlm.illus import _tag_line, parse_tag
+        worded = parse_tag("[Illustration: A clay lamp… ⇢ a-lamp.md | cast: ego "
+                           "| alt: A lamp burns in a niche. A statue lies broken below.]")
+        check("a tag's alt words are read whole, beside its other options",
+              worded["alt"] == "A lamp burns in a niche. A statue lies broken below."
+              and worded["cast"] == ["ego"] and worded["ref"] == "a-lamp.md", worded)
+        check("the author's alt words go to the screen reader entire",
+              alt_attribute(worded["alt"], whole=True)
+              == '{alt="A lamp burns in a niche. A statue lies broken below."}')
+        check("a rewritten tag keeps its alt words",
+              parse_tag(_tag_line("A clay lamp…", "a-lamp.md", None, None, ["ego"],
+                                  None, worded["alt"]))["alt"] == worded["alt"])
         check("the manuscript's own picture is untouched",
               (plates / "a-lamp-0000-0000-01.png").is_file())
         check("the book is smaller than its picture file",
@@ -284,11 +296,12 @@ def main() -> int:
                             whole) is not None, whole[:600])
         check("a dedication stands alone: no epigraph class on it",
               "authorlm-epigraph-page" not in whole)
-        check("the closing line carries the plain class",
-              re.search(r'<h1[^>]*authorlm-heading-plain', whole) is not None)
+        check("the closing line is an ordinary paragraph with the plain class, no heading",
+              re.search(r'<p[^>]*authorlm-heading-plain', whole) is not None
+              and re.search(r'<h1[^>]*authorlm-heading-plain', whole) is None)
         check("the stylesheet hides the one and sets the other as text",
               "h1.authorlm-heading-hidden" in b["css"]
-              and "h1.authorlm-heading-plain" in b["css"], b["css"][-400:])
+              and ".authorlm-heading-plain" in b["css"], b["css"][-400:])
         check("the contents list still names the hidden pages",
               "Copyright" in b["nav"] and "Dedication" in b["nav"], b["nav"])
         (ms / "epigraph.md").write_text(
