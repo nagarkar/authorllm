@@ -20,13 +20,12 @@ went out in, `PROOF_FORMAT` (Times New Roman 12, double-spaced). Every
 docx option still applies: `--format` keys replace it key by key,
 `--publishing-format` replaces it whole, `--watermark` names the reader.
 
-The style sheet is measured from the text, with no model call: nothing
-here costs money. It has two halves. The author's own notes come first,
-from `_exports/style-sheet.md` when the manuscript has one (the author
-writes that file; this module never does). What the text itself shows
-follows: words set with a capital inside a sentence (and whether the same
+The style sheet costs nothing: no model call. When the manuscript has the
+author's own notes, `_exports/style-sheet.md` (the author writes that
+file; this module never does), the style sheet is those notes alone. With
+no notes it is measured from the text: words set with a capital inside a sentence (and whether the same
 word also appears without one), hyphenated compounds, old forms of words,
-and how the text punctuates. A proofreader reads the measured half as
+and how the text punctuates. A proofreader reads those counts as
 "this is how the book does it throughout", and queries a departure
 instead of correcting the book to their own habit.
 """
@@ -174,6 +173,22 @@ def selection_pictures(manuscript: dict, pages) -> list[dict]:
     return out
 
 
+def _as_docx(markdown: str) -> bytes | None:
+    """The markdown as a Word file, or None without pandoc."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    if shutil.which("pandoc") is None:
+        return None
+    with tempfile.TemporaryDirectory(prefix="authorlm-contents-") as tmp:
+        out = Path(tmp) / "contents.docx"
+        done = subprocess.run(
+            ["pandoc", "--from", "markdown", "--to", "docx", "-o", str(out)],
+            input=markdown, capture_output=True, text=True)
+        return out.read_bytes() if done.returncode == 0 and out.exists() else None
+
+
 def export_graphics(manuscript: dict, only: list[str] | None = None,
                     file: str | None = None,
                     added: list[AddedPage] | None = None) -> dict:
@@ -270,8 +285,14 @@ def export_graphics(manuscript: dict, only: list[str] | None = None,
             about = (cast.get(cid) or {}).get("prompt") or ""
             lines.append(line + (f". {about}" if about else ""))
         lines.append("")
+    contents = "\n".join(lines).rstrip() + "\n"
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(f"{folder}/contents.md", "\n".join(lines).rstrip() + "\n")
+        z.writestr(f"{folder}/contents.md", contents)
+        # The same page as a Word file: a designer's computer, and Google
+        # Drive's preview, open that; neither shows a .md file.
+        word = _as_docx(contents)
+        if word:
+            z.writestr(f"{folder}/contents.docx", word)
         for path, arc in entries:
             # Pictures are compressed already; storing them keeps it quick.
             z.write(path, f"{folder}/{arc}", zipfile.ZIP_STORED)
@@ -371,21 +392,21 @@ def style_sheet(manuscript: dict, pages, notes: str = "") -> str:
     settings = load_settings(manuscript)
     title = settings["title"] or manuscript["name"]
     author = (manuscript.get("author") or "").strip()
-    found = measure(pages)
-    p = found["punctuation"]
     lines = [f"# Style sheet: {title}", ""]
     if author:
         lines += [f"By {author}.", ""]
+    if notes.strip():
+        # The author has said what the proofreader needs to know: the sheet
+        # is those notes and nothing more (owner: the measured lists made it
+        # "overly detailed"). The counts below are for a book with no notes.
+        return "\n".join(lines + [notes.strip()]).rstrip() + "\n"
+    found = measure(pages)
+    p = found["punctuation"]
     lines += [f"For the proofreading copy of {len(pages)} section(s), about "
               f"{round(found['words'], -2):,} words:", ""]
     lines += [f"- {_plain(page.title)}" for page in pages]
     lines += ["", "## What is asked", ""]
-    notes = notes.strip()
-    if notes:
-        # The author's file carries its own headings; keep them under this one.
-        lines += [re.sub(r"(?m)^#(?=#*\s)", "###", notes), ""]
-    else:
-        lines += [DEFAULT_ASK, ""]
+    lines += [DEFAULT_ASK, ""]
     lines += ["## How this text does things", "",
               "Measured from the text. Where it does one thing throughout, "
               "that is the book's style; please query a departure from it "

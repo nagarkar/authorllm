@@ -6834,6 +6834,9 @@ def cmd_export(args):
     if args.action in ("graphics", "proofread"):
         _export_for_service(args, db, manuscript)
         return
+    if args.action == "preflight":
+        _export_preflight(args, db, manuscript)
+        return
 
     import tempfile
 
@@ -6843,6 +6846,61 @@ def cmd_export(args):
     with tempfile.TemporaryDirectory(prefix="authorlm-doc-") as build:
         _export_build(args, db, manuscript,
                       Path(build) if args.as_doc else None)
+
+
+def _export_preflight(args, db, manuscript: dict) -> None:
+    """export preflight: the checks on a book before it is published
+    (preflight.py). One line per check; exit 1 on any problem."""
+    from . import export as ex
+    from . import preflight
+
+    for flag, given in (("--as-of", args.as_of), ("--upload", args.upload),
+                        ("--watermark", args.watermark),
+                        ("--notice", args.notice), ("--format", args.format),
+                        ("--publishing-format", args.publishing_format),
+                        ("--print-ready", args.print_ready),
+                        ("--profile", args.profile),
+                        ("--variant", args.variant)):
+        if given:
+            raise SystemExit(ui.yellow(
+                f"{flag} does not go with export preflight: it checks the "
+                "ebook as it would be sold"))
+    doc_state = None
+    try:
+        from . import gdocs
+        config = _load_config(args)
+        service = gdocs.get_service(config, args.workspace, interactive=False)
+        docs_service = gdocs.get_docs_service(config, args.workspace,
+                                              interactive=False)
+
+        def doc_state(name: str) -> str:
+            return gdocs.doc_three_way(db, manuscript, name, service,
+                                       docs_service)["state"]
+    except Exception:  # noqa: BLE001 - no sign-in, no network: say so below
+        doc_state = None
+    chapters = [c for part in (args.chapters or [])
+                for c in part.split(",") if c.strip()]
+    try:
+        added = [ex.parse_page(p) for p in args.page or []]
+    except ValueError as err:
+        raise SystemExit(ui.yellow(f"export failed: {err}"))
+    result = preflight.run(db, manuscript, only=chapters or None,
+                           file=args.file, added=added, doc_state=doc_state)
+    if result["files"]:
+        print(ui.dim(f"Checked: {', '.join(result['files'])}"))
+    paint = {preflight.OK: ui.green, preflight.PROBLEM: ui.yellow,
+             preflight.NOT_CHECKED: ui.dim}
+    for check in result["checks"]:
+        print(f"{check.name}: " + paint[check.state](check.state))
+        for line in check.detail:
+            print(f"  {line}")
+    problems = sum(c.state == preflight.PROBLEM for c in result["checks"])
+    skipped = sum(c.state == preflight.NOT_CHECKED for c in result["checks"])
+    if result["epub"]:
+        print(ui.dim(f"Built: {result['epub']}"))
+    print(f"{problems} problem(s), {skipped} not checked.")
+    if result["failed"]:
+        raise SystemExit(1)
 
 
 def _export_for_service(args, db, manuscript: dict) -> None:
@@ -12109,6 +12167,10 @@ def build_parser() -> argparse.ArgumentParser:
                "--page _drafts/note.md:after=title \\\n"
                "      --watermark 'Review copy for X' --upload --as-doc   "
                "one part, with a page the book does not have\n"
+               "  export preflight --chapters a,b    the checks before "
+               "publishing: builds the ebook of that part and\n"
+               "      reports each check as ok, problem or not checked; "
+               "exit 1 on any problem\n"
                "  export graphics --chapters a,b     a zip for a designer: the "
                "cover and each picture of that part at\n"
                "      full size, with a description of each\n"
@@ -12123,7 +12185,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("action",
                    choices=["show", "set", "check", "md", "docx", "epub",
                             "pdf", "teleprompter", "doc-template",
-                            "graphics", "proofread"])
+                            "graphics", "proofread", "preflight"])
     p.add_argument("key", nargs="?", help="setting name (set)")
     p.add_argument("value", nargs="?", help="setting value (set)")
     p.add_argument("--variant", choices=["images", "slots", "stripped"],

@@ -91,7 +91,7 @@ def main() -> int:
             lamp = z.read("The Whole Book - graphics/01-sermon-one.png")
         check("the cover and each picture, numbered in reading order",
               names == ["00-cover.jpg", "01-sermon-one.png",
-                        "02-sermon-two.png", "contents.md"], names)
+                        "02-sermon-two.png", "contents.docx", "contents.md"], names)
         check("a picture is the stored file, untouched",
               lamp == (plates / "a-lamp-0000-0000-01.png").read_bytes())
         check("the contents page says where each picture sits and its size",
@@ -112,7 +112,7 @@ def main() -> int:
             names = sorted(n.split("/", 1)[1] for n in z.namelist())
         check("only that part's pictures, with the cover",
               names == ["00-cover.jpg", "01-sermon-two.png",
-                        "contents.md"], names)
+                        "contents.docx", "contents.md"], names)
         code, out = run(w + ["export", "graphics", "--watermark", "X"])
         check("a docx option is turned away by name",
               code != 0 and "--watermark does not go with export graphics" in out, out)
@@ -163,9 +163,10 @@ def main() -> int:
               and 'w:line="480"' in st, st[:400])
         md = (exports / "The Whole Book - one - For P. Reader - style sheet.md"
               ).read_text(encoding="utf-8")
-        check("the author's notes stand first, under 'What is asked'",
-              "### Capitals" in md and "The Dead with a capital are this book's." in md
-              and "Please mark typographical errors" not in md, md)
+        check("with the author's notes, the sheet is those notes alone",
+              "# Capitals" in md and "The Dead with a capital are this book's." in md
+              and "Please mark typographical errors" not in md
+              and "How this text does things" not in md, md)
         check("the notes file itself is untouched",
               (exports / "style-sheet.md").read_text(encoding="utf-8").startswith("# Capitals"))
         code, out = run(w + ["export", "proofread", "--chapters", "one",
