@@ -2936,6 +2936,22 @@ audiobook folds it into the previous chapter. Use it to split a long essay into
 one file per section for editing (each new file starts with its existing `##`
 heading) without changing the printed book or the audio chapters.
 
+**Contents list of an ebook.** `authorlm export set contents_show_subheadings
+false` (`_exports/settings.toml`; default `true`) makes `export epub` list only
+level-1 headings, on the contents page and in the reading device's own menu:
+one entry per chapter, none for the headings inside it. A file that holds
+several level-1 headings (seven sermons in one file) keeps an entry for each.
+The headings stay in the text. Epub only.
+
+**A picture's size in an ebook.** `| size: 60%` in an `[Illustration: …]` tag
+(beside `caption:`, `cast:`, `alt:`) sets the picture's width in `export epub`
+to that share of the page width (10% to 100%; without it, full width). Width is
+used, not height, because Kindle honours a percentage width and ignores the
+viewport-height limit in `publication/epub.css`. Use it to keep a picture and
+the short text under it on one page. A value that cannot be read is named in
+the export's warnings and the picture is set full width. Other formats ignore
+it.
+
 **Review notice.** `export pdf --notice "…"` adds a recipient line (e.g.
 "provided
 to X solely for …") in bold on the notice page and in every footer, beside the

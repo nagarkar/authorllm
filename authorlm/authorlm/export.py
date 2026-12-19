@@ -491,6 +491,11 @@ SETTINGS_KEYS = {
                          "from 'publication/formats', e.g. resume): docx "
                          "and pdf exports use it without the flag, and doc "
                          "push sets each Doc tab in it; empty = none",
+    "contents_show_subheadings": "true | false: whether an ebook's "
+                                 "contents list (the contents page and "
+                                 "the reading device's own menu) names the "
+                                 "headings inside a chapter; false lists "
+                                 "level-1 headings only; default true",
     "doc_template": "id of the Google Doc whose blank tabs carry the page "
                     "number and the diagonal mark of a watermarked Google "
                     "Doc export; 'export doc-template' makes it; empty = "
@@ -504,7 +509,15 @@ _SETTINGS_DEFAULTS = {"title": "", "variant": "images",
                       "pdf_font": "", "pdf_mathfont": "STIX Two Math",
                       "continuation_level": "", "contact": "",
                       "surname": "", "short_title": "",
-                      "doc_template": "", "publishing_format": ""}
+                      "doc_template": "", "publishing_format": "",
+                      "contents_show_subheadings": "true"}
+
+
+def contents_show_subheadings(manuscript: dict) -> bool:
+    """Whether an ebook's contents list names the headings inside a
+    chapter (the manuscript's contents_show_subheadings setting)."""
+    return str(load_settings(manuscript)[
+        "contents_show_subheadings"]).strip().lower() != "false"
 
 
 def continuation_level(manuscript: dict) -> int | None:
@@ -548,6 +561,11 @@ def set_setting(manuscript: dict, key: str, value: str) -> dict:
             "", "1", "2", "3", "4", "5", "6"):
         raise ValueError("continuation_level must be a heading level "
                          "1-6, or empty to turn it off")
+    if key == "contents_show_subheadings":
+        value = value.strip().lower()
+        if value not in ("true", "false"):
+            raise ValueError("contents_show_subheadings must be true or "
+                             "false")
     if key == "publishing_format" and value.strip():
         from . import publishing_format as pubfmt
         value = pubfmt.load(value.strip().lower())["name"]
@@ -779,6 +797,19 @@ def publish_pages(manuscript: dict, variant: str,
                         alt = alt_attribute(
                             tag.get("alt") or described.get(tag.get("ref") or "")
                             or tag["prompt"], whole=bool(tag.get("alt")))
+                    # `size:` is the picture's width in an ebook, as a
+                    # share of the page width: the one measure every
+                    # reading system honours, Kindle included.
+                    if fmt == "epub" and tag.get("bad_size"):
+                        warnings.append(
+                            f"{name}: picture size '{tag['bad_size']}' is "
+                            "not a share of the page width from 10% to "
+                            "100% (write 'size: 60%'); the picture is set "
+                            "full width")
+                    if fmt == "epub" and tag.get("size"):
+                        width = f"width={tag['size']}"
+                        alt = (f"{alt[:-1]} {width}}}" if alt
+                               else f"{{{width}}}")
                     lines.append(f"![{caption}]({ILLUS_DIR}/{target}){alt}")
             text = normalize_markdown("\n".join(lines)).rstrip("\n")
         if text:
@@ -1286,6 +1317,10 @@ def export_published(db: Database, manuscript: dict, fmt: str,
         if (settings.get("description") or "").strip():
             command += ["--metadata",
                         f"description={settings['description'].strip()}"]
+        if not contents_show_subheadings(manuscript):
+            # One entry per level-1 heading, on the contents page and in
+            # the device's menu alike (pandoc writes both from this).
+            command += ["--toc-depth=1"]
         if sheet:
             command += ["--css", str(format_tex)]
         if any(page.name == "title.md" for page in pages):

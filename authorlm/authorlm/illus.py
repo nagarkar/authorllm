@@ -6,6 +6,7 @@ A slot is declared in prose as a single-line paragraph:
     [Illustration: prompt text]
     [Illustration: prompt text | caption: reader-facing caption]
     [Illustration: prompt text | alt: what a screen reader says]
+    [Illustration: prompt text | size: 60%]
 
 The tag IS the spec — plain prose that survives every push/pull and is
 never consumed or replaced. Rendered candidates live in _illustrations/
@@ -74,11 +75,20 @@ _TAG = re.compile(r"\[Illustration:\s*(?P<body>.+?)\]\s*$", re.IGNORECASE)
 # or a stage plate, `| cast: a, b, c` names the plates a render attaches
 # (one to three), `| prior: <slug>` names one plate to follow for stage
 # and composition; `| alt: …` is what an ebook says of the picture to a
-# screen reader, in place of the description's first sentence.
+# screen reader, in place of the description's first sentence;
+# `| size: 60%` is the picture's width in an ebook as a share of the page
+# width (10% to 100%; without it the picture takes the full width).
 # Order-independent; each value runs to the next option.
 _OPTION = re.compile(
-    r"\s*\|\s*(?P<key>caption|cast-id|cast|prior|alt)\s*:\s*", re.IGNORECASE)
+    r"\s*\|\s*(?P<key>caption|cast-id|cast|prior|alt|size)\s*:\s*", re.IGNORECASE)
 CAST_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+def picture_size(value: str) -> str | None:
+    """A tag's `size:` value as a width, `60%`: a whole number from 10 to
+    100, with or without the sign. None when it is anything else."""
+    m = re.fullmatch(r"(\d{2,3})\s*%?", (value or "").strip())
+    return f"{int(m.group(1))}%" if m and 10 <= int(m.group(1)) <= 100 else None
 
 
 _REF = re.compile(r"\s*⇢\s*(?P<ref>[\w.-]+\.md)\s*$")
@@ -109,7 +119,7 @@ def parse_tag(line: str) -> dict | None:
     if not m or not line.strip().startswith("["):
         return None
     body = m.group("body")
-    caption = cast_id = prior = alt = None
+    caption = cast_id = prior = alt = size = bad_size = None
     cast: list[str] = []
     options = list(_OPTION.finditer(body))
     for i, om in enumerate(options):
@@ -126,6 +136,9 @@ def parse_tag(line: str) -> dict | None:
             prior = value.lower() or None
         elif key == "alt":
             alt = value or None
+        elif key == "size":
+            size = picture_size(value)
+            bad_size = None if size else value
     if options:
         body = body[: options[0].start()]
     ref = None
@@ -139,7 +152,8 @@ def parse_tag(line: str) -> dict | None:
         return None
     return {"prompt": prompt, "caption": caption, "ref": ref,
             "malformed_ref": malformed_ref, "cast_id": cast_id,
-            "cast": cast, "prior": prior, "alt": alt}
+            "cast": cast, "prior": prior, "alt": alt, "size": size,
+            "bad_size": bad_size}
 
 
 # Preview embeds in prompt files: `![](../<candidate>)` lines at the end
@@ -372,7 +386,8 @@ def _excerpt_of(full: str, words: int = 8) -> str:
 
 def _tag_line(excerpt: str, ref: str | None, caption: str | None,
               cast_id: str | None = None, cast: list[str] | None = None,
-              prior: str | None = None, alt: str | None = None) -> str:
+              prior: str | None = None, alt: str | None = None,
+              size: str | None = None) -> str:
     body = excerpt + (f" ⇢ {ref}" if ref else "")
     if caption:
         body += f" | caption: {caption}"
@@ -384,6 +399,8 @@ def _tag_line(excerpt: str, ref: str | None, caption: str | None,
         body += f" | prior: {prior}"
     if alt:
         body += f" | alt: {alt}"
+    if size:
+        body += f" | size: {size}"
     return f"[Illustration: {body}]"
 
 
@@ -420,7 +437,7 @@ def externalize(root: Path, slot: dict) -> dict:
     lines[slot["line"] - 1] = _tag_line(
         _excerpt_of(slot["prompt"]), name, slot.get("caption"),
         slot.get("cast_id"), slot.get("cast"), slot.get("prior"),
-        slot.get("alt"))
+        slot.get("alt"), slot.get("size"))
     path.write_text("\n".join(lines), encoding="utf-8")
     return {"file": slot["file"], "ref": name,
             "desc_hash": slot["desc_hash"]}
@@ -541,7 +558,8 @@ def maintain_excerpts(root: Path) -> list[dict]:
                                "discarded_edit": bool(tag["prompt"])})
                 lines[i] = _tag_line(expected, tag["ref"], tag["caption"],
                                      tag.get("cast_id"), tag.get("cast"),
-                                     tag.get("prior"), tag.get("alt"))
+                                     tag.get("prior"), tag.get("alt"),
+                                     tag.get("size"))
                 changed = True
         if changed:
             path.write_text("\n".join(lines), encoding="utf-8")
