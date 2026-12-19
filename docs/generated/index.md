@@ -536,6 +536,12 @@ Illustration placement pipeline — spot-finding, staging, triage (docs/illustra
 
 The plan: what should be written, and where does it belong?
 
+## `authorlm.preflight`
+
+`authorlm/authorlm/preflight.py`
+
+Preflight: the checks on a book before it is published.
+
 ## `authorlm.prompt_registry`
 
 `authorlm/authorlm/prompt_registry.py`
@@ -1679,6 +1685,12 @@ Hermetic tests: pdf2md must not treat margin stamps as a text layer.
 `authorlm/tests/test_peel_embed_suffix.py`
 
 `revisions.peel_embed_suffix` keeps illustration settle from raising false "text drifted" when an embed line is glued under its `[Illustration: …]` tag.
+
+## `tests.test_preflight`
+
+`authorlm/tests/test_preflight.py`
+
+`export preflight` (`authorlm/preflight.py`): the checks on a book before it is published.
 
 ## `tests.test_preview_voice_stamp`
 

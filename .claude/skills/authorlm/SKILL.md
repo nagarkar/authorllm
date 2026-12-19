@@ -3048,6 +3048,18 @@ Google's own markers) is printed as a warning. Never build tabs by hand.
   author's word; the comments stay on the file without their passages, so the
   next re-export stops again.
 
+**Before anything is published: preflight.** Run
+`authorlm export preflight -m <manuscript> [--chapters …]` on exactly the
+selection being published, and show the author its report, before a build is
+handed over as final. It builds the ebook and reports each check as `ok`,
+`problem` or `not checked` (exit 1 on any problem): each file matches its Doc
+tab; tags and math; notes (every mark has its note, every note used once); the
+build's warnings; epubcheck; no editor's mark on a reader's page; title,
+author, publisher, language, rights and cover; every chapter heading in the
+contents list; no word spelled two ways. `not checked` is never a pass: say
+what was not checked and why. It calls no model. Checks that need judgment
+(facts, references, a proofread) are separate work, asked for by the author.
+
 **For a designer or a proofreader.** `authorlm export graphics` and
 `authorlm export proofread` take the same selection flags as the other exports
 (`--chapters`, `--file`, `--page`, or the whole book) and write into
@@ -3056,15 +3068,17 @@ for download. Neither calls a model.
 
 - `export graphics`: one zip, `<title> - graphics.zip`: the cover and every
   picture the selection prints, at its stored size, numbered in reading
-  order, with `contents.md` (place, pixel size, caption, description).
+  order, with `contents.md` and the same page as `contents.docx` (heading, pixel
+  size, caption, description, recurring figures).
 - `export proofread`: `<title> - proofreading copy.docx` and
   `<title> - style sheet.docx`. The copy is Times New Roman 12, double-spaced
   (the format the Parables review copy went out in); `--format` replaces keys
   of it, `--publishing-format` replaces it whole, `--watermark` names the
-  reader. The style sheet opens with the author's notes from
+  reader. The style sheet is the author's notes from
   `_exports/style-sheet.md` when that file exists (the author writes it; never
-  write or edit it unasked) and then lists what the text shows: capitalised
-  terms, old forms, hyphenated compounds, punctuation habits.
+  write or edit it unasked), and nothing more. With no notes it lists what the
+  text shows: capitalised terms, old forms, hyphenated compounds, punctuation
+  habits.
 
 **Teleprompter (2026-10-19).** "Export to teleprompter" means
 `authorlm export teleprompter --file <file> -m <manuscript> [--upload]`: the
