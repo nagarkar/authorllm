@@ -19,6 +19,7 @@ order = [
   "figures",
   "plain-reader",
   "repetition",
+  "machine-habits",
   "concision",
   "audio-friendly",
   "copyedit",
@@ -56,6 +57,10 @@ default = "ticked"
 [pass.repetition]
 stage = "line"
 default = "ticked"
+
+[pass.machine-habits]
+stage = "line"
+default = "unticked"
 
 [pass.concision]
 stage = "line"
