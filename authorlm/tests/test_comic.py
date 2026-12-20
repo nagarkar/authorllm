@@ -491,6 +491,44 @@ def edits_keep_the_strip_whole(root: Path) -> None:
             pass
         check("a failed export leaves the last good panel images alone",
               (ms / "_illustrations" / f"{stem}-export-panel-4.png").exists())
+        # A stop finding with a still-fresh export must name the hold-back,
+        # not crash on a missing 'message' key (check_strip uses 'text').
+        rows = path.read_text(encoding="utf-8").split("\n")
+        i = next(j for j, r in enumerate(rows) if r.startswith("PADRE:"))
+        rows[i] = "PADRE: Write me at padre@example.com."
+        path.write_text("\n".join(rows), encoding="utf-8")
+        earlier = time.time() - 10
+        os.utime(path, (earlier, earlier))
+        try:
+            _call(ws, "publish", stem=stem)
+            check("publish holds back a stop finding with a clear reason", False)
+        except ValueError as e:
+            check("publish holds back a stop finding with a clear reason",
+                  "held back" in str(e) and "email" in str(e), e)
+        # Restore a publishable line, then change only the externalized
+        # prompt: that must mark the export stale (the .md mtime alone
+        # would not).
+        rows = path.read_text(encoding="utf-8").split("\n")
+        i = next(j for j, r in enumerate(rows) if "padre@example.com" in r)
+        rows[i] = "PADRE: May God soften your heart, friend."
+        path.write_text("\n".join(rows), encoding="utf-8")
+        os.utime(path, (earlier, earlier))
+        _call(ws, "setPanel", stem=stem, panel=0,
+              description="The Padre and the Herdsman talk at dusk.")
+        # Keep the .md older than the export so only the prompt file can
+        # mark the export stale.
+        row_png = ms / "_illustrations" / f"{stem}-export-row.png"
+        older = time.time() - 10
+        os.utime(row_png, (older, older))
+        check("editing What we see after export marks the export stale",
+              _call(ws, "strip", stem=stem)["exportsStale"])
+        try:
+            _call(ws, "publish", stem=stem)
+            check("publish declines when only a prompt file is newer", False)
+        except ValueError as e:
+            check("publish declines when only a prompt file is newer",
+                  "export again" in str(e), e)
+        _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
         plan = _call(ws, "publish", stem=stem)
         check("publish names exactly the strip's panels",
               sum("panel-" in f for f in plan["files"]) == 4, plan["files"])
