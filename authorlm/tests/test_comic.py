@@ -103,13 +103,34 @@ TAKES = {"takes": [
 ]}
 
 
+REVIEW = {"verdict": "Competent but generic.",
+          "findings": [{"where": "Take 1, panel 1", "text": "The Mullah has no payoff."}],
+          "recommendation": "Use the rewrite: the opponent makes a real case.",
+          "options": [{"name": "Restore the spine", "gives_up": "a busier last panel",
+                       "take": {"title": "Spine", "casting": "A = mullah; B = herdsman",
+                                "ending": "the Mullah sees it", "postText": "Whose book?",
+                                "panels": [{"description": "The Mullah and the Herdsman.",
+                                            "cast": ["mullah", "herdsman"],
+                                            "lines": [{"kind": "speech", "speaker": "MULLAH",
+                                                       "text": "Now his own book argues with him."}]}]}}]}
+
+
 class FakeEngine:
-    def __init__(self, replies):
+    """Answers draft and comment turns from `replies` in order, and review
+    turns (the review schema) from `reviews`, a stock review by default."""
+    def __init__(self, replies, reviews=None):
         self.replies = list(replies)
+        self.reviews = list(reviews) if reviews is not None else None
         self.sent = []
 
     def send(self, context, message):
         self.sent.append((context, message))
+        if context.get("reply_schema") is comic_page.REVIEW_SCHEMA:
+            if self.reviews is None:
+                return {**REVIEW, "options": []}
+            if not self.reviews:
+                raise RuntimeError("reviewer unavailable")
+            return self.reviews.pop(0)
         return self.replies.pop(0)
 
 
@@ -522,6 +543,58 @@ def comment_targets_must_be_named(root: Path) -> None:
         comic_page.RENDER = None
 
 
+def every_draft_is_reviewed(root: Path) -> None:
+    ws, db, manuscript, ms, site = _series(root, "review")
+    (ms / comic_page.BRIEF_FILE).write_text("Opponents must make a very strong real case.",
+                                            encoding="utf-8")
+    engine = FakeEngine([TAKES], reviews=[REVIEW, {**REVIEW, "options": []}])
+    comic_page.ENGINE_FACTORY = lambda: engine
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Reviewed", exchange=EXCHANGE)["stem"]
+        job = _call(ws, "draft", stem=stem)
+        check("a draft is reviewed as part of the same job",
+              job["state"] == "done" and job["result"]["review"] == "done"
+              and job["result"]["options"] == 1, job)
+        ctx, msg = engine.sent[-1]
+        check("the reviewer reads the brief, the laws, the exchange and every take",
+              ctx["reply_schema"] is comic_page.REVIEW_SCHEMA
+              and "Opponents must make a very strong real case." in ctx["standing"][0]
+              and "The Herdsman is direct." in "\n".join(ctx["standing"])
+              and "God only Allah" in msg and "TAKE 1" in msg and "TAKE 2" in msg, msg[:300])
+        model = _call(ws, "strip", stem=stem)
+        check("the review is kept in the strip file and shown",
+              "verdict: Competent but generic." in model["review"]
+              and "Take 1, panel 1: The Mullah has no payoff." in model["review"]
+              and "## Review" in (ms / f"{stem}.md").read_text(encoding="utf-8"), model["review"])
+        check("each rewrite becomes a take to pick, with what it gives up",
+              len(model["takes"]) == 3 and model["takes"][2]["name"] == "Take 3 · review: Spine"
+              and model["takes"][2]["note"] == "a busier last panel"
+              and model["takes"][2]["panels"][0]["lines"][0]["text"] == "Now his own book argues with him.",
+              model["takes"])
+        _call(ws, "pickTake", stem=stem, take=3)
+        model = _call(ws, "strip", stem=stem)
+        check("a review rewrite can be picked like any take; the takes' review goes with them",
+              model["panels"][0]["lines"][0]["speaker"] == "MULLAH" and model["review"] == ""
+              and model["post"] == "Whose book?", model)
+        job = _call(ws, "review", stem=stem)
+        ctx, msg = engine.sent[-1]
+        check("the picked strip can be reviewed on its own",
+              job["state"] == "done" and job["result"]["target"] == "strip"
+              and "THE PICKED STRIP" in msg and "Panel 1: The Mullah and the Herdsman." in msg
+              and "POST TEXT" in msg, (job, msg[-300:]))
+        engine.reviews = []
+        stem2 = _call(ws, "newStrip", title="Unreviewed", exchange=EXCHANGE)["stem"]
+        engine.replies = [TAKES]
+        job = _call(ws, "draft", stem=stem2)
+        check("a review that fails keeps the takes and says why",
+              job["state"] == "done" and job["result"]["takes"] == 2
+              and "reviewer unavailable" in job["result"]["review"], job)
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
 def alt_text_reads_like_a_description(root: Path) -> None:
     from types import SimpleNamespace as NS
     from authorlm import comic
@@ -565,6 +638,7 @@ def main() -> None:
                a_manuscript_without_series_is_left_alone, exchange_to_export,
                takes_are_replaced_not_stacked, a_failed_draft_is_reported,
                edits_keep_the_strip_whole, comment_targets_must_be_named,
+               every_draft_is_reviewed,
                alt_text_reads_like_a_description, server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)

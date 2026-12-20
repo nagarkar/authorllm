@@ -10332,8 +10332,17 @@ def cmd_comic(args):
     stem = p[0]
     if args.action == "draft":
         job = call("draft", stem=stem)
+        r = job["result"] or {}
         print(f"Draft {job['state']}" + (f": {job['error']}" if job["error"] else
-              f": {job['result']['takes']} takes written into {stem}.md"))
+              f": {r['takes']} takes written into {stem}.md; review "
+              + (f"added {r.get('options', 0)} rewrite take(s)" if r.get("review") == "done"
+                 else str(r.get("review")))))
+    elif args.action == "review":
+        job = call("review", stem=stem)
+        r = job["result"] or {}
+        print(f"Review {job['state']}" + (f": {job['error']}" if job["error"] else
+              f": the {r['target']} reviewed into {stem}.md (## Review), "
+              f"{r['options']} rewrite take(s) added"))
     elif args.action == "pick":
         out = call("pickTake", stem=stem, take=int(p[1]))
         print(f"Take {out['picked']} is the strip ({out['panels']} panels)")
@@ -12990,10 +12999,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "displaces several; edit --overrides '' clears it")
     p.set_defaults(func=cmd_style)
 
-    p = sub.add_parser("comic", help="comic strips: new, draft, pick, render, check, publish")
-    p.add_argument("action", choices=["list", "new", "draft", "pick", "render", "check", "publish"])
+    p = sub.add_parser("comic", help="comic strips: new, draft (and review), review, pick, render, check, publish")
+    p.add_argument("action", choices=["list", "new", "draft", "review", "pick", "render", "check", "publish"])
     p.add_argument("params", nargs="*",
-                   help='new: "<title>" <exchange file>; draft/check/publish: <stem>; '
+                   help='new: "<title>" <exchange file>; draft/review/check/publish: <stem>; '
                         "pick: <stem> <take number>; render: <stem> <panel number>")
     p.add_argument("--note", help="render: a one-off direction for this render only")
     p.add_argument("--count", type=int, default=2, help="render: candidates (default 2)")

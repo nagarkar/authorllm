@@ -14,10 +14,10 @@ import { S, boxesFor, drawPanel, fit, fontFor, outline, tail, type Box, type Kin
 interface Cand { name: string; n: string; url: string; }
 interface Panel { index: number; key: string | null; description: string; cast: string[]; art: string | null; artUrl: string | null; candidates: Cand[]; lines: (Line & { lineno: number })[]; }
 interface TakePanel { description: string; cast: string[]; lines: { kind: Kind; speaker: string; text: string }[]; }
-interface Take { name: string; casting: string; ending: string; postText: string; panels: TakePanel[]; }
+interface Take { name: string; casting: string; ending: string; postText: string; note: string; panels: TakePanel[]; }
 interface Finding { level: "stop" | "warn"; where: string; text: string; }
 interface Series { series: { title: string }; lettering: { dialogue_font: string; sfx_font: string; uppercase: boolean }; branding: { signature: string; site: string; title_bar: boolean }; export: { panel_px: number; gutter_px: number }; }
-interface Strip { stem: string; title: string; stripTitle: string; number: string; exchange: string; takes: Take[]; post: string; panels: Panel[]; layout: { panels: Record<string, PanelLayout> }; series: Series; castIds: string[]; checks: Finding[]; exports: Record<string, string>; exportsStale: boolean; }
+interface Strip { stem: string; title: string; stripTitle: string; number: string; exchange: string; takes: Take[]; post: string; panels: Panel[]; layout: { panels: Record<string, PanelLayout> }; series: Series; castIds: string[]; checks: Finding[]; exports: Record<string, string>; exportsStale: boolean; review: string; }
 interface CastMember { id: string; key: string | null; description: string; picked: string | null; pickedUrl: string | null; candidates: Cand[]; }
 interface SeriesInfo { name: string; series: Series; cast: CastMember[]; strips: { stem: string; title: string; state: string; panels: number; takes: number; exported: boolean }[]; }
 interface Job { id: string; kind: string; state: "running" | "done" | "failed" | "missing"; error: string; result: unknown; }
@@ -155,10 +155,13 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
       {err && <div className="status bad" role="alert">{err} <button className="linkish" onClick={() => setErr("")}>dismiss</button></div>}
       {note && <div className="status" role="status">{note} <button className="linkish" onClick={() => setNote("")}>dismiss</button></div>}
       <ExchangeBox s={s} call={call} reload={load} />
-      {!s.panels.length && <section className="comic-card">
+      {(s.review || s.panels.length > 0 || s.takes.length > 0) && <ReviewCard s={s} busy={running("review") || running("draft")}
+        onReview={async () => { const j = await call<Job>("review", {}); if (j) add(j); }} />}
+      {(!s.panels.length || s.takes.length > 0) && <section className="comic-card">
         <h3>Takes</h3>
+        {s.panels.length > 0 && <p className="small muted">Using a take replaces the strip below: its lettering and art start over.</p>}
         <button className="btn take" disabled={running("draft")} onClick={async () => { const j = await call<Job>("draft", {}); if (j) add(j); }}>
-          {running("draft") ? "Drafting takes…" : s.takes.length ? "Draft new takes" : "Draft takes"}</button>
+          {running("draft") ? "Drafting and reviewing takes…" : s.takes.length ? "Draft new takes" : "Draft takes"}</button>
         {s.takes.map((tk, i) => <TakeCard key={i} tk={tk} i={i} onPick={async () => { await call("pickTake", { take: i + 1 }); await load(); }} />)}
       </section>}
       {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} setNote={setNote} />}
@@ -181,11 +184,33 @@ function ExchangeBox({ s, call, reload }: { s: Strip; call: <T>(m: string, p: Re
   );
 }
 
+// The independent review (comic_page.review): it runs after every draft,
+// and on the picked strip when asked. Its rewrites are takes below.
+function ReviewCard({ s, busy, onReview }: { s: Strip; busy: boolean; onReview: () => void }) {
+  const rows = s.review.split("\n").map(r => r.trim()).filter(Boolean);
+  const field = (k: string) => rows.filter(r => r.startsWith(`${k}:`)).map(r => r.slice(k.length + 1).trim());
+  const findings = rows.filter(r => r.startsWith("- ")).map(r => r.slice(2));
+  const target = s.takes.length ? "takes" : "strip";
+  return (
+    <section className="comic-card comic-review" aria-label="Review">
+      <div className="comic-take-head"><h3>Review</h3>
+        <button className="btn" disabled={busy || (!s.takes.length && !s.panels.length)} onClick={onReview}>
+          {busy ? "Reviewing…" : s.review ? `Review the ${target} again` : `Review the ${target}`}</button></div>
+      {!s.review && <p className="small muted">An independent editor reads the {target} against the series brief and the exchange.</p>}
+      {field("verdict").map((v, i) => <p key={i}><b>{v}</b></p>)}
+      {findings.length > 0 && <ul className="small">{findings.map((f, i) => <li key={i}>{f}</li>)}</ul>}
+      {field("recommendation").map((v, i) => <p key={i} className="small"><b>Recommends:</b> {v}</p>)}
+      {field("option").length > 0 && <p className="small muted">Its rewrites are in the takes below, marked “review”.</p>}
+    </section>
+  );
+}
+
 function TakeCard({ tk, i, onPick }: { tk: Take; i: number; onPick: () => void }) {
   return (
     <div className="comic-take">
       <div className="comic-take-head"><b>{tk.name || `Take ${i + 1}`}</b><button className="btn take" onClick={onPick}>Use this take</button></div>
-      <p className="small"><b>Casting:</b> {tk.casting}<br /><b>Ending:</b> {tk.ending}</p>
+      <p className="small"><b>Casting:</b> {tk.casting}<br /><b>Ending:</b> {tk.ending}
+        {tk.note && <><br /><b>Gives up:</b> {tk.note}</>}</p>
       <ol className="comic-take-panels">
         {tk.panels.map((p, k) => <li key={k}><i>{p.description}</i> <span className="muted">({p.cast.join(", ")})</span>
           {p.lines.map((l, m) => <div key={m} className="comic-take-line">{l.kind === "caption" || l.kind === "sfx" ? <b>{l.kind}: </b> : <b>{l.speaker}{l.kind !== "speech" ? ` (${l.kind})` : ""}: </b>}{l.text}</div>)}</li>)}
