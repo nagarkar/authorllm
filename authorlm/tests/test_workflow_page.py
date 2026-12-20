@@ -1388,7 +1388,7 @@ def test_phone_navigation_controls() -> None:
     modes = ["chapters", "pron", "devedit", "forms", "runs", "style", "workflows"]
     check("the menu lists every view, Merge with its count, and Audition",
           all(f'["{m}", ' in app for m in modes)
-          and "MODES.map(([m, label, about])" in app
+          and 'MODES.filter(([m]) => m !== "comic").map(([m, label, about])' in app
           and 'm === "forms" && formsSummary' in app and "/try-text" in app)
     check("voice and volume sit in a popover behind the speaker button",
           'aria-label="Voice and volume" aria-haspopup="dialog"' in app

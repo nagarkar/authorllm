@@ -2467,7 +2467,7 @@ def check_audiobook_page() -> None:
         out = audiobook.dispatch("manuscripts", {"manuscript": "Scratch"},
                                  workspace=str(ws), inline=True)
         check("the dropdown lists the manuscripts with an audio export",
-              out == {"current": "Scratch", "manuscripts": ["Scratch"]}, str(out))
+              out == {"current": "Scratch", "manuscripts": ["Scratch"], "comics": []}, str(out))
         # Editing a card on the page: the raw block comes back, the save
         # rewrites only that block, and the paragraph returns under a new
         # id with nothing rendered (2026-10-26).
