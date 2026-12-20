@@ -1011,7 +1011,10 @@ def generate_image(config: dict, prompt: str,
             f"{VENDOR_KEY_ENV[vendor_of(model)]} in {paths.env_path()}")
     png = shared_images.generate_image(
         model, prompt, images=inputs, size=size,
-        timeout=llm.get("timeout_seconds", 120), key=key)
+        # A Codex render runs a whole agent turn: llmlm's own default (600 s)
+        # suits it, and the [llm] timeout set for API calls does not.
+        timeout=None if model.startswith("codex/") else llm.get("timeout_seconds", 120),
+        key=key)
     # The 17th audited call site: `generate_image` is not an LLMClient, so
     # it records itself, once, on success. `est_cost` is NULL for image
     # renders — the API returns no image-token count and no flat per-image
