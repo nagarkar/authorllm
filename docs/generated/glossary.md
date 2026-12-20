@@ -25,6 +25,7 @@
 - **register entry** (`authorlm.register`): one choice: its kind, its key, the author's words, the machine's reading, an optional test, and its scope (the whole book or one document).
 - **register use** (`authorlm.register`): a record that a piece of work rests on an entry, in one of two modes: `applies` (the work does what the entry says) or `infers` (the work goes beyond what the entry says).
 - **request** (`authorlm.engines.base`): a read the model asks for through the catalogue (engines/catalogue.py); every one is logged on the reply.
+- **review** (`authorlm.comic`): an independent reading of the takes or the strip by a model turn with a fresh context and no stake in the draft (`comic_page.review`); it runs after every draft, and on the picked strip when asked.
 - **role file** (`authorlm.book`): a Claude Code subagent file for one agent role, `.claude/agents/book-<role slug>.md`, named in that role's packs.
 - **run** (`authorlm.devedit`): one developmental edit of one manuscript, the folder `_devedit/<run-id>/`.
 - **spelling variant** (`authorlm.proof`): American (`us`) or British (`uk`) spelling, read from the manuscript's `language`.

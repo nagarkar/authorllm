@@ -62,6 +62,10 @@ from .db import ko_fields, now_iso
 ACTOR = "comic-page"
 DRAFT_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-draft.md"
 COMMENT_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-comment.md"
+REVIEW_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-review.md"
+# The series' brief in the author's words (cast, tone, boundaries), at the
+# manuscript root beside series.toml; optional. The reviewer reads it.
+BRIEF_FILE = "series.md"
 STEM_PREFIX = "comic:"
 
 _JOBS: dict[str, dict] = {}
@@ -91,6 +95,27 @@ TAKES_SCHEMA: dict = {
         "required": ["title", "casting", "ending", "postText", "panels"],
         "additionalProperties": False}}},
     "required": ["takes"],
+    "additionalProperties": False,
+}
+
+TAKE_SCHEMA: dict = TAKES_SCHEMA["properties"]["takes"]["items"]
+
+REVIEW_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string"},
+        "findings": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"where": {"type": "string"}, "text": {"type": "string"}},
+            "required": ["where", "text"], "additionalProperties": False}},
+        "recommendation": {"type": "string"},
+        "options": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"name": {"type": "string"}, "gives_up": {"type": "string"},
+                           "take": TAKE_SCHEMA},
+            "required": ["name", "gives_up", "take"], "additionalProperties": False}},
+    },
+    "required": ["verdict", "findings", "recommendation", "options"],
     "additionalProperties": False,
 }
 
@@ -204,9 +229,10 @@ def strip_model(manuscript: dict, stem: str) -> dict:
             "stripTitle": (data["strip"] or {}).get("title", ""),
             "number": (data["strip"] or {}).get("number", ""),
             "exchange": data["exchange"]["body"] if data["exchange"] else "",
-            "takes": [{k: t[k] for k in ("name", "casting", "ending", "postText", "panels")}
+            "takes": [{k: t[k] for k in ("name", "casting", "ending", "postText", "note", "panels")}
                       for t in data["takes"]],
             "post": data["post"]["body"] if data["post"] else "",
+            "review": data["review"]["body"] if data["review"] else "",
             "panels": panels,
             "layout": comic.load_layout(root, stem),
             "series": series, "castIds": comic.cast_ids(root),
@@ -291,11 +317,22 @@ def engine_choice(manuscript: dict) -> tuple[str, str]:
     return (str(own.get("name") or name), str(own.get("model") or (model if not own.get("name") else "")))
 
 
-def _engine(manuscript: dict):
+def review_engine_choice(manuscript: dict) -> tuple[str, str]:
+    """(engine, model) for the independent review: series.toml `[review]`
+    `name` and `model` when set, else the drafting engine. Its independence
+    comes from a fresh context that never saw the draft being written; a
+    different engine or model there makes it more independent still."""
+    own = comic.load_series(_root(manuscript)).get("review") or {}
+    name, model = engine_choice(manuscript)
+    return (str(own.get("name") or name), str(own.get("model") or (model if not own.get("name") else "")))
+
+
+def _engine(manuscript: dict, role: str = "draft"):
     if ENGINE_FACTORY:
         return ENGINE_FACTORY()
     from . import para_comments
-    return para_comments._make_engine(*engine_choice(manuscript))
+    choice = review_engine_choice(manuscript) if role == "review" else engine_choice(manuscript)
+    return para_comments._make_engine(*choice)
 
 
 def _standing(db, manuscript: dict, file: str) -> list[str]:
@@ -311,12 +348,102 @@ def _standing(db, manuscript: dict, file: str) -> list[str]:
             "SERIES SETTINGS:\n" + json.dumps(series, ensure_ascii=False, indent=1)]
 
 
+def _brief(manuscript: dict) -> str:
+    f = _root(manuscript) / BRIEF_FILE
+    return f.read_text(encoding="utf-8").strip() if f.exists() else ""
+
+
+def review_text(reply: dict, added: list, failed: str = "") -> str:
+    """The `## Review` block: verdict, findings, recommendation, and the
+    takes the rewrites became."""
+    def one(v: object) -> str:   # one line; a quote the model escaped reads as a quote
+        return " ".join(str(v or "").replace('\\"', '"').split())
+
+    rows = [f"verdict: {one(reply.get('verdict'))}", ""]
+    rows += [f"- {one(f.get('where'))}: {one(f.get('text'))}" for f in reply.get("findings") or []]
+    rows += ["", f"recommendation: {one(reply.get('recommendation'))}"]
+    for name, opt in added:
+        rows.append(f"option: {name} (gives up: {one(opt.get('gives_up'))})")
+    if failed:
+        rows.append(f"note: {one(failed)}")
+    return "\n".join(rows)
+
+
+def _review_standing(db, manuscript: dict, path: Path) -> list[str]:
+    """What the reviewer reads first; gathered on the caller's thread (the
+    database connection stays there)."""
+    standing = _standing(db, manuscript, path.name)
+    brief = _brief(manuscript)
+    return ([f"THE SERIES BRIEF (the author's decisions, in their words):\n{brief}", *standing]
+            if brief else standing)
+
+
+REWRITE_LABEL = "review"
+
+
+def _is_rewrite(take: dict) -> bool:
+    return f"· {REWRITE_LABEL}" in take["name"]
+
+
+def _review_work(standing: list[str], manuscript: dict, path: Path, workspace: str | None,
+                 target: str = "") -> dict:
+    """One independent review: of the drafted takes (`target` "takes"), or
+    of the picked strip ("strip"); by default the strip once there is one.
+    Rewrites from an earlier review are replaced, never stacked or read as
+    drafted takes. The verdict is written first, so a rewrite that cannot be
+    saved never loses it; and nothing is written if the file changed while
+    the model read it."""
+    raw = path.read_text(encoding="utf-8")
+    data = comic.parse_strip(raw, _prompts(manuscript))
+    drafted = [t for t in data["takes"] if not _is_rewrite(t)]
+    target = target or ("strip" if data["panels"] else "takes")
+    if target == "takes" and drafted:
+        script = "\n\n".join(f"{t['name'].upper()}\n{t['body']}" for t in drafted)
+    elif target == "strip" and data["panels"]:
+        script = "THE PICKED STRIP\n" + comic.strip_script(data)
+        if data["post"]:
+            script += "\n\nPOST TEXT\n" + data["post"]["body"]
+    else:
+        raise ValueError("there is nothing to review yet: draft takes first")
+    exchange = data["exchange"]["body"] if data["exchange"] else "(none)"
+    reply = _engine(manuscript, "review").send(
+        {"standing": standing, "manuscript": manuscript["name"], "essay": path.name,
+         "workspace": workspace, "protocol": REVIEW_PROMPT.read_text(encoding="utf-8"),
+         "reply_schema": REVIEW_SCHEMA},
+        "THE EXCHANGE (anonymised):\n" + exchange + "\n\n" + script
+        + f"\n\nReview the {target}.")
+    if path.read_text(encoding="utf-8") != raw:
+        raise RuntimeError("the strip changed while it was being reviewed; review it again")
+    options = [o for o in reply.get("options") or [] if (o.get("take") or {}).get("panels")]
+    comic.drop_takes(path, lambda t: _is_rewrite(t))
+    comic.set_review(path, review_text(reply, []))
+    try:
+        added = comic.append_takes(path, [{**o["take"], "note": o.get("gives_up", "")}
+                                          for o in options], REWRITE_LABEL) if options else []
+        failed = ""
+    except Exception as e:  # noqa: BLE001 - the verdict stays; the reason is shown
+        added, failed = [], f"its rewrites could not be saved: {e}"
+    comic.set_review(path, review_text(reply, list(zip(added, options)), failed))
+    return {"target": target, "options": len(added)}
+
+
+def review(db, manuscript: dict, stem: str, workspace: str | None, inline: bool = False,
+           target: str = "") -> dict:
+    if target not in ("", "takes", "strip"):
+        raise ValueError("review the takes or the strip")
+    path = _file(manuscript, stem)
+    standing = _review_standing(db, manuscript, path)
+    return _job("review", lambda: _review_work(standing, manuscript, path, workspace, target),
+                inline=inline)
+
+
 def draft(db, manuscript: dict, stem: str, workspace: str | None, inline: bool = False) -> dict:
     path = _file(manuscript, stem)
     data = comic.parse_strip(path.read_text(encoding="utf-8"))
     if not data["exchange"] or not data["exchange"]["body"].strip():
         raise ValueError("the strip has no exchange to draft from")
     standing = _standing(db, manuscript, path.name)
+    review_standing = _review_standing(db, manuscript, path)
 
     def work():
         engine = _engine(manuscript)
@@ -330,7 +457,13 @@ def draft(db, manuscript: dict, stem: str, workspace: str | None, inline: bool =
         if not takes:
             raise RuntimeError("the draft came back with no takes")
         comic.write_takes(path, takes)
-        return {"takes": len(takes)}
+        # The review is part of every draft. A review that fails leaves the
+        # takes in place and says why; Review again retries it.
+        try:
+            reviewed = _review_work(review_standing, manuscript, path, workspace, "takes")
+        except Exception as e:  # noqa: BLE001 - reported on the job, never lost
+            return {"takes": len(takes), "review": f"the review failed: {e}"}
+        return {"takes": len(takes), "review": "done", "options": reviewed["options"]}
     return _job("draft", work, inline=inline)
 
 
@@ -662,7 +795,7 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
 
 # ------------------------------------------------------------------ dispatch
 
-METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "pickTake", "setLine",
+METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "review", "pickTake", "setLine",
            "addLine", "deleteLine", "setPanel", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish")
@@ -696,6 +829,9 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         return set_exchange(manuscript, stem, str(params.get("text") or ""))
     if method == "draft":
         return draft(db, manuscript, stem, workspace, inline=inline)
+    if method == "review":
+        return review(db, manuscript, stem, workspace, inline=inline,
+                      target=str(params.get("target") or ""))
     if method == "pickTake":
         return comic.pick_take(_file(manuscript, stem), int(params["take"]))
     path = _file(manuscript, stem) if stem else None

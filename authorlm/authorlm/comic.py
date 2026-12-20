@@ -29,6 +29,13 @@ style laws the author ratified (aspects `illustration`, `tone`,
     [/Omit]
 
     [Omit: all]
+    ## Review
+    The independent reviewer's verdict on the takes (or the strip), its
+    findings and its recommendation; each rewrite it proposes is added as
+    a take named "Take N · review: …".
+    [/Omit]
+
+    [Omit: all]
     ## Post
     The post text that goes with the strip.
     [/Omit]
@@ -71,6 +78,9 @@ Terms:
 - **strip**: one comic, one `.md` file, one Doc tab.
 - **take**: one drafted casting and script, in its own `[Omit: all]` block
   until the author picks it.
+- **review**: an independent reading of the takes or the strip by a model
+  turn with a fresh context and no stake in the draft (`comic_page.review`);
+  it runs after every draft, and on the picked strip when asked.
 - **panel key**: the panel slot's key (`illus.slot_key`).
 """
 
@@ -260,14 +270,15 @@ def parse_strip(text: str, prompts: dict[str, str] | None = None) -> dict:
     exchange = next((b for b in blocks if b["name"].lower() == "exchange"), None)
     post = next((b for b in blocks if b["name"].lower() == "post"), None)
     takes = [b for b in blocks if b["name"].lower().startswith("take")]
-    return {"title": title, "exchange": exchange, "post": post,
+    review = next((b for b in blocks if b["name"].lower() == "review"), None)
+    return {"title": title, "exchange": exchange, "post": post, "review": review,
             "takes": [{**t, **parse_take(t["body"])} for t in takes],
             "strip": strip, "panels": panels}
 
 
 def parse_take(body: str) -> dict:
     """A take's casting, ending, post and panels (`Panel:` lines)."""
-    out = {"casting": "", "ending": "", "postText": "", "panels": []}
+    out = {"casting": "", "ending": "", "postText": "", "note": "", "panels": []}
     current = None
     for row in body.split("\n"):
         s = row.strip()
@@ -278,6 +289,8 @@ def parse_take(body: str) -> dict:
             out["ending"] = s[7:].strip()
         elif low.startswith("post:"):
             out["postText"] = s[5:].strip()
+        elif low.startswith("note:") and current is None:
+            out["note"] = s[5:].strip()
         elif _PANEL_LINE.match(s):
             desc, opts = _strip_options(_PANEL_LINE.match(s).group("body"))
             cast = [c.strip().lower() for c in opts.get("cast", "").split(",") if c.strip()]
@@ -415,6 +428,8 @@ def omit_block(name: str, body: str) -> list[str]:
 def take_body(take: dict) -> str:
     rows = [f"casting: {take.get('casting', '')}", f"ending: {take.get('ending', '')}",
             f"post: {' '.join(str(take.get('postText', '')).split())}"]
+    if take.get("note"):
+        rows.append(f"note: {' '.join(str(take['note']).split())}")
     for p in take.get("panels") or []:
         cast = p.get("cast") or []
         rows.append(f"Panel: {' '.join(p['description'].split())}"
@@ -435,7 +450,8 @@ def write_takes(path: Path, takes: list[dict]) -> None:
     raw = path.read_text(encoding="utf-8")
     data = parse_strip(raw)
     rows = raw.split("\n")
-    for t in sorted(data["takes"], key=lambda b: -b["start"]):
+    old = data["takes"] + ([data["review"]] if data["review"] else [])
+    for t in sorted(old, key=lambda b: -b["start"]):
         del rows[t["start"] - 1:t["end"]]
         if t["start"] - 1 < len(rows) and rows[t["start"] - 1] == "":
             del rows[t["start"] - 1]
@@ -446,6 +462,67 @@ def write_takes(path: Path, takes: list[dict]) -> None:
         block += ["", *omit_block(f"Take {i}", take_body(t))]
     rows[at:at] = block
     _write(path, rows)
+
+
+def drop_takes(path: Path, which) -> int:
+    """Delete the takes `which(take)` selects (an earlier review's rewrites)."""
+    raw = path.read_text(encoding="utf-8")
+    gone = [t for t in parse_strip(raw)["takes"] if which(t)]
+    rows = raw.split("\n")
+    for t in sorted(gone, key=lambda b: -b["start"]):
+        del rows[t["start"] - 1:t["end"]]
+        i = t["start"] - 1
+        while 0 < i < len(rows) and rows[i - 1] == "" and rows[i] == "":
+            del rows[i]
+    if gone:
+        _write(path, rows)
+    return len(gone)
+
+
+def append_takes(path: Path, takes: list[dict], label: str) -> list[str]:
+    """Add takes after the existing ones (a reviewer's rewrites), each
+    named "Take N · <label>: <its name>". Returns the new names."""
+    raw = path.read_text(encoding="utf-8")
+    data = parse_strip(raw)
+    rows = raw.split("\n")
+    at = (data["takes"][-1]["end"] if data["takes"]
+          else data["exchange"]["end"] if data["exchange"] else len(rows))
+    names, block = [], []
+    for i, t in enumerate(takes, start=len(data["takes"]) + 1):
+        name = f"Take {i} · {label}: {' '.join(str(t.get('title') or '').split())}".rstrip(": ")
+        names.append(name)
+        block += ["", *omit_block(name, take_body(t))]
+    rows[at:at] = block
+    _write(path, rows)
+    return names
+
+
+def set_review(path: Path, text: str) -> None:
+    """Write (or replace) the `## Review` block: after the takes when there
+    are any, else after the exchange, before the post and the strip."""
+    raw = path.read_text(encoding="utf-8")
+    data = parse_strip(raw)
+    rows = raw.split("\n")
+    if data["review"]:
+        r = data["review"]
+        rows[r["start"] - 1:r["end"]] = omit_block("Review", text)
+    else:
+        at = (data["takes"][-1]["end"] if data["takes"]
+              else data["exchange"]["end"] if data["exchange"] else 0)
+        rows[at:at] = ["", *omit_block("Review", text)]
+    _write(path, rows)
+
+
+def strip_script(data: dict) -> str:
+    """The picked strip as a script a reader (or a reviewer) can follow:
+    each panel's description and cast, then its lines."""
+    rows = []
+    for p in data["panels"]:
+        cast = p.slot.get("cast") or []
+        rows.append(f"Panel {p.index + 1}: {' '.join(str(p.slot.get('prompt', '')).split())}"
+                    + (f" | cast: {', '.join(cast)}" if cast else ""))
+        rows += [format_line(ln.kind, ln.speaker, ln.text) for ln in p.lines]
+    return "\n".join(rows)
 
 
 def pick_take(path: Path, number: int) -> dict:
@@ -460,6 +537,8 @@ def pick_take(path: Path, number: int) -> dict:
     take = takes[number - 1]
     rows = raw.split("\n")
     spans = [(t["start"], t["end"]) for t in takes]
+    if data["review"]:
+        spans.append((data["review"]["start"], data["review"]["end"]))
     if data["strip"]:
         spans.append((data["strip"]["start"], data["strip"]["end"]))
     if data["post"]:
