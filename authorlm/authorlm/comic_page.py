@@ -384,10 +384,7 @@ def render_sheet(db_factory, manuscript: dict, cast_id: str, note: str, count: i
         if source:
             imported = illus.import_image(db, manuscript, s, Path(source))
             s = illus.relocate_slot(root, {**s, "key": imported["key"], "ref": imported["ref"]})
-            from_n = int(imported["n"].lstrip("i")) if str(imported["n"]).lstrip("i").isdigit() else None
-            if from_n is None:
-                cands = illus.slot_candidates(root, s["key"])
-                from_n = int(re.sub(r"\D", "", str(cands[-1]["n"])) or 1)
+            from_n = int(re.sub(r"\D", "", str(imported["n"])) or 1)
         out = _render(db, manuscript, s, config, count, note, from_n=from_n)
         return {"written": out.get("written"), "model": out.get("model")}
     return _job("sheet", work, inline=inline)

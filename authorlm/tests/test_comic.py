@@ -122,10 +122,12 @@ def fake_render(db, manuscript, slot, config, count=1, note=None, from_n=None):
         written.append(out["name"])
         slot = {**slot, "key": out["key"], "ref": out["ref"]}
     fake_render.notes.append(note)
+    fake_render.froms.append(from_n)
     return {"written": written, "model": "fake"}
 
 
 fake_render.notes = []
+fake_render.froms = []
 
 
 def _series(root: Path, name: str):
@@ -290,6 +292,12 @@ def exchange_to_export(root: Path) -> None:
         check("a character sheet render gives candidates and a picked sheet",
               job["state"] == "done" and len(padre["candidates"]) == 2 and padre["picked"], padre)
         _call(ws, "pickSheet", cast="padre", name=padre["candidates"][1]["name"])
+        plate = Path(tempfile.mkdtemp()) / "plate.png"
+        plate.write_bytes(png())
+        job = _call(ws, "renderSheet", cast="herdsman", count=1, **{"from": str(plate)})
+        herd = next(c for c in _call(ws, "series")["cast"] if c["id"] == "herdsman")
+        check("a sheet can start from an existing plate: imported, then drawn from it",
+              job["state"] == "done" and len(herd["candidates"]) == 2 and fake_render.froms[-1] == 1, (job, herd))
         padre = next(c for c in _call(ws, "series")["cast"] if c["id"] == "padre")
         check("picking a sheet changes the cast plate", padre["picked"] == padre["candidates"][1]["name"])
 
