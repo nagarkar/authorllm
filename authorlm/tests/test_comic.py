@@ -105,7 +105,7 @@ TAKES = {"takes": [
 
 REVIEW = {"verdict": "Competent but generic.",
           "findings": [{"where": "Take 1, panel 1", "text": "The Mullah has no payoff."}],
-          "recommendation": "Use the rewrite: the opponent makes a real case.",
+          "recommendation": 'Use the rewrite, \\"Spine\\": the opponent makes a real case.',
           "options": [{"name": "Restore the spine", "gives_up": "a busier last panel",
                        "take": {"title": "Spine", "casting": "A = mullah; B = herdsman",
                                 "ending": "the Mullah sees it", "postText": "Whose book?",
@@ -566,6 +566,7 @@ def every_draft_is_reviewed(root: Path) -> None:
         check("the review is kept in the strip file and shown",
               "verdict: Competent but generic." in model["review"]
               and "Take 1, panel 1: The Mullah has no payoff." in model["review"]
+              and 'Use the rewrite, "Spine"' in model["review"]
               and "## Review" in (ms / f"{stem}.md").read_text(encoding="utf-8"), model["review"])
         check("each rewrite becomes a take to pick, with what it gives up",
               len(model["takes"]) == 3 and model["takes"][2]["name"] == "Take 3 · review: Spine"

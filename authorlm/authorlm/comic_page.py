@@ -356,12 +356,14 @@ def _brief(manuscript: dict) -> str:
 def review_text(reply: dict, added: list[str]) -> str:
     """The `## Review` block: verdict, findings, recommendation, and the
     takes the rewrites became."""
-    rows = [f"verdict: {' '.join(str(reply.get('verdict', '')).split())}", ""]
-    rows += [f"- {f.get('where', '')}: {' '.join(str(f.get('text', '')).split())}"
-             for f in reply.get("findings") or []]
-    rows += ["", f"recommendation: {' '.join(str(reply.get('recommendation', '')).split())}"]
+    def one(v: object) -> str:   # one line; a quote the model escaped reads as a quote
+        return " ".join(str(v or "").replace('\\"', '"').split())
+
+    rows = [f"verdict: {one(reply.get('verdict'))}", ""]
+    rows += [f"- {one(f.get('where'))}: {one(f.get('text'))}" for f in reply.get("findings") or []]
+    rows += ["", f"recommendation: {one(reply.get('recommendation'))}"]
     for name, opt in zip(added, reply.get("options") or []):
-        rows.append(f"option: {name} (gives up: {' '.join(str(opt.get('gives_up', '')).split())})")
+        rows.append(f"option: {name} (gives up: {one(opt.get('gives_up'))})")
     return "\n".join(rows)
 
 
