@@ -18,6 +18,12 @@ Methods:
     addLine {stem, panel, kind, speaker, text}
     deleteLine {stem, panel, n}
     setPanel {stem, panel, description}
+    movePanel {stem, panel, to}       -> the strip's panels with `panel` now at `to`
+    deletePanel {stem, panel}         -> {rows}: the panel's rows, for restorePanel
+    restorePanel {stem, at, rows}     -> the panel back as panel `at` (undo)
+    variants {stem, panel, n}         -> job: other ways to say the line
+    sources                           -> {chosen, manuscripts: [{name, tabs}]}
+    setSources {sources: {manuscript: [file, ...]}}
     setPost {stem, text}
     saveLayout {stem, layout}
     keyPanel {stem, panel}            -> the panel's key, minted if it has none
@@ -63,6 +69,11 @@ ACTOR = "comic-page"
 DRAFT_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-draft.md"
 COMMENT_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-comment.md"
 REVIEW_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-review.md"
+VARIANTS_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-variants.md"
+# Source tabs are the author's own writing, read by every model turn on the
+# series (drafting, review, comments, variants) for phrasing and
+# expressions. Capped so a long list cannot crowd out the strip itself.
+SOURCES_CAP = 120_000
 # The series' brief in the author's words (cast, tone, boundaries), at the
 # manuscript root beside series.toml; optional. The reviewer reads it.
 BRIEF_FILE = "series.md"
@@ -116,6 +127,17 @@ REVIEW_SCHEMA: dict = {
             "required": ["name", "gives_up", "take"], "additionalProperties": False}},
     },
     "required": ["verdict", "findings", "recommendation", "options"],
+    "additionalProperties": False,
+}
+
+VARIANTS_SCHEMA: dict = {
+    "type": "object",
+    "properties": {"variants": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"text": {"type": "string"}, "note": {"type": "string"},
+                       "source": {"type": "string"}},
+        "required": ["text", "note", "source"], "additionalProperties": False}}},
+    "required": ["variants"],
     "additionalProperties": False,
 }
 
@@ -343,9 +365,180 @@ def _standing(db, manuscript: dict, file: str) -> list[str]:
                          if e["aspect"] in ("tone", "structure", "illustration"))
     cast = "\n".join(f"- {c['id']}: {c['description']}" for c in _cast(manuscript))
     series = comic.load_series(root)
-    return [f"THE SERIES' STYLE LAWS (ratified by the author; they bind you):\n{law_text}",
-            f"THE CAST (ids and what each looks like):\n{cast}",
-            "SERIES SETTINGS:\n" + json.dumps(series, ensure_ascii=False, indent=1)]
+    out = [f"THE SERIES' STYLE LAWS (ratified by the author; they bind you):\n{law_text}",
+           f"THE CAST (ids and what each looks like):\n{cast}",
+           "SERIES SETTINGS:\n" + json.dumps(series, ensure_ascii=False, indent=1)]
+    sources = source_text(db, series)
+    if sources:
+        out.append("SOURCE TEXTS (the author's own writing, chosen for this series: draw on "
+                   "their phrasing, images and expressions to say things the author's way; "
+                   "adapt rather than paste, and keep lines short enough for a balloon):\n"
+                   + sources)
+    return out
+
+
+# ------------------------------------------------------------------ sources
+
+def _tab_title(text: str, file: str) -> str:
+    for row in text.split("\n")[:40]:
+        m = re.match(r"^#\s+(.+)$", row)
+        if m:
+            return m.group(1).replace("**", "").strip()
+    return file[:-3]
+
+
+def _tabs(manuscript: dict) -> list[dict]:
+    from .revisions import iter_manuscript_paths
+    try:
+        paths = iter_manuscript_paths(Path(manuscript["path"]))
+    except OSError:
+        return []
+    out = []
+    for rel, f in sorted(paths.items()):
+        if not rel.endswith(".md") or "/" in rel:
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        out.append({"file": rel, "title": _tab_title(text, rel), "words": len(text.split())})
+    return out
+
+
+def sources(db, manuscript: dict) -> dict:
+    """The tabs chosen as sources, and every manuscript's tabs to choose from."""
+    chosen = comic.load_series(_root(manuscript)).get("sources") or {}
+    rows = db.all("SELECT * FROM manuscripts ORDER BY name")
+    return {"chosen": chosen,
+            "manuscripts": [{"name": r["name"], "tabs": _tabs(dict(r))} for r in rows
+                            if r["name"] != manuscript["name"]]}
+
+
+def set_sources(db, manuscript: dict, chosen: dict) -> dict:
+    clean: dict[str, list[str]] = {}
+    for name, files in (chosen or {}).items():
+        files = [str(f) for f in files or [] if str(f).strip()]
+        if not files:
+            continue
+        api.get_manuscript(db, str(name))          # names an existing manuscript
+        clean[str(name)] = sorted(set(files))
+    comic.set_sources(_root(manuscript), clean)
+    return {"chosen": clean}
+
+
+def source_text(db, series: dict) -> str:
+    """The chosen tabs' text, each headed by its manuscript and title,
+    cut off at SOURCES_CAP with a note saying what was left out."""
+    parts, total, left_out = [], 0, []
+    for name, files in (series.get("sources") or {}).items():
+        try:
+            root = Path(api.get_manuscript(db, name)["path"])
+        except LookupError:
+            left_out.append(f"{name} (no such manuscript)")
+            continue
+        for file in files:
+            f = root / file
+            if not f.exists():
+                left_out.append(f"{name}/{file} (missing)")
+                continue
+            text = f.read_text(encoding="utf-8", errors="replace").strip()
+            if total + len(text) > SOURCES_CAP:
+                left_out.append(f"{name}/{file} (over the length cap)")
+                continue
+            total += len(text)
+            parts.append(f"=== {name}: {_tab_title(text, file)} ({file}) ===\n{text}")
+    if left_out:
+        parts.append("(left out: " + "; ".join(left_out) + ")")
+    return "\n\n".join(parts)
+
+
+def variants(db, manuscript: dict, stem: str, panel: int, n: int, workspace: str | None,
+             inline: bool = False) -> dict:
+    """Other ways to say one line, drawn from the source texts and the
+    series' voice. Nothing changes until the author uses one."""
+    path = _file(manuscript, stem)
+    data = _data(manuscript, stem)
+    p = comic._panel(data, panel)
+    ln = comic._line(p, n)
+    standing = _standing(db, manuscript, path.name)
+    script = comic.strip_script(data)
+    said = comic.format_line(ln.kind, ln.speaker, ln.text)
+
+    def work():
+        reply = _engine(manuscript).send(
+            {"standing": standing, "manuscript": manuscript["name"], "essay": path.name,
+             "workspace": workspace, "protocol": VARIANTS_PROMPT.read_text(encoding="utf-8"),
+             "reply_schema": VARIANTS_SCHEMA},
+            f"THE STRIP:\n{script}\n\nTHE LINE (panel {panel + 1}, line {n + 1}):\n{said}\n\n"
+            "Give other ways to say it.")
+        out = [{"text": " ".join(str(v.get("text", "")).split()),
+                "note": " ".join(str(v.get("note", "")).split()),
+                "source": " ".join(str(v.get("source", "")).split())}
+               for v in reply.get("variants") or [] if str(v.get("text", "")).strip()]
+        return {"panel": panel, "n": n, "line": ln.text, "variants": out}
+    return _job("variants", work, inline=inline)
+
+
+# ------------------------------------------------------- panel order and comments
+
+def _remap_comments(db, manuscript: dict, stem: str, mapping: dict[int, int | None],
+                    keys: dict[int, str | None], restore: tuple[str, int] | None = None) -> None:
+    """Keep each comment on its panel when panels move. A deleted panel's
+    comments are parked as `removed:<key>|<anchor>` (hidden) and come back
+    with the panel on undo (`restore` = (key, its new index))."""
+    for r in _comment_rows(db, manuscript, stem):
+        anchor = r["section_id"] or ""
+        if anchor.startswith("removed:"):
+            if restore and anchor.startswith(f"removed:{restore[0]}|"):
+                parts = anchor.split("|", 1)[1].split(":")
+                parts[1] = str(restore[1])
+                db.update("paragraph_comments", r["id"], {"section_id": ":".join(parts)})
+            continue
+        parts = anchor.split(":")
+        if parts[0] not in ("panel", "line", "area") or len(parts) < 2 or not parts[1].isdigit():
+            continue
+        old = int(parts[1])
+        if old not in mapping:
+            continue
+        new = mapping[old]
+        if new is None:
+            db.update("paragraph_comments", r["id"], {"section_id": f"removed:{keys.get(old)}|{anchor}"})
+        elif new != old:
+            parts[1] = str(new)
+            db.update("paragraph_comments", r["id"], {"section_id": ":".join(parts)})
+
+
+def move_panel(db, manuscript: dict, stem: str, panel: int, to: int) -> dict:
+    path = _file(manuscript, stem)
+    count = len(_data(manuscript, stem)["panels"])
+    if not (0 <= panel < count and 0 <= to < count):
+        raise ValueError(f"the strip has panels 1 to {count}")
+    order = list(range(count))
+    order.insert(to, order.pop(panel))
+    comic.reorder_panels(path, order)
+    _remap_comments(db, manuscript, stem, {old: new for new, old in enumerate(order)}, {})
+    return {"order": order}
+
+
+def delete_panel(db, manuscript: dict, stem: str, panel: int) -> dict:
+    path = _file(manuscript, stem)
+    data = _data(manuscript, stem)
+    count = len(data["panels"])
+    keys = {p.index: p.key for p in data["panels"]}
+    rows = comic.delete_panel(path, panel)
+    mapping: dict[int, int | None] = {i: (None if i == panel else i - (i > panel)) for i in range(count)}
+    _remap_comments(db, manuscript, stem, mapping, keys)
+    return {"rows": rows, "key": keys.get(panel)}
+
+
+def restore_panel(db, manuscript: dict, stem: str, at: int, rows: list) -> dict:
+    path = _file(manuscript, stem)
+    count = len(_data(manuscript, stem)["panels"])
+    comic.insert_panel(path, at, rows)
+    key = illus.slot_key(illus.parse_tag(str(rows[0])) or {})
+    _remap_comments(db, manuscript, stem, {i: i + (i >= at) for i in range(count)}, {},
+                    restore=(key, at) if key else None)
+    return {"at": at}
 
 
 def _brief(manuscript: dict) -> str:
@@ -544,6 +737,8 @@ def _comment_rows(db, manuscript: dict, stem: str) -> list[dict]:
 def comments(db, manuscript: dict, stem: str) -> list[dict]:
     threads: dict[str, dict] = {}
     for r in _comment_rows(db, manuscript, stem):
+        if (r["section_id"] or "").startswith("removed:"):
+            continue                      # its panel was deleted; undo brings it back
         detail = json.loads(r["detail"] or "{}")
         t = threads.setdefault(r["thread_id"], {"thread": r["thread_id"],
                                                 "anchor": r["section_id"],
@@ -796,7 +991,8 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
 # ------------------------------------------------------------------ dispatch
 
 METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "review", "pickTake", "setLine",
-           "addLine", "deleteLine", "setPanel", "setPost", "saveLayout", "render",
+           "addLine", "deleteLine", "setPanel", "movePanel", "deletePanel", "restorePanel",
+           "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish")
 
@@ -862,6 +1058,19 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         out = comic.delete_line(path, i, n, prompts=_prompts(manuscript))
         out["boxes"] = comic.renumber_layout(root, stem, key, removed=n)
         return out
+    if method == "movePanel":
+        return move_panel(db, manuscript, stem, int(params["panel"]), int(params["to"]))
+    if method == "deletePanel":
+        return delete_panel(db, manuscript, stem, int(params["panel"]))
+    if method == "restorePanel":
+        return restore_panel(db, manuscript, stem, int(params["at"]), list(params.get("rows") or []))
+    if method == "variants":
+        return variants(db, manuscript, stem, int(params["panel"]), int(params["n"]), workspace,
+                        inline=inline)
+    if method == "sources":
+        return sources(db, manuscript)
+    if method == "setSources":
+        return set_sources(db, manuscript, params.get("sources") or {})
     if method == "setPanel":
         return comic.set_panel_description(path, int(params["panel"]),
                                            str(params.get("description") or ""), root,
