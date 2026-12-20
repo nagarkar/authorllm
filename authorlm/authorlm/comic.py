@@ -92,8 +92,10 @@ Terms:
 
 from __future__ import annotations
 
+import functools
 import json
 import re
+import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -682,10 +684,24 @@ def layout_path(root: Path, stem: str) -> Path:
     return Path(root) / illus.ILLUS_DIR / f"{stem}{LAYOUT_SUFFIX}"
 
 
+# Every read-modify-write of a layout file (balloon saves, line renumbering,
+# hiding) holds this lock, so one never writes back another's stale copy.
+_LAYOUT_LOCK = threading.RLock()
+
+
+def _layout_locked(fn):
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _LAYOUT_LOCK:
+            return fn(*args, **kwargs)
+    return run
+
+
 def hidden_keys(root: Path, stem: str) -> set[str]:
     return {str(k) for k in load_layout(root, stem).get("hidden") or []}
 
 
+@_layout_locked
 def set_hidden(root: Path, stem: str, key: str, hidden: bool) -> list[str]:
     """Hide a panel from the export (or show it again), by its key."""
     if not key:
@@ -712,6 +728,7 @@ def load_layout(root: Path, stem: str) -> dict:
     return data
 
 
+@_layout_locked
 def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | None = None,
                     inserted: int | None = None, boxes: dict | None = None,
                     kind_from: str | None = None, kind_to: str | None = None,
@@ -757,6 +774,7 @@ def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | No
     return taken
 
 
+@_layout_locked
 def save_layout(root: Path, stem: str, layout: dict) -> dict:
     """The editor's balloons and sound effects. Every position is a
     fraction of the panel (0..1); anything else is a mistake, not a
