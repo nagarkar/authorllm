@@ -352,6 +352,15 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
   // written, an area being marked, other ways to say a line) is let go
   // whenever panels move, and the panel buttons wait for the move to finish.
   const [moving, setMoving] = useState(false);
+  // Drag a panel by its handle onto another panel's place, with pointer
+  // events so mouse, pen and touch all work (the Earlier/Later buttons stay
+  // for the keyboard). Not saved: a drag lasts as long as the button is held.
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [dragOver, setDragOver] = useState<number | null>(null);
+  const slotAt = (e: { clientX: number; clientY: number }): number | null => {
+    const slot = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-slot]");
+    return slot ? Number(slot.dataset.slot) : null;
+  };
   const panelOp = async (fn: () => Promise<void>) => {
     setMoving(true); setSel(null); setEditing(null); setCommentAt(null); setAreaMode(null); clearVariants();
     try { await fn(); await reload(); void loadComments(); } finally { setMoving(false); }
@@ -400,6 +409,17 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
       {areaMode != null && <div className="status">Drag on panel {areaMode + 1} to mark the area for your comment. <button className="linkish" onClick={() => setAreaMode(null)}>cancel</button></div>}
       <div className={`comic-strip ${view}`}>
         {s.panels.map(p => (
+          <div key={p.key || `at-${p.index}`} data-slot={p.index}
+            className={`comic-panel-slot${dragFrom === p.index ? " dragging" : ""}${dragOver === p.index && dragFrom !== null && dragFrom !== p.index ? (dragFrom < p.index ? " drop-after" : " drop-before") : ""}`}>
+          <div className={`comic-panel-handle${moving ? " busy" : ""}`} title="Drag to move this panel"
+            onPointerDown={(e) => { if (moving || s.panels.length < 2 || e.button !== 0) return; e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); setDragFrom(p.index); setDragOver(p.index); }}
+            onPointerMove={(e) => { if (dragFrom !== null) { const to = slotAt(e); if (to !== null) setDragOver(to); } }}
+            // The drop target is read where the pointer is let go: a quick
+            // drag can end before the last move has re-rendered.
+            onPointerUp={(e) => { const from = dragFrom, to = slotAt(e); setDragFrom(null); setDragOver(null); if (from !== null && to !== null && from !== to) void movePanel(from, to); }}
+            onPointerCancel={() => { setDragFrom(null); setDragOver(null); }}>
+            <span aria-hidden="true">⠿</span> Panel {p.index + 1}
+          </div>
           <PanelView key={p.index} p={p} L={L} layout={boxes(p)} sel={sel} setSel={setSel}
             editing={editing} setEditing={setEditing} areaMode={areaMode === p.index}
             pins={threads.filter(th => !th.dismissed && th.anchor.split(":")[1] === String(p.index))}
@@ -410,6 +430,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
               commitPanel(key, next, "move a box");
             }}
             onText={(n, text) => setLine(p.index, n, { text })} />
+          </div>
         ))}
       </div>
       {sel && selectedLine && <BalloonTools key={`${sel.panel}-${sel.n}`} line={selectedLine} panel={s.panels[sel.panel]}
