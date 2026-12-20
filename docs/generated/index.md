@@ -200,6 +200,22 @@ Client provenance — *which chat* did this.
 
 The observation pipeline: `collect` takes a snapshot of the manuscript and reports what changed, the transitions, the concept scans, the prerequisite delta, and the illustration, verse, directive and media tags left open.
 
+## `authorlm.comic`
+
+`authorlm/authorlm/comic.py`
+
+Comic strips: a series is a manuscript, a strip is one file (one Doc tab).
+
+Never imports: gdocs, audiobook (the page reaches this module through
+
+## `authorlm.comic_page`
+
+`authorlm/authorlm/comic_page.py`
+
+The strip editor's server side: `/api/comic` on the audiobook page.
+
+Never imports: gdocs.
+
 ## `authorlm.completion`
 
 `authorlm/authorlm/completion.py`
@@ -971,6 +987,12 @@ Every served page wears the AuthorLM icon (metalm guidelines/ui.md#brand).
 `authorlm/tests/test_clip_ensure_json.py`
 
 `clip ensure --json`: the plan/job shape podlm reads.
+
+## `tests.test_comic`
+
+`authorlm/tests/test_comic.py`
+
+Comic strips (`comic.py`, `comic_page.dispatch`, `/api/comic`): a strip file from exchange to export, as the strip editor drives it.
 
 ## `tests.test_comment_context`
 

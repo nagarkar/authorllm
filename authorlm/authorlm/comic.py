@@ -1,0 +1,727 @@
+"""Comic strips: a series is a manuscript, a strip is one file (one Doc tab).
+
+A comic series is an ordinary manuscript. Its mechanical settings live in
+`series.toml` at the manuscript root (`load_series`); its look and tone are
+style laws the author ratified (aspects `illustration`, `tone`,
+`structure`); its characters are cast slots in `illustration_cast.md`
+(`| cast-id:`), rendered and picked through `illus`, like any book's cast.
+
+**A strip file** is the record of the whole strip:
+
+    # **#1 · Christ Is Risen**
+
+    [Omit: all]
+    ## Exchange
+    topic: …
+    speakers:
+    - A: role of the first side
+    A: line …
+    [/Omit]
+
+    [Omit: all]
+    ## Take 1
+    casting: A = mullah; B = herdsman
+    ending: what the last panel lands on
+    post: the draft post text
+    Panel: what we see | cast: herdsman, padre
+    PADRE: May God soften your heart, my friend.
+    …
+    [/Omit]
+
+    [Omit: all]
+    ## Post
+    The post text that goes with the strip.
+    [/Omit]
+
+    [Strip: Christ Is Risen | number: 1]
+    [Illustration: what we see in panel 1 | cast: herdsman, padre]
+    ![](_illustrations/…png)
+    PADRE: May God soften your heart, my friend.
+    HERDSMAN (shout): …
+    caption: Later that day.
+    sfx: SIGH
+    [/Strip]
+
+A panel IS an `[Illustration:]` slot, so rendering, picking, the cast
+plates, the off-model pin and the Doc round trip (embed lines stripped on
+push, restored on pull) are `illus`'s, unchanged. Takes write their panels
+as `Panel:` lines, which are not slots, so an unpicked take never renders.
+
+**Lines.** Inside a `[Strip]` block, after a panel's tag: `NAME: text`
+(speech), `NAME (thought|shout|whisper): text`, `caption: text`,
+`sfx: text`. A line's identity is its panel key and its place among that
+panel's lines (`n`, from 0).
+
+**Layout** (balloon and sound-effect boxes, tails) is a JSON file beside
+the pictures, `_illustrations/<stem>.comic.json`, written only by the strip
+editor: positions are fractions of the panel, so a re-rendered picture
+keeps its balloons. It never enters the Doc. (owner) Decided 2026-12-19:
+the strip's tab is the record and no new folder or data structure is added
+unless needed; the layout rides with the art in `_illustrations/`, which
+already exists, because the Doc cannot carry it.
+
+**Words are lettered by the tool, never by the image model** (owner,
+2026-12-19: image models render word-free art, the tool overlays the
+balloons), so rewording a line never needs a new render.
+
+Never imports: gdocs, audiobook (the page reaches this module through
+`comic_page`).
+
+Terms:
+- **strip**: one comic, one `.md` file, one Doc tab.
+- **take**: one drafted casting and script, in its own `[Omit: all]` block
+  until the author picks it.
+- **panel key**: the panel slot's key (`illus.slot_key`).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import illus
+
+SERIES_FILE = "series.toml"
+CAST_FILE = "illustration_cast.md"
+LAYOUT_SUFFIX = ".comic.json"
+
+DEFAULT_SERIES: dict = {
+    "series": {"title": "", "slug": "", "owner_speaker": ""},
+    "format": {"panels": 4, "min_panels": 3, "max_panels": 5,
+               "panel_shape": "square", "colour": "black-and-white",
+               "max_words_per_panel": 35},
+    "lettering": {"dialogue_font": "Shantell Sans", "dialogue_weight": 700,
+                  "sfx_font": "Bangers", "uppercase": True},
+    "branding": {"signature": "", "site": "", "title_bar": True},
+    "export": {"panel_px": 1080, "gutter_px": 24, "community_px": 1080},
+    "names": {},
+    "publish": {"site_repo": "", "site_slug": "", "base": "main"},
+    "engine": {"name": "", "model": ""},
+}
+
+KINDS = ("speech", "thought", "shout", "whisper", "caption", "sfx")
+
+_STRIP_OPEN = re.compile(r"^\[Strip:\s*(?P<body>[^\]]*)\]\s*$", re.I)
+_STRIP_CLOSE = re.compile(r"^\[/Strip\]\s*$", re.I)
+_OMIT_OPEN = re.compile(r"^\[Omit:\s*all\s*\]\s*$", re.I)
+_OMIT_CLOSE = re.compile(r"^\[/Omit\]\s*$", re.I)
+_HEADING = re.compile(r"^##\s+(?P<name>.+?)\s*$")
+_LINE = re.compile(
+    r"^(?P<who>[A-Za-z][\w .'’-]{0,40}?)\s*(?:\((?P<kind>thought|shout|whisper)\))?\s*:\s+(?P<text>\S.*)$")
+_PANEL_LINE = re.compile(r"^Panel:\s*(?P<body>.+)$", re.I)
+_TITLE = re.compile(r"^#\s+(?P<t>.+)$")
+
+
+# ----------------------------------------------------------------- series
+
+def load_series(root) -> dict:
+    """series.toml over DEFAULT_SERIES (section by section)."""
+    path = Path(root) / SERIES_FILE
+    data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in DEFAULT_SERIES.items()}
+    for key, value in data.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = {**out[key], **value}
+        else:
+            out[key] = value
+    return out
+
+
+def is_series(root) -> bool:
+    return (Path(root) / SERIES_FILE).exists()
+
+
+def cast_ids(root) -> list[str]:
+    index, _ = illus.cast_index(Path(root))
+    return sorted(index)
+
+
+def speaker_cast(series: dict, speaker: str) -> str:
+    """The cast id a speaker name stands for: `[names]` in series.toml, else
+    the name itself lowercased with spaces as hyphens."""
+    names = {k.lower(): v for k, v in (series.get("names") or {}).items()}
+    key = speaker.strip().lower()
+    return str(names.get(key) or key.replace(" ", "-"))
+
+
+# ----------------------------------------------------------------- parsing
+
+@dataclass
+class Line:
+    n: int
+    kind: str
+    speaker: str
+    text: str
+    lineno: int  # 1-based, in the file
+
+    def as_dict(self) -> dict:
+        return {"n": self.n, "kind": self.kind, "speaker": self.speaker,
+                "text": self.text, "lineno": self.lineno}
+
+
+@dataclass
+class Panel:
+    index: int
+    tag_line: int
+    slot: dict
+    embed: str | None
+    lines: list[Line] = field(default_factory=list)
+
+    @property
+    def key(self) -> str | None:
+        return illus.slot_key(self.slot)
+
+
+def parse_line(text: str) -> tuple[str, str, str] | None:
+    """(kind, speaker, text) for one strip line, or None."""
+    s = text.strip()
+    if not s:
+        return None
+    low = s.lower()
+    for kind in ("caption", "sfx"):
+        if low.startswith(kind + ":"):
+            return kind, "", s[len(kind) + 1:].strip()
+    m = _LINE.match(s)
+    if not m:
+        return None
+    return (m.group("kind") or "speech").lower(), m.group("who").strip(), m.group("text").strip()
+
+
+def _strip_options(body: str) -> tuple[str, dict]:
+    parts = [p.strip() for p in body.split("|")]
+    opts = {}
+    for p in parts[1:]:
+        if ":" in p:
+            k, v = p.split(":", 1)
+            opts[k.strip().lower()] = v.strip()
+    return parts[0], opts
+
+
+def parse_strip(text: str, prompts: dict[str, str] | None = None) -> dict:
+    """A strip file as data: title, exchange, takes, post, strip block."""
+    lines = text.split("\n")
+    title = ""
+    for ln in lines:
+        m = _TITLE.match(ln)
+        if m:
+            title = m.group("t").replace("**", "").strip()
+            break
+    blocks: list[dict] = []          # the [Omit: all] blocks with a ## heading
+    strip = None
+    panels: list[Panel] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if _OMIT_OPEN.match(ln):
+            j = i + 1
+            while j < len(lines) and not _OMIT_CLOSE.match(lines[j]):
+                j += 1
+            body = lines[i + 1:j]
+            name = ""
+            if body and _HEADING.match(body[0].strip()):
+                name = _HEADING.match(body[0].strip()).group("name").strip()
+                body = body[1:]
+            blocks.append({"name": name, "start": i + 1, "end": j + 1,
+                           "body": "\n".join(body).strip("\n")})
+            i = j + 1
+            continue
+        sm = _STRIP_OPEN.match(ln)
+        if sm:
+            name, opts = _strip_options(sm.group("body"))
+            strip = {"title": name, "number": opts.get("number", ""),
+                     "start": i + 1, "end": None}
+            current: Panel | None = None
+            j = i + 1
+            while j < len(lines) and not _STRIP_CLOSE.match(lines[j]):
+                row = lines[j]
+                tag = illus.parse_tag(row)
+                if tag:
+                    slot = {**tag, "line": j + 1}
+                    if tag.get("ref") and prompts and tag["ref"] in prompts:
+                        slot["prompt"] = " ".join(prompts[tag["ref"]].split())
+                    slot["key"] = illus.slot_key(slot)
+                    current = Panel(len(panels), j + 1, slot, None)
+                    panels.append(current)
+                elif current is not None and row.startswith("![") and current.embed is None:
+                    current.embed = row.strip()[row.find("(") + 1:].rstrip(") \t")
+                elif current is not None:
+                    parsed = parse_line(row)
+                    if parsed:
+                        kind, who, said = parsed
+                        current.lines.append(Line(len(current.lines), kind, who, said, j + 1))
+                j += 1
+            strip["end"] = j + 1
+            i = j + 1
+            continue
+        i += 1
+    exchange = next((b for b in blocks if b["name"].lower() == "exchange"), None)
+    post = next((b for b in blocks if b["name"].lower() == "post"), None)
+    takes = [b for b in blocks if b["name"].lower().startswith("take")]
+    return {"title": title, "exchange": exchange, "post": post,
+            "takes": [{**t, **parse_take(t["body"])} for t in takes],
+            "strip": strip, "panels": panels}
+
+
+def parse_take(body: str) -> dict:
+    """A take's casting, ending, post and panels (`Panel:` lines)."""
+    out = {"casting": "", "ending": "", "postText": "", "panels": []}
+    current = None
+    for row in body.split("\n"):
+        s = row.strip()
+        low = s.lower()
+        if low.startswith("casting:"):
+            out["casting"] = s[8:].strip()
+        elif low.startswith("ending:"):
+            out["ending"] = s[7:].strip()
+        elif low.startswith("post:"):
+            out["postText"] = s[5:].strip()
+        elif _PANEL_LINE.match(s):
+            desc, opts = _strip_options(_PANEL_LINE.match(s).group("body"))
+            cast = [c.strip().lower() for c in opts.get("cast", "").split(",") if c.strip()]
+            current = {"description": desc, "cast": cast, "lines": []}
+            out["panels"].append(current)
+        elif current is not None:
+            parsed = parse_line(s)
+            if parsed:
+                kind, who, said = parsed
+                current["lines"].append({"kind": kind, "speaker": who, "text": said})
+    return out
+
+
+# ----------------------------------------------------------------- writing
+
+def format_line(kind: str, speaker: str, text: str) -> str:
+    text = " ".join(str(text).split())
+    if not text:
+        # `NAME: ` with nothing after it is not a line to the parser: the
+        # row would stay in the file and drop out of the strip.
+        raise ValueError("a line needs words; delete the line instead")
+    if kind in ("caption", "sfx"):
+        return f"{kind}: {text}"
+    who = speaker.strip().upper() or "?"
+    return f"{who}: {text}" if kind == "speech" else f"{who} ({kind}): {text}"
+
+
+def _write(path: Path, lines: list[str]) -> None:
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def set_line(path: Path, panel_index: int, n: int, *, text: str | None = None,
+             kind: str | None = None, speaker: str | None = None,
+             prompts: dict | None = None) -> dict:
+    """Rewrite one line of a panel in place (the editor's inline edit)."""
+    raw = path.read_text(encoding="utf-8")
+    panel = _panel(parse_strip(raw, prompts), panel_index)
+    line = _line(panel, n)
+    new = format_line(kind or line.kind, line.speaker if speaker is None else speaker,
+                      line.text if text is None else text)
+    rows = raw.split("\n")
+    rows[line.lineno - 1] = new
+    _write(path, rows)
+    return {"line": new}
+
+
+def add_line(path: Path, panel_index: int, kind: str, speaker: str, text: str,
+             prompts: dict | None = None, at: int | None = None) -> dict:
+    """Add a line to a panel: before line `at` (0-based) when given, else
+    after its last line (or its tag and embed)."""
+    if kind not in KINDS:
+        raise ValueError(f"kind is one of {', '.join(KINDS)}")
+    new = format_line(kind, speaker, text)
+    raw = path.read_text(encoding="utf-8")
+    panel = _panel(parse_strip(raw, prompts), panel_index)
+    rows = raw.split("\n")
+    if at is not None and 0 <= at < len(panel.lines):
+        rows.insert(panel.lines[at].lineno - 1, new)
+        n = at
+    else:
+        after = panel.lines[-1].lineno if panel.lines else panel.tag_line + (1 if panel.embed else 0)
+        rows.insert(after, new)
+        n = len(panel.lines)
+    _write(path, rows)
+    return {"n": n}
+
+
+def _panel(data: dict, index: int):
+    if not 0 <= index < len(data["panels"]):
+        raise ValueError(f"the strip has panels 1 to {len(data['panels'])}")
+    return data["panels"][index]
+
+
+def _line(panel, n: int):
+    if not 0 <= n < len(panel.lines):
+        raise ValueError(f"panel {panel.index + 1} has lines 1 to {len(panel.lines)}")
+    return panel.lines[n]
+
+
+def delete_line(path: Path, panel_index: int, n: int, prompts: dict | None = None) -> dict:
+    raw = path.read_text(encoding="utf-8")
+    line = _line(_panel(parse_strip(raw, prompts), panel_index), n)
+    rows = raw.split("\n")
+    del rows[line.lineno - 1]
+    _write(path, rows)
+    return {"deleted": line.as_dict()}
+
+
+def set_panel_description(path: Path, panel_index: int, description: str,
+                          root: Path, prompts: dict | None = None) -> dict:
+    """Change what a panel shows. An externalized panel's description lives
+    in its prompt file; an inline one in its tag."""
+    if not description.strip():
+        raise ValueError("a panel needs a description")
+    raw = path.read_text(encoding="utf-8")
+    panel = _panel(parse_strip(raw, prompts), panel_index)
+    ref = panel.slot.get("ref")
+    if ref:
+        pfile = root / illus.ILLUS_DIR / illus.PROMPTS_SUBDIR / ref
+        body, embeds = illus.split_prompt_embeds(pfile.read_text(encoding="utf-8"))
+        pfile.write_text(illus.join_prompt_embeds(description.strip() + "\n", embeds),
+                         encoding="utf-8")
+    else:
+        rows = raw.split("\n")
+        # Only the description changes: cast, size, caption, alt and the
+        # rest of the tag's options stay as they are.
+        tag = rows[panel.tag_line - 1]
+        desc = " ".join(description.replace("[", "(").replace("]", ")").split())
+        m = re.match(r"(\s*\[Illustration:\s*)(.*?)(\s*(?:\|.*)?\]\s*)$", tag)
+        rows[panel.tag_line - 1] = (m.group(1) + desc + m.group(3)) if m else \
+            panel_tag(description, panel.slot.get("cast") or [])
+        _write(path, rows)
+    return {"description": description.strip()}
+
+
+def panel_tag(description: str, cast: list[str]) -> str:
+    desc = " ".join(description.replace("[", "(").replace("]", ")").split())
+    return f"[Illustration: {desc}" + (f" | cast: {', '.join(cast)}" if cast else "") + "]"
+
+
+def strip_block(title: str, number: str | int, panels: list[dict]) -> list[str]:
+    out = [f"[Strip: {title}" + (f" | number: {number}" if str(number) else "") + "]"]
+    for p in panels:
+        out.append(panel_tag(p["description"], p.get("cast") or []))
+        for ln in p.get("lines") or []:
+            out.append(format_line(ln.get("kind", "speech"), ln.get("speaker", ""), ln["text"]))
+    out.append("[/Strip]")
+    return out
+
+
+def omit_block(name: str, body: str) -> list[str]:
+    return ["[Omit: all]", f"## {name}", *body.strip("\n").split("\n"), "[/Omit]"]
+
+
+def take_body(take: dict) -> str:
+    rows = [f"casting: {take.get('casting', '')}", f"ending: {take.get('ending', '')}",
+            f"post: {' '.join(str(take.get('postText', '')).split())}"]
+    for p in take.get("panels") or []:
+        cast = p.get("cast") or []
+        rows.append(f"Panel: {' '.join(p['description'].split())}"
+                    + (f" | cast: {', '.join(cast)}" if cast else ""))
+        for ln in p.get("lines") or []:
+            rows.append(format_line(ln.get("kind", "speech"), ln.get("speaker", ""), ln["text"]))
+    return "\n".join(rows)
+
+
+def new_strip_text(title: str, number: int | str, exchange: str) -> str:
+    return "\n".join([f"# **#{number} · {title}**", "",
+                      *omit_block("Exchange", exchange), ""]) + "\n"
+
+
+def write_takes(path: Path, takes: list[dict]) -> None:
+    """Replace the file's takes with these (each its own Omit block), after
+    the exchange."""
+    raw = path.read_text(encoding="utf-8")
+    data = parse_strip(raw)
+    rows = raw.split("\n")
+    for t in sorted(data["takes"], key=lambda b: -b["start"]):
+        del rows[t["start"] - 1:t["end"]]
+        if t["start"] - 1 < len(rows) and rows[t["start"] - 1] == "":
+            del rows[t["start"] - 1]
+    data = parse_strip("\n".join(rows))
+    at = data["exchange"]["end"] if data["exchange"] else len(rows)
+    block: list[str] = []
+    for i, t in enumerate(takes, start=1):
+        block += ["", *omit_block(f"Take {i}", take_body(t))]
+    rows[at:at] = block
+    _write(path, rows)
+
+
+def pick_take(path: Path, number: int) -> dict:
+    """Make take `number` (1-based) the strip: it becomes the `[Strip]`
+    block and the `## Post` block, and every take is deleted (git keeps
+    them). A strip block already there is replaced."""
+    raw = path.read_text(encoding="utf-8")
+    data = parse_strip(raw)
+    takes = data["takes"]
+    if not 1 <= number <= len(takes):
+        raise LookupError(f"no take {number}; this strip has {len(takes)}")
+    take = takes[number - 1]
+    rows = raw.split("\n")
+    spans = [(t["start"], t["end"]) for t in takes]
+    if data["strip"]:
+        spans.append((data["strip"]["start"], data["strip"]["end"]))
+    if data["post"]:
+        spans.append((data["post"]["start"], data["post"]["end"]))
+    for start, end in sorted(spans, reverse=True):
+        del rows[start - 1:end]
+        # Close the gap the removed block leaves, and nothing else: blank
+        # lines the author left elsewhere (inside the exchange) stay.
+        i = start - 1
+        while 0 < i < len(rows) and rows[i - 1] == "" and rows[i] == "":
+            del rows[i]
+    while rows and rows[-1] == "":
+        rows.pop()
+    title = data["title"].split("·", 1)[-1].strip() or "Untitled"
+    m = re.match(r"#\s*(\d+)", data["title"])
+    number_text = m.group(1) if m else ""
+    rows += ["", *omit_block("Post", take.get("postText") or ""), "",
+             *strip_block(title, number_text, take["panels"]), ""]
+    path.write_text("\n".join(rows), encoding="utf-8")
+    return {"picked": number, "panels": len(take["panels"])}
+
+
+def set_post(path: Path, text: str) -> None:
+    raw = path.read_text(encoding="utf-8")
+    data = parse_strip(raw)
+    rows = raw.split("\n")
+    block = omit_block("Post", text)
+    if data["post"]:
+        rows[data["post"]["start"] - 1:data["post"]["end"]] = block
+    else:
+        at = (data["strip"]["start"] - 1) if data["strip"] else len(rows)
+        rows[at:at] = [*block, ""]
+    _write(path, rows)
+
+
+# ----------------------------------------------------------------- layout
+
+def layout_path(root: Path, stem: str) -> Path:
+    return Path(root) / illus.ILLUS_DIR / f"{stem}{LAYOUT_SUFFIX}"
+
+
+def load_layout(root: Path, stem: str) -> dict:
+    p = layout_path(root, stem)
+    if not p.exists():
+        return {"panels": {}}
+    data = json.loads(p.read_text(encoding="utf-8"))
+    data.setdefault("panels", {})
+    return data
+
+
+def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | None = None,
+                    inserted: int | None = None, boxes: dict | None = None,
+                    kind_from: str | None = None, kind_to: str | None = None,
+                    n: int | None = None) -> dict:
+    """Keep a panel's saved boxes on their lines when lines come and go.
+    Boxes are keyed by line number within the panel, so removing line
+    `removed` drops its boxes and moves every later box up one; inserting
+    at `inserted` moves every box at or after it down one and puts `boxes`
+    (what an earlier removal returned) back. A line that turns from a
+    sound effect into a balloon, or back, carries its box across. Returns
+    the boxes a removal took out."""
+    if not key:
+        return {}
+    layout = load_layout(root, stem)
+    panel = layout["panels"].get(key)
+    if not panel:
+        return {}
+    taken: dict = {}
+    for kind in ("balloons", "sfx"):
+        out = []
+        for b in panel.get(kind) or []:
+            if removed is not None and b.get("n") == removed:
+                taken[kind] = b
+                continue
+            if removed is not None and b.get("n", 0) > removed:
+                b = {**b, "n": b["n"] - 1}
+            if inserted is not None and b.get("n", 0) >= inserted:
+                b = {**b, "n": b["n"] + 1}
+            out.append(b)
+        if inserted is not None and boxes and boxes.get(kind):
+            out.append({**boxes[kind], "n": inserted})
+        panel[kind] = out
+    if kind_from and kind_to and n is not None:
+        src, dst = ("sfx" if kind_from == "sfx" else "balloons",
+                    "sfx" if kind_to == "sfx" else "balloons")
+        if src != dst:
+            box = next((b for b in panel.get(src) or [] if b.get("n") == n), None)
+            if box:
+                panel[src] = [b for b in panel[src] if b is not box]
+                moved = {k: v for k, v in box.items() if k not in ("tx", "ty", "rot")}
+                panel.setdefault(dst, []).append(moved)
+    layout_path(root, stem).write_text(json.dumps(layout, indent=2), encoding="utf-8")
+    return taken
+
+
+def save_layout(root: Path, stem: str, layout: dict) -> dict:
+    """The editor's balloons and sound effects. Every position is a
+    fraction of the panel (0..1); anything else is a mistake, not a
+    layout."""
+    panels = layout.get("panels")
+    if not isinstance(panels, dict):
+        raise ValueError("layout.panels is a map from panel key to boxes")
+    for key, boxes in panels.items():
+        for box in (boxes.get("balloons") or []) + (boxes.get("sfx") or []):
+            for k in ("x", "y", "w", "h"):
+                v = box.get(k)
+                if not isinstance(v, (int, float)) or not -0.5 <= v <= 1.5:
+                    raise ValueError(f"panel {key}: box {k} must be a fraction of the panel")
+    p = layout_path(root, stem)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"panels": panels}, indent=1, ensure_ascii=False) + "\n",
+                 encoding="utf-8")
+    return {"saved": str(p.name)}
+
+
+# ----------------------------------------------------------------- checks
+
+GROUP_WORDS = ("muslims", "christians", "hindus", "jews", "sikhs", "buddhists",
+               "arabs", "indians", "pakistanis", "americans", "westerners",
+               "atheists", "catholics", "protestants", "brahmins", "dalits",
+               "blacks", "whites", "women", "men")
+_GROUP = re.compile(r"\b(?:all\s+)?(" + "|".join(GROUP_WORDS) +
+                    r")\s+(?:are|always|never|all|can't|cannot|won't|will never)\b", re.I)
+_PROPHET = re.compile(r"\b(?:the\s+)?prophet(?:\s+muhammad)?\b|\bmuhammad\s*\(pbuh\)", re.I)
+_HANDLE = re.compile(r"@\w{3,}")
+_NUMBER = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+
+
+def _words(s: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", s.lower())
+
+
+def _shared_run(a: str, b: str, n: int = 7) -> str | None:
+    """A run of `n` words found in both a and b, if any."""
+    wa, wb = _words(a), _words(b)
+    grams = {tuple(wb[i:i + n]) for i in range(len(wb) - n + 1)}
+    for i in range(len(wa) - n + 1):
+        if tuple(wa[i:i + n]) in grams:
+            return " ".join(wa[i:i + n])
+    return None
+
+
+def exchange_lines(exchange_body: str) -> list[tuple[str, str]]:
+    out = []
+    for row in exchange_body.split("\n"):
+        m = re.match(r"^([A-Z])\s*:\s+(.+)$", row.strip())
+        if m:
+            out.append((m.group(1), m.group(2)))
+    return out
+
+
+def exchange_owner(exchange_body: str) -> str:
+    """The speaker label marked `(owner)` / `(me)` in the exchange's
+    speakers list: the author's own words may be quoted."""
+    for row in exchange_body.split("\n"):
+        m = re.match(r"^-\s*([A-Z])\s*:.*\((?:owner|me|author)\)", row.strip(), re.I)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def check_strip(root: Path, data: dict, series: dict, *, final: bool = False) -> list[dict]:
+    """Findings on a strip: each {level: 'stop'|'warn', where, text}. `stop`
+    findings hold an export back; the author decides every `warn`."""
+    out: list[dict] = []
+    fmt = series.get("format") or {}
+    panels = data["panels"]
+    cast_known = set(cast_ids(root))
+    lo, hi = int(fmt.get("min_panels", 3)), int(fmt.get("max_panels", 5))
+    if panels and not lo <= len(panels) <= hi:
+        out.append({"level": "warn", "where": "strip",
+                    "text": f"{len(panels)} panels; the series uses {lo} to {hi}"})
+    ex = data.get("exchange")
+    private: list[str] = []
+    if ex:
+        owner = exchange_owner(ex["body"])
+        private = [t for who, t in exchange_lines(ex["body"]) if who != owner]
+    limit = int(fmt.get("max_words_per_panel", 35))
+    for p in panels:
+        where = f"panel {p.index + 1}"
+        words = sum(len(_words(ln.text)) for ln in p.lines if ln.kind != "sfx")
+        if words > limit:
+            out.append({"level": "warn", "where": where,
+                        "text": f"{words} words; the series keeps a panel under {limit}"})
+        cast = set(p.slot.get("cast") or [])
+        for c in cast - cast_known:
+            out.append({"level": "warn", "where": where,
+                        "text": f"cast '{c}' has no character sheet in {CAST_FILE}"})
+        for ln in p.lines:
+            lw = f"{where}, line {ln.n + 1}"
+            if ln.speaker and speaker_cast(series, ln.speaker) not in cast:
+                out.append({"level": "warn", "where": lw,
+                            "text": f"{ln.speaker} speaks but is not in the panel's cast"})
+            if _GROUP.search(ln.text):
+                out.append({"level": "warn", "where": lw,
+                            "text": "generalises about a whole group of people "
+                                    "(YouTube's hate speech line); the target should be "
+                                    "an idea, an act or a named individual"})
+            if _PROPHET.search(ln.text) or (ln.speaker and _PROPHET.search(ln.speaker)):
+                out.append({"level": "warn", "where": lw,
+                            "text": "names the Prophet; no character is labelled as him"})
+            for t in private:
+                run = _shared_run(ln.text, t)
+                if run:
+                    out.append({"level": "warn", "where": lw,
+                                "text": f"keeps a private person's words verbatim (\"{run}\"); reword"})
+                    break
+            for rx, what in ((_HANDLE, "a handle"), (_NUMBER, "a phone-like number"),
+                             (_EMAIL, "an email address")):
+                if rx.search(ln.text):
+                    out.append({"level": "stop", "where": lw,
+                                "text": f"contains {what}; real identifiers never ship"})
+        if _PROPHET.search(p.slot.get("prompt") or ""):
+            out.append({"level": "warn", "where": where,
+                        "text": "the panel description names the Prophet"})
+        if final and not p.embed:
+            out.append({"level": "stop", "where": where, "text": "no art picked"})
+    if data.get("post"):
+        for rx, what in ((_HANDLE, "a handle"), (_NUMBER, "a phone-like number"),
+                         (_EMAIL, "an email address")):
+            if rx.search(data["post"]["body"]):
+                out.append({"level": "stop", "where": "post",
+                            "text": f"the post text contains {what}"})
+    if final and not panels:
+        out.append({"level": "stop", "where": "strip", "text": "no [Strip] block yet"})
+    return out
+
+
+# ----------------------------------------------------------------- alt text
+
+# Directions to the image model that a reader of the alt text has no use
+# for: a sentence that opens with one is dropped, a clause after ";" that
+# opens with one is cut.
+_ART_DIRECTION = re.compile(
+    r"^\s*(keep|preserve|leave|reserve|allow|make room|no words|"
+    r"open (sky|space) (fills|above)|.*\bopen space\b.*\bballoons?\b)", re.I)
+
+
+def _seen(prompt: str) -> str:
+    """A panel's description as a reader would want it: what is drawn,
+    without the room-for-balloons and composition directions."""
+    keep = []
+    for sentence in re.split(r"(?<=[.!?])\s+", prompt.strip()):
+        clause = sentence.split(";")[0].rstrip(" .;") if ";" in sentence else sentence.rstrip(" .")
+        tail = sentence.split(";", 1)[1] if ";" in sentence else ""
+        if _ART_DIRECTION.match(clause):
+            continue
+        if tail and not _ART_DIRECTION.match(tail):
+            clause = sentence.rstrip(" .")
+        keep.append(clause + ".")
+    return " ".join(keep)
+
+
+def alt_text(data: dict) -> str:
+    """The strip as words, panel by panel: what is drawn, then what is said."""
+    parts = []
+    for p in data["panels"]:
+        said = " ".join(
+            f"Sound: {ln.text}." if ln.kind == "sfx"
+            else f"Caption: {ln.text}" if ln.kind == "caption"
+            else f"{ln.speaker.title()}: {ln.text}"
+            for ln in p.lines)
+        parts.append(f"Panel {p.index + 1}. {_seen(p.slot.get('prompt', ''))} {said}".strip())
+    return " ".join(parts)

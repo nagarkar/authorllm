@@ -1000,8 +1000,10 @@ def resolve_pin(root, config: dict, model_override: str | None = None,
 def render_slot(db, manuscript: dict, slot: dict, config: dict,
                 from_n: int | None = None, count: int = 1,
                 generator=None, model: str | None = None,
-                size: str | None = None) -> dict:
-    """Render `count` new candidates for a slot. `from_n` passes an
+                size: str | None = None, note: str | None = None) -> dict:
+    """Render `count` new candidates for a slot. `note` is a one-off
+    direction for this render only ("make the Padre look surprised"),
+    added to the description sent and never written to the slot. `from_n` passes an
     existing candidate as the input image — continuity across a style
     change, and the seed door for an imported plate. A slot with no
     embed yet gets one pointing at the newest render; an existing embed
@@ -1028,6 +1030,8 @@ def render_slot(db, manuscript: dict, slot: dict, config: dict,
     # is not externalized for a render that will not happen.
     shared_cast.attach(characters, _request(slot), CAST_SETTINGS)
     slot = ensure_key(root, slot)
+    if note and note.strip():
+        slot = {**slot, "prompt": f"{slot['prompt']} {' '.join(note.split())}"}
 
     input_png = None
     if from_n is not None:

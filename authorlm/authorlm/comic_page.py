@@ -1,0 +1,777 @@
+"""The strip editor's server side: `/api/comic` on the audiobook page.
+
+Every method names the manuscript (a comic series, `comic.is_series`).
+Long work (drafting takes, rendering art, answering a comment) runs on a
+thread of its own as a **job**, so a request returns at once and the page
+polls `jobs`; a job left by a server that is gone is simply missing, and
+the page says so.
+
+Methods:
+
+    series {}                         -> settings, cast with picked sheets, strips
+    strip {stem}                      -> the strip as the editor needs it
+    newStrip {title, exchange}        -> a new strip file, attached to the series guide
+    setExchange {stem, text}          -> the exchange block rewritten
+    draft {stem}                      -> job: two or three takes written into the tab
+    pickTake {stem, take}             -> that take becomes the strip
+    setLine {stem, panel, n, text?, kind?, speaker?}
+    addLine {stem, panel, kind, speaker, text}
+    deleteLine {stem, panel, n}
+    setPanel {stem, panel, description}
+    setPost {stem, text}
+    saveLayout {stem, layout}
+    keyPanel {stem, panel}            -> the panel's key, minted if it has none
+    render {stem, panel, note?, count?} -> job: new candidates for the panel
+    pickArt {stem, panel, name}
+    renderSheet {cast, note?, count?, from?} -> job: candidates for a character sheet
+    pickSheet {cast, name}
+    jobs {ids}                        -> each job's state
+    comments {stem}                   -> threads on the strip
+    comment {stem, anchor, text, thread?} -> job: the agent's answer
+    commentApply {id}                 -> its proposal carried out
+    commentDismiss {thread}
+    check {stem, final?}              -> findings
+    export {stem, images}             -> the exported PNGs written, after the final check
+    publish {stem, dryRun?}           -> the site PR (or its plan)
+
+The model turns (draft, comment) go through the engines layer with the
+comment engine (`para_comments.engine_choice`, default the claude
+subscription). Renders go through `illus.render_slot`, so the series' pin
+decides the model.
+
+Never imports: gdocs.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import uuid
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from . import api, comic, illus
+from .db import ko_fields, now_iso
+
+ACTOR = "comic-page"
+DRAFT_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-draft.md"
+COMMENT_PROMPT = Path(__file__).resolve().parent / "prompts" / "comic-comment.md"
+STEM_PREFIX = "comic:"
+
+_JOBS: dict[str, dict] = {}
+_LOCK = threading.Lock()
+
+TAKES_SCHEMA: dict = {
+    "type": "object",
+    "properties": {"takes": {"type": "array", "items": {
+        "type": "object",
+        "properties": {
+            "title": {"type": "string"}, "casting": {"type": "string"},
+            "ending": {"type": "string"}, "postText": {"type": "string"},
+            "panels": {"type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "cast": {"type": "array", "items": {"type": "string"}},
+                    "lines": {"type": "array", "items": {
+                        "type": "object",
+                        "properties": {"kind": {"type": "string", "enum": list(comic.KINDS)},
+                                       "speaker": {"type": "string"},
+                                       "text": {"type": "string"}},
+                        "required": ["kind", "speaker", "text"],
+                        "additionalProperties": False}}},
+                "required": ["description", "cast", "lines"],
+                "additionalProperties": False}}},
+        "required": ["title", "casting", "ending", "postText", "panels"],
+        "additionalProperties": False}}},
+    "required": ["takes"],
+    "additionalProperties": False,
+}
+
+COMMENT_SCHEMA: dict = {
+    "type": "object",
+    "properties": {
+        "outcome": {"type": "string", "enum": ["answer", "line", "panel", "rerender"]},
+        "text": {"type": "string"},
+        "proposed": {"type": ["string", "null"]},
+        "note": {"type": ["string", "null"]},
+        "panel": {"type": ["integer", "null"]},
+        "line": {"type": ["integer", "null"]},
+    },
+    "required": ["outcome", "text", "proposed", "note", "panel", "line"],
+    "additionalProperties": False,
+}
+
+# Tests replace these: the engine maker and the render function.
+ENGINE_FACTORY = None
+RENDER = None
+
+
+# ------------------------------------------------------------------ helpers
+
+def _root(manuscript: dict) -> Path:
+    return Path(manuscript["path"])
+
+
+def _file(manuscript: dict, stem: str) -> Path:
+    if not re.fullmatch(r"[\w.-]+", stem or ""):
+        raise ValueError("a strip is named by its file stem")
+    path = _root(manuscript) / f"{stem}.md"
+    if not path.exists():
+        raise LookupError(f"no strip '{stem}'")
+    return path
+
+
+def _prompts(manuscript: dict) -> dict:
+    return illus.load_prompts(_root(manuscript))
+
+
+def _data(manuscript: dict, stem: str) -> dict:
+    return comic.parse_strip(_file(manuscript, stem).read_text(encoding="utf-8"),
+                             _prompts(manuscript))
+
+
+def _raw_url(manuscript: dict, rel: str) -> str:
+    from urllib.parse import quote
+    return f"/raw/{quote(manuscript['name'])}/{quote(rel)}"
+
+
+def strips(manuscript: dict) -> list[dict]:
+    root = _root(manuscript)
+    out = []
+    for p in sorted(root.glob("*.md")):
+        if p.name in (comic.CAST_FILE,) or p.name.startswith("_"):
+            continue
+        text = p.read_text(encoding="utf-8")
+        if "## Exchange" not in text and "[Strip:" not in text:
+            continue
+        d = comic.parse_strip(text)
+        state = ("picked" if d["panels"] else "takes" if d["takes"]
+                 else "exchange")
+        exported = (root / illus.ILLUS_DIR / f"{p.stem}-export-row.png").exists()
+        out.append({"stem": p.stem, "title": d["title"], "state": state,
+                    "panels": len(d["panels"]), "takes": len(d["takes"]),
+                    "exported": exported})
+    return out
+
+
+def _cast(manuscript: dict) -> list[dict]:
+    root = _root(manuscript)
+    text = (root / comic.CAST_FILE).read_text(encoding="utf-8") if (root / comic.CAST_FILE).exists() else ""
+    slots = illus.scan_text(text, illus.load_prompts(root))
+    out = []
+    for s in slots:
+        if not s.get("cast_id"):
+            continue
+        embed = illus.embed_target(text, s["key"]) if s.get("key") else None
+        cands = illus.slot_candidates(root, s["key"]) if s.get("key") else []
+        out.append({"id": s["cast_id"], "key": s.get("key"),
+                    "description": s["prompt"],
+                    "picked": embed, "pickedUrl": _raw_url(manuscript, f"{illus.ILLUS_DIR}/{embed}") if embed else None,
+                    "candidates": [{"name": c["name"], "n": c["n"],
+                                    "url": _raw_url(manuscript, f"{illus.ILLUS_DIR}/{c['name']}")}
+                                   for c in cands]})
+    return out
+
+
+def strip_model(manuscript: dict, stem: str) -> dict:
+    root = _root(manuscript)
+    data = _data(manuscript, stem)
+    series = comic.load_series(root)
+    panels = []
+    for p in data["panels"]:
+        cands = illus.slot_candidates(root, p.key) if p.key else []
+        panels.append({
+            "index": p.index, "key": p.key, "description": p.slot.get("prompt", ""),
+            "cast": p.slot.get("cast") or [],
+            "art": p.embed, "artUrl": _raw_url(manuscript, p.embed) if p.embed else None,
+            "candidates": [{"name": c["name"], "n": c["n"],
+                            "url": _raw_url(manuscript, f"{illus.ILLUS_DIR}/{c['name']}")}
+                           for c in cands],
+            "lines": [ln.as_dict() for ln in p.lines]})
+    exports = {}
+    for kind in ("row", "stack"):
+        f = root / illus.ILLUS_DIR / f"{stem}-export-{kind}.png"
+        if f.exists():
+            exports[kind] = _raw_url(manuscript, f"{illus.ILLUS_DIR}/{f.name}")
+    return {"stem": stem, "title": data["title"],
+            "stripTitle": (data["strip"] or {}).get("title", ""),
+            "number": (data["strip"] or {}).get("number", ""),
+            "exchange": data["exchange"]["body"] if data["exchange"] else "",
+            "takes": [{k: t[k] for k in ("name", "casting", "ending", "postText", "panels")}
+                      for t in data["takes"]],
+            "post": data["post"]["body"] if data["post"] else "",
+            "panels": panels,
+            "layout": comic.load_layout(root, stem),
+            "series": series, "castIds": comic.cast_ids(root),
+            "checks": comic.check_strip(root, data, series),
+            "exports": exports, "exportsStale": exports_stale(root, stem)}
+
+
+def _attach(db, manuscript: dict, file: str) -> None:
+    from . import styles
+    guide = styles.root_guide(db, manuscript["id"])
+    if guide:
+        styles.attach_file(db, manuscript["id"], file, guide)
+
+
+def new_strip(db, manuscript: dict, title: str, exchange: str) -> dict:
+    root = _root(manuscript)
+    title = " ".join(str(title).split()) or "Untitled"
+    numbers = [int(m.group(1)) for p in root.glob("*.md")
+               if (m := re.match(r"(\d{3})-", p.name))]
+    number = max(numbers, default=0) + 1
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "strip"
+    stem = f"{number:03d}-{slug}"
+    path = root / f"{stem}.md"
+    path.write_text(comic.new_strip_text(title, number, exchange.strip()), encoding="utf-8")
+    _attach(db, manuscript, path.name)
+    return {"stem": stem, "number": number}
+
+
+def set_exchange(manuscript: dict, stem: str, text: str) -> dict:
+    path = _file(manuscript, stem)
+    raw = path.read_text(encoding="utf-8")
+    data = comic.parse_strip(raw)
+    rows = raw.split("\n")
+    block = comic.omit_block("Exchange", text)
+    if data["exchange"]:
+        rows[data["exchange"]["start"] - 1:data["exchange"]["end"]] = block
+    else:
+        rows[2:2] = [*block, ""]
+    path.write_text("\n".join(rows), encoding="utf-8")
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ jobs
+
+def _job(kind: str, fn, *, inline: bool = False) -> dict:
+    jid = uuid.uuid4().hex[:10]
+    job = {"id": jid, "kind": kind, "state": "running", "started": now_iso(),
+           "result": None, "error": ""}
+    with _LOCK:
+        _JOBS[jid] = job
+
+    def run() -> None:
+        try:
+            job["result"] = fn()
+            job["state"] = "done"
+        except BaseException as err:  # noqa: BLE001 — every failure is reported
+            job["state"] = "failed"
+            job["error"] = str(err) or type(err).__name__
+        job["finished"] = now_iso()
+
+    if inline:
+        run()
+    else:
+        threading.Thread(target=run, name=f"comic-{kind}-{jid}", daemon=True).start()
+    return dict(job)
+
+
+def jobs(ids: list[str]) -> dict:
+    with _LOCK:
+        return {i: (dict(_JOBS[i]) if i in _JOBS else {"id": i, "state": "missing",
+                    "error": "the server restarted while this ran; start it again"})
+                for i in ids}
+
+
+def engine_choice(manuscript: dict) -> tuple[str, str]:
+    """(engine, model) for the series' model turns: series.toml `[engine]`
+    `name` and `model` when set, else the comment engine
+    (`para_comments.engine_choice`, the global config)."""
+    from . import para_comments
+    own = comic.load_series(_root(manuscript)).get("engine") or {}
+    name, model = para_comments.engine_choice()
+    return (str(own.get("name") or name), str(own.get("model") or (model if not own.get("name") else "")))
+
+
+def _engine(manuscript: dict):
+    if ENGINE_FACTORY:
+        return ENGINE_FACTORY()
+    from . import para_comments
+    return para_comments._make_engine(*engine_choice(manuscript))
+
+
+def _standing(db, manuscript: dict, file: str) -> list[str]:
+    from .styles import effective_style
+    root = _root(manuscript)
+    laws = effective_style(db, manuscript["id"], file)
+    law_text = "\n".join(f"- ({e['aspect']}) {e['statement']}" for e in laws
+                         if e["aspect"] in ("tone", "structure", "illustration"))
+    cast = "\n".join(f"- {c['id']}: {c['description']}" for c in _cast(manuscript))
+    series = comic.load_series(root)
+    return [f"THE SERIES' STYLE LAWS (ratified by the author; they bind you):\n{law_text}",
+            f"THE CAST (ids and what each looks like):\n{cast}",
+            "SERIES SETTINGS:\n" + json.dumps(series, ensure_ascii=False, indent=1)]
+
+
+def draft(db, manuscript: dict, stem: str, workspace: str | None, inline: bool = False) -> dict:
+    path = _file(manuscript, stem)
+    data = comic.parse_strip(path.read_text(encoding="utf-8"))
+    if not data["exchange"] or not data["exchange"]["body"].strip():
+        raise ValueError("the strip has no exchange to draft from")
+    standing = _standing(db, manuscript, path.name)
+
+    def work():
+        engine = _engine(manuscript)
+        reply = engine.send({"standing": standing, "manuscript": manuscript["name"],
+                             "essay": path.name, "workspace": workspace,
+                             "protocol": DRAFT_PROMPT.read_text(encoding="utf-8"),
+                             "reply_schema": TAKES_SCHEMA},
+                            "THE EXCHANGE (anonymised):\n" + data["exchange"]["body"]
+                            + "\n\nWrite two or three takes.")
+        takes = reply.get("takes") or []
+        if not takes:
+            raise RuntimeError("the draft came back with no takes")
+        comic.write_takes(path, takes)
+        return {"takes": len(takes)}
+    return _job("draft", work, inline=inline)
+
+
+def _panel_slot(manuscript: dict, stem: str, panel: int) -> dict:
+    """The panel's slot as illus scans it (key, description hash, cast),
+    so a render is exactly what `illus render` would do."""
+    data = _data(manuscript, stem)
+    p = comic._panel(data, panel)
+    path = _file(manuscript, stem)
+    slots = illus.scan_text(path.read_text(encoding="utf-8"), _prompts(manuscript))
+    slot = next((x for x in slots if x["line"] == p.tag_line), None)
+    if slot is None:
+        raise LookupError(f"panel {panel + 1} is not an illustration slot")
+    return {**slot, "file": path.name}
+
+
+def _render(db, manuscript, slot, config, count, note, from_n=None):
+    if RENDER:
+        return RENDER(db, manuscript, slot, config, count=count, note=note, from_n=from_n)
+    return illus.render_slot(db, manuscript, slot, config, count=count, note=note,
+                             from_n=from_n)
+
+
+def render(db_factory, manuscript: dict, stem: str, panel: int, note: str,
+           count: int, workspace: str | None, inline: bool = False) -> dict:
+    slot = _panel_slot(manuscript, stem, panel)
+
+    def work():
+        db = db_factory()
+        config = api.load_config(workspace)
+        out = _render(db, manuscript, slot, config, count, note)
+        return {"written": out.get("written"), "model": out.get("model")}
+    return _job("render", work, inline=inline)
+
+
+def render_sheet(db_factory, manuscript: dict, cast_id: str, note: str, count: int,
+                 source: str | None, workspace: str | None, inline: bool = False) -> dict:
+    root = _root(manuscript)
+    text = (root / comic.CAST_FILE).read_text(encoding="utf-8")
+    slot = next((s for s in illus.scan_text(text, illus.load_prompts(root))
+                 if s.get("cast_id") == cast_id), None)
+    if slot is None:
+        raise LookupError(f"no character '{cast_id}' in {comic.CAST_FILE}")
+    slot = {**slot, "file": comic.CAST_FILE}
+
+    def work():
+        db = db_factory()
+        config = api.load_config(workspace)
+        from_n = None
+        s = slot
+        if source:
+            imported = illus.import_image(db, manuscript, s, Path(source))
+            s = illus.relocate_slot(root, {**s, "key": imported["key"], "ref": imported["ref"]})
+            from_n = int(re.sub(r"\D", "", str(imported["n"])) or 1)
+        out = _render(db, manuscript, s, config, count, note, from_n=from_n)
+        return {"written": out.get("written"), "model": out.get("model")}
+    return _job("sheet", work, inline=inline)
+
+
+def pick_art(manuscript: dict, file: str, key: str, name: str) -> dict:
+    root = _root(manuscript)
+    if not (root / illus.ILLUS_DIR / name).exists():
+        raise LookupError(f"no candidate {name}")
+    if not name.startswith(key):
+        raise ValueError("that candidate belongs to another slot")
+    illus.set_embed(root / file, key, name)
+    return {"picked": name}
+
+
+# ------------------------------------------------------------------ comments
+
+def _comment_rows(db, manuscript: dict, stem: str) -> list[dict]:
+    return [dict(r) for r in db.all(
+        "SELECT * FROM paragraph_comments WHERE manuscript_id = ? AND stem = ? "
+        "ORDER BY started_at", (manuscript["id"], STEM_PREFIX + stem))]
+
+
+def comments(db, manuscript: dict, stem: str) -> list[dict]:
+    threads: dict[str, dict] = {}
+    for r in _comment_rows(db, manuscript, stem):
+        detail = json.loads(r["detail"] or "{}")
+        t = threads.setdefault(r["thread_id"], {"thread": r["thread_id"],
+                                                "anchor": r["section_id"],
+                                                "dismissed": False, "items": []})
+        if r.get("dismissed_at"):
+            t["dismissed"] = True
+        t["items"].append({"id": r["id"], "comment": r["comment"], "state": r["state"],
+                           "outcome": r["outcome"], "answer": r["answer"],
+                           "error": r["error"], "proposal": detail.get("reply"),
+                           "applied": detail.get("applied")})
+    return list(threads.values())
+
+
+def _anchor_text(manuscript: dict, stem: str, anchor: str) -> str:
+    """What the anchor points at, in words: `panel:<i>`, `line:<i>:<n>`,
+    `area:<i>:x,y,w,h` (i and n from 0)."""
+    data = _data(manuscript, stem)
+    parts = anchor.split(":")
+    if parts[0] not in ("panel", "line", "area") or len(parts) < 2:
+        raise ValueError("an anchor is panel:<i>, line:<i>:<n> or area:<i>:x,y,w,h")
+    p = data["panels"][int(parts[1])]
+    if parts[0] == "line":
+        ln = p.lines[int(parts[2])]
+        return f"panel {p.index + 1}, line {ln.n + 1}: {comic.format_line(ln.kind, ln.speaker, ln.text)}"
+    if parts[0] == "area":
+        return (f"panel {p.index + 1}, the area at (x, y, w, h) = {parts[2]} "
+                f"(fractions of the panel); the panel shows: {p.slot.get('prompt', '')}")
+    return f"panel {p.index + 1}: {p.slot.get('prompt', '')}"
+
+
+def post_comment(db_factory, db, manuscript: dict, stem: str, anchor: str, text: str,
+                 thread: str | None, workspace: str | None, inline: bool = False) -> dict:
+    path = _file(manuscript, stem)
+    text = str(text or "").strip()
+    if not text:
+        raise ValueError("a comment needs words")
+    what = _anchor_text(manuscript, stem, anchor)
+    engine_name, model = engine_choice(manuscript)
+    base = ko_fields("pc")
+    cid = base["id"]
+    db.insert("paragraph_comments", {
+        **base, "manuscript_id": manuscript["id"], "file": path.name,
+        "stem": STEM_PREFIX + stem, "thread_id": thread or cid, "section_id": anchor,
+        "paragraph_text": what, "comment": text, "state": "running",
+        "engine": engine_name, "model": model, "started_at": now_iso()})
+    standing = _standing(db, manuscript, path.name)
+    earlier = [r for r in _comment_rows(db, manuscript, stem)
+               if r["thread_id"] == (thread or cid) and r["id"] != cid and r["state"] == "done"]
+
+    def work():
+        wdb = db_factory()
+        try:
+            engine = _engine(manuscript)
+            history = "".join(f"\nEarlier: {r['comment']}\nAnswer: {r['answer']}\n" for r in earlier)
+            reply = engine.send({"standing": standing, "manuscript": manuscript["name"],
+                                 "essay": path.name, "workspace": workspace,
+                                 "protocol": COMMENT_PROMPT.read_text(encoding="utf-8"),
+                                 "reply_schema": COMMENT_SCHEMA},
+                                f"THE STRIP FILE:\n{path.read_text(encoding='utf-8')}\n\n"
+                                f"ANCHOR: {what}{history}\nHIS COMMENT: {text}")
+            wdb.update("paragraph_comments", cid, {
+                "state": "done", "outcome": reply.get("outcome", "answer"),
+                "answer": reply.get("text", ""),
+                "detail": json.dumps({"reply": reply}, ensure_ascii=False),
+                "finished_at": now_iso()})
+            return {"comment": cid}
+        except BaseException as err:  # noqa: BLE001
+            wdb.update("paragraph_comments", cid, {"state": "failed", "error": str(err),
+                                                    "finished_at": now_iso()})
+            raise
+    job = _job("comment", work, inline=inline)
+    return {**job, "comment": cid}
+
+
+def apply_comment(db_factory, db, manuscript: dict, cid: str, workspace: str | None,
+                  inline: bool = False) -> dict:
+    row = db.one("SELECT * FROM paragraph_comments WHERE id = ? AND manuscript_id = ?",
+                 (cid, manuscript["id"]))
+    if row is None:
+        raise LookupError("no such comment on this series")
+    row = dict(row)
+    detail = json.loads(row["detail"] or "{}")
+    reply = detail.get("reply") or {}
+    stem = row["stem"][len(STEM_PREFIX):]
+    path = _file(manuscript, stem)
+    outcome = reply.get("outcome")
+    if outcome in ("line", "panel", "rerender") and not reply.get("panel"):
+        raise ValueError("the answer does not say which panel it means; ask again")
+    if outcome == "line" and not reply.get("line"):
+        raise ValueError("the answer does not say which line it means; ask again")
+    panel = int(reply.get("panel") or 0) - 1
+    result: dict[str, Any]
+    if outcome == "line":
+        n = int(reply["line"]) - 1
+        result = comic.set_line(path, panel, n, text=reply.get("proposed") or "",
+                                prompts=_prompts(manuscript))
+    elif outcome == "panel":
+        result = comic.set_panel_description(path, panel, reply.get("proposed") or "",
+                                             _root(manuscript), _prompts(manuscript))
+    elif outcome == "rerender":
+        result = render(db_factory, manuscript, stem, panel, reply.get("note") or "", 2,
+                        workspace, inline=inline)
+    else:
+        raise ValueError("this answer proposes no change")
+    detail["applied"] = {"at": now_iso(), "outcome": outcome}
+    db.update("paragraph_comments", cid, {"detail": json.dumps(detail, ensure_ascii=False)})
+    return {"applied": outcome, "result": result}
+
+
+def dismiss_comment(db, manuscript: dict, thread: str) -> dict:
+    at = now_iso()
+    for r in db.all("SELECT id FROM paragraph_comments WHERE thread_id = ? AND manuscript_id = ?",
+                    (thread, manuscript["id"])):
+        db.update("paragraph_comments", r["id"], {"dismissed_at": at})
+    return {"dismissed": thread}
+
+
+# ------------------------------------------------------------------ export
+
+def _png(data_url: str) -> bytes:
+    if not isinstance(data_url, str) or not data_url.startswith("data:image/png;base64,"):
+        raise ValueError("export images arrive as PNG data URLs")
+    blob = base64.b64decode(data_url.split(",", 1)[1])
+    if not blob.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("not a PNG")
+    return blob
+
+
+def export(manuscript: dict, stem: str, images: dict) -> dict:
+    """Write the editor's flattened strip: row, stack and one image per
+    panel, each marked with its kind inside the file. The final check runs
+    first: a `stop` finding writes nothing."""
+    root = _root(manuscript)
+    data = _data(manuscript, stem)
+    series = comic.load_series(root)
+    findings = comic.check_strip(root, data, series, final=True)
+    stops = [f for f in findings if f["level"] == "stop"]
+    if stops:
+        return {"written": [], "stopped": stops, "findings": findings}
+    out = []
+    directory = root / illus.ILLUS_DIR
+    alt = comic.alt_text(data)
+    items = [("row", images.get("row")), ("stack", images.get("stack"))]
+    items += [(f"panel-{i + 1}", b) for i, b in enumerate(images.get("panels") or [])]
+    decoded = [(kind, _png(b64)) for kind, b64 in items if b64]
+    # Every image is checked before anything on disk changes. Then a strip
+    # re-picked with fewer panels must not leave the old extra panel
+    # images behind for publish to pick up.
+    if any(k.startswith("panel-") for k, _ in decoded):
+        for old in directory.glob(f"{stem}-export-panel-*.png"):
+            old.unlink()
+    for kind, png_bytes in decoded:
+        blob = illus.image_with_metadata(png_bytes, {
+            "authorlm:kind": f"comic-{kind.split('-')[0]}", "authorlm:strip": stem,
+            "authorlm:alt": alt})
+        name = f"{stem}-export-{kind}.png"
+        (directory / name).write_bytes(blob)
+        out.append(name)
+    return {"written": out, "stopped": [], "findings": findings, "alt": alt,
+            "post": data["post"]["body"] if data["post"] else ""}
+
+
+# ------------------------------------------------------------------ publish
+
+def _git(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                          text=True).stdout.strip()
+
+
+def exports_stale(root: Path, stem: str) -> bool:
+    """True when the strip file or its layout changed after the last export,
+    so the images on disk no longer show what the strip says."""
+    row = root / illus.ILLUS_DIR / f"{stem}-export-row.png"
+    if not row.exists():
+        return False
+    sources = [root / f"{stem}.md", comic.layout_path(root, stem)]
+    return any(f.exists() and f.stat().st_mtime > row.stat().st_mtime + 1 for f in sources)
+
+
+def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
+    """Copy the exported strip into the site repo's comics collection on a
+    branch and open a PR. Never merges: merging deploys the public site."""
+    root = _root(manuscript)
+    series = comic.load_series(root)
+    pub = series.get("publish") or {}
+    repo = Path(str(pub.get("site_repo") or "")).expanduser()
+    slug = str(pub.get("site_slug") or "").strip()
+    if not slug or not (repo / ".git").exists():
+        raise ValueError("series.toml [publish] needs site_repo (a git checkout) and site_slug")
+    data = _data(manuscript, stem)
+    directory = root / illus.ILLUS_DIR
+    row, stack = (directory / f"{stem}-export-row.png", directory / f"{stem}-export-stack.png")
+    if not row.exists() or not stack.exists():
+        raise LookupError("export the strip first (row and stack images)")
+    if exports_stale(root, stem):
+        raise ValueError("the strip changed after its export; export again, then publish")
+    stops = [f for f in comic.check_strip(root, data, series, final=True) if f["level"] == "stop"]
+    if stops:
+        raise ValueError("held back: " + "; ".join(f"{f['where']}: {f['message']}" for f in stops))
+    panels = [directory / f"{stem}-export-panel-{i + 1}.png" for i in range(len(data["panels"]))]
+    if not all(p.exists() for p in panels):
+        raise LookupError("export the strip again: a panel image is missing")
+    number = int((data["strip"] or {}).get("number") or re.match(r"(\d+)", stem).group(1))
+    nnn = f"{number:03d}"
+    title = (data["strip"] or {}).get("title") or data["title"]
+    base = f"/comics/{slug}/{nnn}"
+    post = data["post"]["body"].strip() if data["post"] else ""
+    fm = {"title": title, "series": series["series"].get("title") or manuscript["name"],
+          "number": number, "date": date.today().isoformat(), "post": post,
+          "alt": comic.alt_text(data), "row": f"{base}/row.png", "stack": f"{base}/stack.png",
+          "panels": [f"{base}/panel-{i + 1}.png" for i in range(len(panels))]}
+    entry = f"src/content/comics/{slug}-{nnn}.md"
+    files = {entry: "---\n" + "".join(f"{k}: {json.dumps(v, ensure_ascii=False)}\n"
+                                      for k, v in fm.items()) + "---\n"}
+    copies = {f"public{base}/row.png": row, f"public{base}/stack.png": stack}
+    copies.update({f"public{base}/panel-{i + 1}.png": p for i, p in enumerate(panels)})
+    branch = f"comic/{slug}-{nnn}"
+    plan = {"repo": str(repo), "branch": branch, "entry": entry,
+            "files": sorted([*files, *copies]), "frontmatter": fm}
+    if dry_run:
+        return {"dryRun": True, **plan}
+    base_branch = str(pub.get("base") or "main")
+    _git(repo, "fetch", "-q", "origin", base_branch)
+    work = Path(tempfile.mkdtemp(prefix="comic-publish-"))
+    try:
+        _git(repo, "worktree", "add", "-q", "-B", branch, str(work), f"origin/{base_branch}")
+        for rel, text in files.items():
+            (work / rel).parent.mkdir(parents=True, exist_ok=True)
+            (work / rel).write_text(text, encoding="utf-8")
+        for rel, src in copies.items():
+            (work / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, work / rel)
+        _git(work, "add", "-A")
+        _git(work, "commit", "-q", "-m", f"Add {fm['series']} #{number}: {title}")
+        _git(work, "push", "-q", "-u", "origin", branch, "--force-with-lease")
+        body = (f"Publishes {fm['series']} #{number}, \"{title}\", to the humor section.\n\n"
+                f"{post}\n\nMade with authorlm's strip editor. Merging deploys it.")
+        existing = subprocess.run(["gh", "pr", "view", branch, "--json", "url", "-q", ".url"],
+                                  cwd=work, capture_output=True, text=True)
+        url = existing.stdout.strip() if existing.returncode == 0 else subprocess.run(
+            ["gh", "pr", "create", "--head", branch, "--base", base_branch,
+             "--title", f"{fm['series']} #{number}: {title}", "--body", body],
+            cwd=work, check=True, capture_output=True, text=True).stdout.strip()
+        return {"dryRun": False, **plan, "pr": url, "updated": existing.returncode == 0}
+    finally:
+        subprocess.run(["git", "worktree", "remove", "--force", str(work)], cwd=repo,
+                       capture_output=True)
+
+
+# ------------------------------------------------------------------ dispatch
+
+METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "pickTake", "setLine",
+           "addLine", "deleteLine", "setPanel", "setPost", "saveLayout", "render",
+           "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
+           "commentApply", "commentDismiss", "check", "export", "publish")
+
+
+def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
+             inline: bool = False) -> Any:
+    if method not in METHODS:
+        raise ValueError(f"unknown method '{method}'")
+    if method == "jobs":
+        return jobs([str(i) for i in params.get("ids") or []])
+    db = api.open_db(workspace)
+    manuscript = dict(api.get_manuscript(db, params.get("manuscript")))
+    root = _root(manuscript)
+    if not comic.is_series(root):
+        raise LookupError(f"{manuscript['name']} is not a comic series (no {comic.SERIES_FILE})")
+
+    def factory():
+        return api.open_db(workspace)
+
+    stem = str(params.get("stem") or "")
+    if method == "series":
+        return {"name": manuscript["name"], "series": comic.load_series(root),
+                "cast": _cast(manuscript), "strips": strips(manuscript)}
+    if method == "strip":
+        return strip_model(manuscript, stem)
+    if method == "newStrip":
+        return new_strip(db, manuscript, str(params.get("title") or ""),
+                         str(params.get("exchange") or ""))
+    if method == "setExchange":
+        return set_exchange(manuscript, stem, str(params.get("text") or ""))
+    if method == "draft":
+        return draft(db, manuscript, stem, workspace, inline=inline)
+    if method == "pickTake":
+        return comic.pick_take(_file(manuscript, stem), int(params["take"]))
+    path = _file(manuscript, stem) if stem else None
+    if method == "setLine":
+        i, n = int(params["panel"]), int(params["n"])
+        p = comic._panel(_data(manuscript, stem), i)
+        before = p.lines[n].kind if 0 <= n < len(p.lines) else None
+        out = comic.set_line(path, i, n, text=params.get("text"), kind=params.get("kind"),
+                             speaker=params.get("speaker"), prompts=_prompts(manuscript))
+        if params.get("kind") and before:
+            comic.renumber_layout(root, stem, p.key, kind_from=before,
+                                  kind_to=str(params["kind"]), n=n)
+        return out
+    if method == "addLine":
+        i = int(params["panel"])
+        at = params.get("at")
+        out = comic.add_line(path, i, str(params.get("kind") or "speech"),
+                             str(params.get("speaker") or ""), str(params.get("text") or ""),
+                             prompts=_prompts(manuscript), at=None if at is None else int(at))
+        if at is not None:
+            key = _data(manuscript, stem)["panels"][i].key
+            comic.renumber_layout(root, stem, key, inserted=out["n"],
+                                  boxes=params.get("boxes") or None)
+        return out
+    if method == "deleteLine":
+        i, n = int(params["panel"]), int(params["n"])
+        key = comic._panel(_data(manuscript, stem), i).key
+        out = comic.delete_line(path, i, n, prompts=_prompts(manuscript))
+        out["boxes"] = comic.renumber_layout(root, stem, key, removed=n)
+        return out
+    if method == "setPanel":
+        return comic.set_panel_description(path, int(params["panel"]),
+                                           str(params.get("description") or ""), root,
+                                           _prompts(manuscript))
+    if method == "setPost":
+        comic.set_post(path, str(params.get("text") or ""))
+        return {"ok": True}
+    if method == "saveLayout":
+        return comic.save_layout(root, stem, params.get("layout") or {})
+    if method == "render":
+        return render(factory, manuscript, stem, int(params["panel"]),
+                      str(params.get("note") or ""), int(params.get("count") or 2),
+                      workspace, inline=inline)
+    if method == "keyPanel":
+        # A panel gets its key (and its prompt file) the first time its
+        # balloons are placed, so lettering can come before any art.
+        slot = illus.ensure_key(root, _panel_slot(manuscript, stem, int(params["panel"])))
+        return {"key": slot["key"]}
+    if method == "pickArt":
+        p = _data(manuscript, stem)["panels"][int(params["panel"])]
+        return pick_art(manuscript, f"{stem}.md", p.key, str(params["name"]))
+    if method == "renderSheet":
+        return render_sheet(factory, manuscript, str(params["cast"]),
+                            str(params.get("note") or ""), int(params.get("count") or 2),
+                            params.get("from"), workspace, inline=inline)
+    if method == "pickSheet":
+        c = next((c for c in _cast(manuscript) if c["id"] == params.get("cast")), None)
+        if c is None or not c["key"]:
+            raise LookupError("no rendered sheet for that character")
+        return pick_art(manuscript, comic.CAST_FILE, c["key"], str(params["name"]))
+    if method == "comments":
+        return comments(db, manuscript, stem)
+    if method == "comment":
+        return post_comment(factory, db, manuscript, stem, str(params.get("anchor") or ""),
+                            str(params.get("text") or ""), params.get("thread"), workspace,
+                            inline=inline)
+    if method == "commentApply":
+        return apply_comment(factory, db, manuscript, str(params["id"]), workspace,
+                             inline=inline)
+    if method == "commentDismiss":
+        return dismiss_comment(db, manuscript, str(params["thread"]))
+    if method == "check":
+        return comic.check_strip(root, _data(manuscript, stem), comic.load_series(root),
+                                 final=bool(params.get("final")))
+    if method == "export":
+        return export(manuscript, stem, params.get("images") or {})
+    if method == "publish":
+        return publish(manuscript, stem, dry_run=params.get("dryRun", True) is not False)
+    raise ValueError(method)

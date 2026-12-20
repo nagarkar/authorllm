@@ -1,0 +1,575 @@
+"""Comic strips (`comic.py`, `comic_page.dispatch`, `/api/comic`): a strip
+file from exchange to export, as the strip editor drives it.
+
+Source: the owner's ask of 2026-12-19, a comic-strip production pipeline in
+authorlm: a series is a manuscript, a strip is one file (a Doc tab), takes
+are drafted from a shared exchange, panels are word-free art with balloons
+lettered by the tool, text is edited inline, comments are anchored to a
+panel, a balloon or an area, and the strip is exported as a row, a stack
+and square panels, then published to the site as a PR.
+
+Hermetic: a temp workspace, a fake engine and a fake renderer (it imports
+a tiny PNG as the candidate); no network, no model, no image spend.
+Run: python3 tests/test_comic.py
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.request
+import zlib
+from pathlib import Path
+
+os.environ["AUTHORLM_CONFIG"] = "/nonexistent/authorlm-test/config.toml"
+os.environ["AUTHORLM_ENV"] = "/nonexistent/authorlm-test/.env"
+os.environ["AUTHORLM_CLIENT"] = "none"
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from authorlm import api, comic, comic_page, illus  # noqa: E402
+from authorlm.db import Database  # noqa: E402
+
+PASSED = 0
+
+
+def check(label: str, cond: bool, detail: object = "") -> None:
+    global PASSED
+    print(f"  [{'ok' if cond else 'FAIL'}] {label}"
+          + (f" — {detail}" if detail and not cond else ""))
+    if not cond:
+        raise AssertionError(label)
+    PASSED += 1
+
+
+def png(w: int = 4, h: int = 4) -> bytes:
+    raw = b"".join(b"\x00" + b"\xff\xff\xff" * w for _ in range(h))
+
+    def chunk(t: bytes, d: bytes) -> bytes:
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+
+
+CAST = """[Omit: pdf, docx, epub, md, audio]
+# **The Cast**
+
+## **Herdsman**
+
+[Illustration: A herdsman with a staff, full figure. | cast-id: herdsman]
+
+## **Padre**
+
+[Illustration: A Jesuit priest in a black cassock, full figure. | cast-id: padre]
+
+## **Mullah**
+
+[Illustration: A mullah in a white cap and long beard, full figure. | cast-id: mullah]
+"""
+
+EXCHANGE = """topic: whose prayer saves whom
+speakers:
+- A: a Muslim commenter
+- B: the author (owner)
+- C: an Orthodox Christian
+A: God only Allah, book only Quran, nothing else is true at all.
+B: I am Christ. I am the son of God. As are you.
+C: May God soften your heart my friend, I will keep praying for you every day.
+B: Only I can pray for myself."""
+
+TAKES = {"takes": [
+    {"title": "Soft Hearts", "casting": "A = mullah; B = herdsman; C = padre",
+     "ending": "the Herdsman turns the prayer back", "postText": "Who prays for whom?",
+     "panels": [
+         {"description": "The Padre and the Herdsman at a tea stall.", "cast": ["padre", "herdsman"],
+          "lines": [{"kind": "speech", "speaker": "PADRE", "text": "May God soften your heart, friend."},
+                    {"kind": "speech", "speaker": "HERDSMAN", "text": "Softening is for hard hearts."}]},
+         {"description": "The Herdsman sips tea.", "cast": ["herdsman"],
+          "lines": [{"kind": "sfx", "speaker": "", "text": "slurp"}]},
+         {"description": "The Padre frowns.", "cast": ["padre"],
+          "lines": [{"kind": "thought", "speaker": "PADRE", "text": "He is beyond saving."}]},
+         {"description": "Close on the Herdsman.", "cast": ["herdsman"],
+          "lines": [{"kind": "caption", "speaker": "", "text": "Later."},
+                    {"kind": "shout", "speaker": "HERDSMAN", "text": "Pray for yourself!"}]}]},
+    {"title": "Two Prayers", "casting": "A = mullah; B = herdsman", "ending": "silence",
+     "postText": "A second take.",
+     "panels": [{"description": "The Mullah points.", "cast": ["mullah"],
+                 "lines": [{"kind": "speech", "speaker": "MULLAH", "text": "Only one book."}]}]},
+]}
+
+
+class FakeEngine:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.sent = []
+
+    def send(self, context, message):
+        self.sent.append((context, message))
+        return self.replies.pop(0)
+
+
+def fake_render(db, manuscript, slot, config, count=1, note=None, from_n=None):
+    written = []
+    src = Path(tempfile.mkdtemp()) / "art.png"
+    src.write_bytes(png())
+    for _ in range(count):
+        out = illus.import_image(db, manuscript, illus.relocate_slot(Path(manuscript["path"]), slot), src)
+        written.append(out["name"])
+        slot = {**slot, "key": out["key"], "ref": out["ref"]}
+    fake_render.notes.append(note)
+    fake_render.froms.append(from_n)
+    return {"written": written, "model": "fake"}
+
+
+fake_render.notes = []
+fake_render.froms = []
+
+
+def _series(root: Path, name: str):
+    ws = root / name
+    (ws / ".authorlm").mkdir(parents=True)
+    ms = ws / "Herdsman"
+    ms.mkdir()
+    site = root / f"{name}-site"
+    (ms / comic.SERIES_FILE).write_text(
+        '[series]\ntitle = "The Herdsman"\nslug = "the-herdsman"\n'
+        '[branding]\nsignature = "Chinmay"\nsite = "example.org"\n'
+        f'[publish]\nsite_repo = "{site}"\nsite_slug = "the-herdsman"\n', encoding="utf-8")
+    (ms / comic.CAST_FILE).write_text(CAST, encoding="utf-8")
+    db = Database(ws / ".authorlm" / "authorlm.db")
+    manuscript = dict(api.register_manuscript(db, "Herdsman", str(ms)))
+    api.define_style_guide(db, manuscript, "House")
+    api.add_style_law(db, manuscript, "tone", "The Herdsman is direct.", guide_name="House")
+    api.add_style_law(db, manuscript, "illustration", "Bold-line ink.", guide_name="House")
+    return ws, db, manuscript, ms, site
+
+
+def _call(ws: Path, method: str, **params):
+    return comic_page.dispatch(method, {"manuscript": "Herdsman", **params},
+                               workspace=str(ws), inline=True)
+
+
+# ----------------------------------------------------------------- parsing
+
+def lines_parse_every_kind(root: Path) -> None:
+    got = [comic.parse_line(x) for x in (
+        "PADRE: Hello there.", "HERDSMAN (shout): No!", "MONK (thought): Hm.",
+        "caption: Later.", "sfx: SLURP", "MULLAH (whisper): psst", "plain prose line")]
+    check("speech, shout, thought, whisper, caption and sfx lines parse",
+          got[:6] == [("speech", "PADRE", "Hello there."), ("shout", "HERDSMAN", "No!"),
+                      ("thought", "MONK", "Hm."), ("caption", "", "Later."),
+                      ("sfx", "", "SLURP"), ("whisper", "MULLAH", "psst")], got)
+    check("a line of prose is not a strip line", got[6] is None)
+    for kind, who, text in got[:6]:
+        check(f"format_line round-trips a {kind} line",
+              comic.parse_line(comic.format_line(kind, who, text)) == (kind, who, text))
+
+
+def series_defaults_and_cast(root: Path) -> None:
+    ws, db, manuscript, ms, _ = _series(root, "series")
+    s = comic.load_series(ms)
+    check("series.toml overrides a section and keeps its other defaults",
+          s["series"]["title"] == "The Herdsman" and s["format"]["panels"] == 4
+          and s["lettering"]["dialogue_font"] == "Shantell Sans", s)
+    check("the cast ids come from illustration_cast.md",
+          comic.cast_ids(ms) == ["herdsman", "mullah", "padre"], comic.cast_ids(ms))
+    info = _call(ws, "series")
+    check("the series method lists the cast and no strips yet",
+          [c["id"] for c in info["cast"]] == ["herdsman", "padre", "mullah"] and info["strips"] == [], info)
+
+
+def a_manuscript_without_series_is_left_alone(root: Path) -> None:
+    ws = root / "plain"
+    (ws / ".authorlm").mkdir(parents=True)
+    (ws / "book").mkdir()
+    db = Database(ws / ".authorlm" / "authorlm.db")
+    api.register_manuscript(db, "book", str(ws / "book"))
+    try:
+        comic_page.dispatch("series", {"manuscript": "book"}, workspace=str(ws))
+        check("a manuscript with no series.toml is not a comic series", False)
+    except LookupError as err:
+        check("a manuscript with no series.toml is not a comic series", "series.toml" in str(err))
+
+
+# ----------------------------------------------------------------- the flow
+
+def exchange_to_export(root: Path) -> None:
+    ws, db, manuscript, ms, site = _series(root, "flow")
+    engine = FakeEngine([TAKES])
+    comic_page.ENGINE_FACTORY = lambda: engine
+    comic_page.RENDER = fake_render
+    try:
+        made = _call(ws, "newStrip", title="Christ Is Risen", exchange=EXCHANGE)
+        stem = made["stem"]
+        check("a new strip is numbered and named from its title", stem == "001-christ-is-risen", stem)
+        text = (ms / f"{stem}.md").read_text(encoding="utf-8")
+        check("the exchange sits in an [Omit: all] block", "[Omit: all]\n## Exchange" in text)
+        guide = db.one("SELECT 1 FROM style_attachments WHERE file = ?", (f"{stem}.md",)) \
+            if "style_attachments" in {r["name"] for r in db.all("SELECT name FROM sqlite_master")} else True
+        check("the strip follows the series' house style", bool(guide))
+
+        job = _call(ws, "draft", stem=stem)
+        check("drafting writes the takes", job["state"] == "done" and job["result"]["takes"] == 2, job)
+        ctx, msg = engine.sent[0]
+        check("the draft turn carries the laws, the cast and the exchange",
+              "The Herdsman is direct." in ctx["standing"][0] and "padre" in ctx["standing"][1]
+              and "God only Allah" in msg and ctx["reply_schema"] is comic_page.TAKES_SCHEMA)
+        model = _call(ws, "strip", stem=stem)
+        check("two takes, each with its casting and panels",
+              len(model["takes"]) == 2 and model["takes"][0]["casting"].startswith("A = mullah")
+              and len(model["takes"][0]["panels"]) == 4, model["takes"])
+        check("an unpicked take renders nothing (no slots)", model["panels"] == [])
+
+        _call(ws, "pickTake", stem=stem, take=1)
+        model = _call(ws, "strip", stem=stem)
+        check("the picked take is the strip: four panels",
+              len(model["panels"]) == 4 and model["stripTitle"] == "Christ Is Risen"
+              and model["number"] == "1", model)
+        check("the takes are gone and the post is set",
+              model["takes"] == [] and model["post"] == "Who prays for whom?", model["post"])
+        kinds = [ln["kind"] for p in model["panels"] for ln in p["lines"]]
+        check("every line kind survives the pick", kinds == ["speech", "speech", "sfx", "thought", "caption", "shout"], kinds)
+
+        # Inline edits write back to the .md line.
+        _call(ws, "setLine", stem=stem, panel=0, n=1, text="Soft hearts need no softening.")
+        _call(ws, "setLine", stem=stem, panel=0, n=1, kind="shout")
+        text = (ms / f"{stem}.md").read_text(encoding="utf-8")
+        check("an inline edit rewrites that line in the file",
+              "HERDSMAN (shout): Soft hearts need no softening." in text)
+        _call(ws, "addLine", stem=stem, panel=1, kind="speech", speaker="HERDSMAN", text="Good tea.")
+        p1 = _call(ws, "strip", stem=stem)["panels"][1]
+        check("a line is added after the panel's last line",
+              [ln["text"] for ln in p1["lines"]] == ["slurp", "Good tea."], p1["lines"])
+        _call(ws, "deleteLine", stem=stem, panel=1, n=1)
+        p1 = _call(ws, "strip", stem=stem)["panels"][1]
+        check("a line is deleted", [ln["text"] for ln in p1["lines"]] == ["slurp"])
+
+        # Checks.
+        _call(ws, "addLine", stem=stem, panel=2, kind="speech", speaker="MONK", text="All Muslims are wrong. Ask @someone123.")
+        _call(ws, "addLine", stem=stem, panel=2, kind="speech", speaker="PADRE",
+              text="I will keep praying for you every day, my friend.")
+        findings = _call(ws, "check", stem=stem)
+        texts = " | ".join(f["text"] for f in findings)
+        check("a speaker outside the panel's cast is flagged", "MONK speaks but is not in the panel's cast" in texts, texts)
+        check("a line about a whole group is flagged", "generalises about a whole group" in texts, texts)
+        check("a handle stops the export", any(f["level"] == "stop" and "handle" in f["text"] for f in findings), findings)
+        check("a private person's words kept verbatim are flagged", "verbatim" in texts, texts)
+        _call(ws, "deleteLine", stem=stem, panel=2, n=2)
+        _call(ws, "deleteLine", stem=stem, panel=2, n=1)
+        final = _call(ws, "check", stem=stem, final=True)
+        check("before any art, the final check stops on every panel",
+              sum(1 for f in final if f["text"] == "no art picked") == 4, final)
+
+        # Render: the note goes to this render only, the first candidate is embedded.
+        job = _call(ws, "render", stem=stem, panel=0, note="the Padre looks surprised", count=2)
+        check("a render job writes candidates", job["state"] == "done" and len(job["result"]["written"]) == 2, job)
+        check("the one-off note reaches the renderer", fake_render.notes[-1] == "the Padre looks surprised")
+        model = _call(ws, "strip", stem=stem)
+        p0 = model["panels"][0]
+        check("the panel now has a key, art and two candidates",
+              p0["key"] and p0["artUrl"].startswith("/raw/Herdsman/_illustrations/") and len(p0["candidates"]) == 2, p0)
+        second = p0["candidates"][1]["name"]
+        _call(ws, "pickArt", stem=stem, panel=0, name=second)
+        check("picking a candidate puts it in the strip",
+              _call(ws, "strip", stem=stem)["panels"][0]["art"].endswith(second))
+        check("the description lives in the prompt file once externalized",
+              "Padre looks surprised" not in (ms / f"{stem}.md").read_text(encoding="utf-8"))
+        _call(ws, "setPanel", stem=stem, panel=0, description="The Padre and the Herdsman at a roadside tea stall.")
+        check("a panel description edit reaches the slot",
+              _call(ws, "strip", stem=stem)["panels"][0]["description"].startswith("The Padre and the Herdsman at a roadside"))
+        for i in (1, 2, 3):
+            _call(ws, "render", stem=stem, panel=i, count=1)
+
+        # Character sheets.
+        job = _call(ws, "renderSheet", cast="padre", count=2)
+        info = _call(ws, "series")
+        padre = next(c for c in info["cast"] if c["id"] == "padre")
+        check("a character sheet render gives candidates and a picked sheet",
+              job["state"] == "done" and len(padre["candidates"]) == 2 and padre["picked"], padre)
+        _call(ws, "pickSheet", cast="padre", name=padre["candidates"][1]["name"])
+        plate = Path(tempfile.mkdtemp()) / "plate.png"
+        plate.write_bytes(png())
+        job = _call(ws, "renderSheet", cast="herdsman", count=1, **{"from": str(plate)})
+        herd = next(c for c in _call(ws, "series")["cast"] if c["id"] == "herdsman")
+        check("a sheet can start from an existing plate: imported, then drawn from it",
+              job["state"] == "done" and len(herd["candidates"]) == 2 and fake_render.froms[-1] == 1, (job, herd))
+        padre = next(c for c in _call(ws, "series")["cast"] if c["id"] == "padre")
+        check("picking a sheet changes the cast plate", padre["picked"] == padre["candidates"][1]["name"])
+
+        # Layout.
+        key = _call(ws, "strip", stem=stem)["panels"][0]["key"]
+        lay = {key: {"balloons": [{"n": 0, "x": 0.1, "y": 0.1, "w": 0.4, "h": 0.2, "tx": 0.3, "ty": 0.6}],
+                     "sfx": []}}
+        _call(ws, "saveLayout", stem=stem, layout={"panels": lay})
+        check("the layout sits beside the pictures",
+              json.loads((ms / "_illustrations" / f"{stem}.comic.json").read_text())["panels"] == lay)
+        try:
+            _call(ws, "saveLayout", stem=stem, layout={"panels": {key: {"balloons": [{"n": 0, "x": 420, "y": 0, "w": 1, "h": 1}]}}})
+            check("a box in pixels is not a layout", False)
+        except ValueError:
+            check("a box in pixels is not a layout", True)
+        check("the strip model carries the layout", _call(ws, "strip", stem=stem)["layout"]["panels"] == lay)
+
+        # Comments: anchored, answered by the engine, applied in one click.
+        engine.replies = [{"outcome": "line", "text": "Shorter lands harder.", "proposed": "Soften your own heart.",
+                           "note": None, "panel": 1, "line": 2},
+                          {"outcome": "rerender", "text": "Try a wider shot.", "proposed": None,
+                           "note": "wide shot, the stall in view", "panel": 1, "line": None},
+                          {"outcome": "answer", "text": "It reads fine.", "proposed": None, "note": None,
+                           "panel": None, "line": None}]
+        r = _call(ws, "comment", stem=stem, anchor="line:0:1", text="Too long?")
+        threads = _call(ws, "comments", stem=stem)
+        check("a balloon comment is answered with a proposal",
+              len(threads) == 1 and threads[0]["anchor"] == "line:0:1"
+              and threads[0]["items"][0]["proposal"]["proposed"] == "Soften your own heart.", threads)
+        check("the comment row carries the strip's stem and what the anchor shows",
+              db.one("SELECT stem, paragraph_text FROM paragraph_comments WHERE id = ?", (r["comment"],))["stem"] == f"comic:{stem}")
+        _call(ws, "commentApply", id=r["comment"])
+        check("applying a line proposal rewrites the line",
+              "HERDSMAN (shout): Soften your own heart." in (ms / f"{stem}.md").read_text(encoding="utf-8"))
+        r2 = _call(ws, "comment", stem=stem, anchor="area:0:0.100,0.200,0.300,0.300", text="His hand looks odd")
+        before = len(_call(ws, "strip", stem=stem)["panels"][0]["candidates"])
+        _call(ws, "commentApply", id=r2["comment"])
+        check("applying a rerender proposal renders the panel again with the note",
+              len(_call(ws, "strip", stem=stem)["panels"][0]["candidates"]) == before + 2
+              and fake_render.notes[-1] == "wide shot, the stall in view")
+        r3 = _call(ws, "comment", stem=stem, anchor="panel:3", text="Does the ending land?",
+                   thread=None)
+        _call(ws, "comment", stem=stem, anchor="panel:3", text="And the shout?", thread=r3["comment"]) if engine.replies else None
+        threads = {t["anchor"]: t for t in _call(ws, "comments", stem=stem)}
+        check("comments can sit on a panel and an area", {"panel:3", "area:0:0.100,0.200,0.300,0.300"} <= set(threads))
+        _call(ws, "commentDismiss", stem=stem, thread=threads["panel:3"]["thread"])
+        threads = {t["anchor"]: t for t in _call(ws, "comments", stem=stem)}
+        check("a dismissed thread is kept and marked", threads["panel:3"]["dismissed"])
+
+        # Export: images arrive as PNG data URLs, the final check runs first.
+        url = "data:image/png;base64," + base64.b64encode(png(8, 4)).decode()
+        out = _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
+        check("export writes the row, the stack and four panels",
+              out["stopped"] == [] and len(out["written"]) == 6, out)
+        check("the alt text tells the strip panel by panel",
+              out["alt"].startswith("Panel 1.") and "Panel 4." in out["alt"], out["alt"])
+        check("the exported images are listed on the strip",
+              set(_call(ws, "strip", stem=stem)["exports"]) == {"row", "stack"})
+        try:
+            _call(ws, "export", stem=stem, images={"row": "data:image/jpeg;base64,AAAA"})
+            check("an export image that is not a PNG is turned back", False)
+        except ValueError:
+            check("an export image that is not a PNG is turned back", True)
+
+        # Publish: a dry run names the files; a live run opens a branch in the site repo.
+        site.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=site, check=True)
+        plan = _call(ws, "publish", stem=stem)
+        check("a publish dry run names the entry and the images",
+              plan["dryRun"] and plan["entry"] == "src/content/comics/the-herdsman-001.md"
+              and "public/comics/the-herdsman/001/row.png" in plan["files"]
+              and "public/comics/the-herdsman/001/panel-4.png" in plan["files"], plan)
+        fm = plan["frontmatter"]
+        check("the frontmatter follows the site's contract",
+              fm["title"] == "Christ Is Risen" and fm["series"] == "The Herdsman" and fm["number"] == 1
+              and fm["row"] == "/comics/the-herdsman/001/row.png" and len(fm["panels"]) == 4, fm)
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
+def takes_are_replaced_not_stacked(root: Path) -> None:
+    ws, db, manuscript, ms, _ = _series(root, "redraft")
+    comic_page.ENGINE_FACTORY = lambda: FakeEngine([TAKES])
+    try:
+        stem = _call(ws, "newStrip", title="Again", exchange=EXCHANGE)["stem"]
+        _call(ws, "draft", stem=stem)
+        _call(ws, "draft", stem=stem)
+        model = _call(ws, "strip", stem=stem)
+        check("drafting again replaces the takes", len(model["takes"]) == 2, len(model["takes"]))
+        check("the exchange survives a redraft", "God only Allah" in model["exchange"])
+    finally:
+        comic_page.ENGINE_FACTORY = None
+
+
+def a_failed_draft_is_reported(root: Path) -> None:
+    ws, db, manuscript, ms, _ = _series(root, "fail")
+
+    class Broken:
+        def send(self, *_):
+            raise RuntimeError("the engine is offline")
+    comic_page.ENGINE_FACTORY = Broken
+    try:
+        stem = _call(ws, "newStrip", title="Broken", exchange=EXCHANGE)["stem"]
+        job = _call(ws, "draft", stem=stem)
+        check("a failed draft says why", job["state"] == "failed" and "offline" in job["error"], job)
+        check("a job a gone server held reads as missing",
+              comic_page.jobs(["nope"])["nope"]["state"] == "missing")
+    finally:
+        comic_page.ENGINE_FACTORY = None
+
+
+def edits_keep_the_strip_whole(root: Path) -> None:
+    """Review findings on PR #729: line numbers, layout, tags and comment
+    targets stay consistent through deletes, undo, kind changes and stale
+    exports."""
+    ws, db, manuscript, ms, site = _series(root, "edits")
+    exch = EXCHANGE.replace("B: I am Christ.", "\nB: I am Christ.")
+    comic_page.ENGINE_FACTORY = lambda: FakeEngine([TAKES])
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Edits", exchange=exch)["stem"]
+        _call(ws, "draft", stem=stem)
+        _call(ws, "pickTake", stem=stem, take=1)
+        text = (ms / f"{stem}.md").read_text(encoding="utf-8")
+        check("picking a take leaves the author's blank lines in the exchange alone",
+              "every day.\n\nB: I am Christ." not in text and "\n\nB: I am Christ." in text, text[:600])
+        key = _call(ws, "keyPanel", stem=stem, panel=0)["key"]
+        boxes = {"panels": {key: {"balloons": [
+            {"n": 0, "x": 0.1, "y": 0.1, "w": 0.3, "h": 0.2},
+            {"n": 1, "x": 0.6, "y": 0.1, "w": 0.3, "h": 0.2}], "sfx": []}}}
+        _call(ws, "saveLayout", stem=stem, layout=boxes)
+        gone = _call(ws, "deleteLine", stem=stem, panel=0, n=0)
+        lay = _call(ws, "strip", stem=stem)["layout"]["panels"][key]["balloons"]
+        check("deleting a line moves the later balloon up to its new number with its box",
+              lay == [{"n": 0, "x": 0.6, "y": 0.1, "w": 0.3, "h": 0.2}], lay)
+        _call(ws, "addLine", stem=stem, panel=0, at=0, boxes=gone["boxes"],
+              **{k: gone["deleted"][k] for k in ("kind", "speaker", "text")})
+        model = _call(ws, "strip", stem=stem)
+        lay = sorted(model["layout"]["panels"][key]["balloons"], key=lambda b: b["n"])
+        check("undoing the delete puts the line back where it was, with its box",
+              model["panels"][0]["lines"][0]["text"] == "May God soften your heart, friend."
+              and [b["x"] for b in lay] == [0.1, 0.6], (model["panels"][0]["lines"], lay))
+        _call(ws, "setLine", stem=stem, panel=0, n=1, kind="sfx")
+        lay = _call(ws, "strip", stem=stem)["layout"]["panels"][key]
+        check("a line that becomes a sound effect keeps its place",
+              [b["x"] for b in lay["sfx"]] == [0.6] and [b["n"] for b in lay["balloons"]] == [0], lay)
+        for bad, label in ((lambda: _call(ws, "setLine", stem=stem, panel=0, n=0, text="  "),
+                            "emptying a line is turned back (delete it instead)"),
+                           (lambda: _call(ws, "deleteLine", stem=stem, panel=-1, n=0),
+                            "a panel number outside the strip is turned back")):
+            try:
+                bad()
+                check(label, False)
+            except ValueError:
+                check(label, True)
+        path = ms / f"{stem}.md"
+        rows = path.read_text(encoding="utf-8").split("\n")
+        i = next(j for j, r in enumerate(rows) if r.startswith("[Illustration: The Herdsman sips tea."))
+        rows[i] = "[Illustration: The Herdsman sips tea. | cast: herdsman | size: 1024x1024]"
+        path.write_text("\n".join(rows), encoding="utf-8")
+        _call(ws, "setPanel", stem=stem, panel=1, description="The Herdsman sips slowly.")
+        check("saving a description keeps the tag's other options",
+              "[Illustration: The Herdsman sips slowly. | cast: herdsman | size: 1024x1024]"
+              in path.read_text(encoding="utf-8"))
+        for i in range(4):
+            _call(ws, "render", stem=stem, panel=i, count=1)
+        url = "data:image/png;base64," + base64.b64encode(png(8, 4)).decode()
+        site.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=site, check=True)
+        out = _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
+        check("export is fresh straight after", out["written"] and not _call(ws, "strip", stem=stem)["exportsStale"])
+        import os, time
+        later = time.time() + 5
+        os.utime(path, (later, later))
+        check("a strip edited after its export says so", _call(ws, "strip", stem=stem)["exportsStale"])
+        try:
+            _call(ws, "publish", stem=stem)
+            check("publish declines an export older than the strip", False)
+        except ValueError as e:
+            check("publish declines an export older than the strip", "export again" in str(e), e)
+        _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
+        os.utime(path, None)
+        old = ms / "_illustrations" / f"{stem}-export-panel-5.png"
+        old.write_bytes(png())
+        _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
+        check("an export clears panel images a longer, earlier export left", not old.exists())
+        try:
+            _call(ws, "export", stem=stem, images={"row": url, "panels": ["data:image/jpeg;base64,AA"]})
+        except ValueError:
+            pass
+        check("a failed export leaves the last good panel images alone",
+              (ms / "_illustrations" / f"{stem}-export-panel-4.png").exists())
+        plan = _call(ws, "publish", stem=stem)
+        check("publish names exactly the strip's panels",
+              sum("panel-" in f for f in plan["files"]) == 4, plan["files"])
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
+def comment_targets_must_be_named(root: Path) -> None:
+    ws, db, manuscript, ms, site = _series(root, "targets")
+    comic_page.ENGINE_FACTORY = lambda: FakeEngine([TAKES, {"outcome": "line", "text": "Try this.",
+                                                           "proposed": "New words.", "note": "",
+                                                           "panel": 0, "line": 0}])
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Targets", exchange=EXCHANGE)["stem"]
+        _call(ws, "draft", stem=stem)
+        _call(ws, "pickTake", stem=stem, take=1)
+        r = _call(ws, "comment", stem=stem, anchor="panel:0", text="Better words?")
+        before = (ms / f"{stem}.md").read_text(encoding="utf-8")
+        try:
+            _call(ws, "commentApply", id=r["comment"])
+            check("an answer that names no panel or line changes nothing", False)
+        except ValueError:
+            check("an answer that names no panel or line changes nothing",
+                  (ms / f"{stem}.md").read_text(encoding="utf-8") == before)
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
+def alt_text_reads_like_a_description(root: Path) -> None:
+    from types import SimpleNamespace as NS
+    from authorlm import comic
+    ln = lambda kind, text, speaker="": NS(kind=kind, text=text, speaker=speaker)
+    data = {"panels": [NS(index=0, slot={"prompt": (
+        "The padre extends a hand toward the herdsman; keep that corner free of detail. "
+        "Preserve open space above for the balloons. The herdsman smiles.")},
+        lines=[ln("speech", "Then who is attending to yours?", "HERDSMAN"),
+               ln("sfx", "Tok"), ln("caption", "Later.")])]}
+    alt = comic.alt_text(data)
+    check("alt text leaves out the directions meant for the image model",
+          "keep that corner" not in alt and "Preserve" not in alt
+          and "The padre extends a hand toward the herdsman." in alt
+          and "The herdsman smiles." in alt, alt)
+    check("alt text names a sound effect and a caption as such, and the speaker",
+          "Sound: Tok." in alt and "Caption: Later." in alt
+          and "Herdsman: Then who is attending to yours?" in alt, alt)
+
+
+def server_routes_api_comic(root: Path) -> None:
+    from http.server import ThreadingHTTPServer
+    from authorlm import audiobook_server
+    ws, db, manuscript, ms, _ = _series(root, "server")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), audiobook_server.make_handler(str(ws), "Herdsman"))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{server.server_port}/api/comic",
+            data=json.dumps({"method": "series", "params": {}}).encode(),
+            headers={"Content-Type": "application/json"})
+        body = json.loads(urllib.request.urlopen(req).read())
+        check("POST /api/comic answers with the series", body["ok"] and body["result"]["name"] == "Herdsman", body)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def main() -> None:
+    root = Path(tempfile.mkdtemp(prefix="comic-"))
+    for fn in (lines_parse_every_kind, series_defaults_and_cast,
+               a_manuscript_without_series_is_left_alone, exchange_to_export,
+               takes_are_replaced_not_stacked, a_failed_draft_is_reported,
+               edits_keep_the_strip_whole, comment_targets_must_be_named,
+               alt_text_reads_like_a_description, server_routes_api_comic):
+        print(f"{fn.__name__}:")
+        fn(root)
+    print(f"OK — {PASSED} comic checks")
+
+
+if __name__ == "__main__":
+    main()

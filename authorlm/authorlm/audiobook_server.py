@@ -9,7 +9,8 @@ edit's review mode, and `/api/forms`, `forms_page.dispatch`, the Merge
 forms mode, `/api/runs`, `runs_page.dispatch`, the Filters and lenses
 mode, `/api/style`, `style_page.dispatch`, the Style laws mode, and
 `/api/workflow`, `workflow_page.dispatch`, the Workflows mode, and
-`/api/boards`, `boards.dispatch`, the Boards mode), and streams audio from
+`/api/boards`, `boards.dispatch`, the Boards mode, and `/api/comic`,
+`comic_page.dispatch`, the Strip editor mode), and streams audio from
 `/preview/<stem>/<id>.mp3` (rendered on the request when missing — the
 lazy listen), `/take/<stem>/<id>.mp3`, `/stitched/<stem>.mp3` (with
 `&download=1` a file to keep) and `/voice-sample/<cast key>.mp3`
@@ -258,7 +259,7 @@ def make_handler(workspace: str | None, manuscript: str | None):
             # unchanged, so the standalone `authorlm workbench` still works.
             if self.path not in ("/api/audiobook", "/api/workbench", "/api/devedit",
                                  "/api/forms", "/api/runs", "/api/style",
-                                 "/api/workflow", "/api/boards"):
+                                 "/api/workflow", "/api/boards", "/api/comic"):
                 self.send_error(404)
                 return
             try:
@@ -305,6 +306,12 @@ def make_handler(workspace: str | None, manuscript: str | None):
                                                     workspace=workspace,
                                                     background=True,
                                                     ahead=True)
+                elif self.path == "/api/comic":
+                    # The strip editor (comic_page.py): a comic series'
+                    # strips, their art, balloons, comments and export.
+                    from . import comic_page
+                    result = comic_page.dispatch(body.get("method", ""), params,
+                                                 workspace=workspace)
                 elif self.path == "/api/boards":
                     # Boards: an essay beside its past versions, coloured
                     # by shared topic (boards.py); a topic match runs on
