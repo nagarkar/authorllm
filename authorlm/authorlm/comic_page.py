@@ -581,13 +581,22 @@ def _git(cwd: Path, *args: str) -> str:
 
 
 def exports_stale(root: Path, stem: str) -> bool:
-    """True when the strip file or its layout changed after the last export,
-    so the images on disk no longer show what the strip says."""
+    """True when the strip file, its layout or a panel prompt changed after
+    the last export, so the images on disk no longer show what the strip
+    says. A rendered panel's description lives in its prompt file; editing
+    What we see does not touch the `.md`, and must still hold publish."""
     row = root / illus.ILLUS_DIR / f"{stem}-export-row.png"
     if not row.exists():
         return False
     sources = [root / f"{stem}.md", comic.layout_path(root, stem)]
-    return any(f.exists() and f.stat().st_mtime > row.stat().st_mtime + 1 for f in sources)
+    path = root / f"{stem}.md"
+    if path.exists():
+        for panel in comic.parse_strip(path.read_text(encoding="utf-8"))["panels"]:
+            ref = panel.slot.get("ref")
+            if ref:
+                sources.append(root / illus.ILLUS_DIR / illus.PROMPTS_SUBDIR / ref)
+    cutoff = row.stat().st_mtime + 1
+    return any(f.exists() and f.stat().st_mtime > cutoff for f in sources)
 
 
 def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
@@ -609,7 +618,7 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
         raise ValueError("the strip changed after its export; export again, then publish")
     stops = [f for f in comic.check_strip(root, data, series, final=True) if f["level"] == "stop"]
     if stops:
-        raise ValueError("held back: " + "; ".join(f"{f['where']}: {f['message']}" for f in stops))
+        raise ValueError("held back: " + "; ".join(f"{f['where']}: {f['text']}" for f in stops))
     panels = [directory / f"{stem}-export-panel-{i + 1}.png" for i in range(len(data["panels"]))]
     if not all(p.exists() for p in panels):
         raise LookupError("export the strip again: a panel image is missing")

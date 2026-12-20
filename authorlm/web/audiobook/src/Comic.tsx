@@ -243,6 +243,12 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
     const next = fresh?.layout.panels || {};
     layoutRef.current = next;
     setLayout(next);
+    // A renumber (delete / add / kind change) invalidates any earlier
+    // layout snapshot: undoing a pre-renumber move would put old `n`
+    // values back and letter the wrong lines on the next export.
+    const layoutStep = (s: Step) => s.label === "move a box" || s.label === "reset a box";
+    setUndo(u => u.filter(s => !layoutStep(s)));
+    setRedo(r => r.filter(s => !layoutStep(s)));
   };
   const commitPanel = (key: string, next: PanelLayout, label: string) => {
     const before = layoutRef.current, after = { ...before, [key]: next };
