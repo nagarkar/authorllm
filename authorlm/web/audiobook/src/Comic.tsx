@@ -140,7 +140,16 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
   const [note, setNote] = useState("");
   const load = useCallback(() => t.request<Strip>("strip", { stem }).then(v => setS(v)).catch(e => setErr((e as Error).message)), [t, stem]);
   useEffect(() => { void load(); }, [load]);
-  const { add, running } = useJobs(t, j => { if (j.state !== "done") setErr(`${j.kind}: ${j.error}`); void load(); });
+  const { add, running } = useJobs(t, j => {
+    if (j.state !== "done") setErr(`${j.kind}: ${j.error}`);
+    // A draft whose review failed is still a draft; say why the review is missing.
+    const r = j.result as { review?: string } | null;
+    if (j.kind === "draft" && j.state === "done" && r?.review && r.review !== "done") setErr(`The takes are in, but ${r.review}`);
+    void load();
+  });
+  // One model job at a time on a strip: a review that finishes late must not
+  // land on a draft or pick made while it ran.
+  const busy = running("draft") || running("review");
   const call = async <T,>(method: string, params: Record<string, unknown>): Promise<T | undefined> => {
     try { const r = await t.request<T>(method, { stem, ...params }); return r; }
     catch (e) { setErr((e as Error).message); return undefined; }
@@ -155,14 +164,14 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
       {err && <div className="status bad" role="alert">{err} <button className="linkish" onClick={() => setErr("")}>dismiss</button></div>}
       {note && <div className="status" role="status">{note} <button className="linkish" onClick={() => setNote("")}>dismiss</button></div>}
       <ExchangeBox s={s} call={call} reload={load} />
-      {(s.review || s.panels.length > 0 || s.takes.length > 0) && <ReviewCard s={s} busy={running("review") || running("draft")}
-        onReview={async () => { const j = await call<Job>("review", {}); if (j) add(j); }} />}
+      {(s.review || s.panels.length > 0 || s.takes.length > 0) && <ReviewCard s={s} busy={busy}
+        onReview={async () => { const j = await call<Job>("review", { target: s.panels.length ? "strip" : "takes" }); if (j) add(j); }} />}
       {(!s.panels.length || s.takes.length > 0) && <section className="comic-card">
         <h3>Takes</h3>
         {s.panels.length > 0 && <p className="small muted">Using a take replaces the strip below: its lettering and art start over.</p>}
-        <button className="btn take" disabled={running("draft")} onClick={async () => { const j = await call<Job>("draft", {}); if (j) add(j); }}>
+        <button className="btn take" disabled={busy} onClick={async () => { const j = await call<Job>("draft", {}); if (j) add(j); }}>
           {running("draft") ? "Drafting and reviewing takes…" : s.takes.length ? "Draft new takes" : "Draft takes"}</button>
-        {s.takes.map((tk, i) => <TakeCard key={i} tk={tk} i={i} onPick={async () => { await call("pickTake", { take: i + 1 }); await load(); }} />)}
+        {s.takes.map((tk, i) => <TakeCard key={i} tk={tk} i={i} disabled={busy} onPick={async () => { await call("pickTake", { take: i + 1 }); await load(); }} />)}
       </section>}
       {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} setNote={setNote} />}
     </div>
@@ -190,7 +199,7 @@ function ReviewCard({ s, busy, onReview }: { s: Strip; busy: boolean; onReview: 
   const rows = s.review.split("\n").map(r => r.trim()).filter(Boolean);
   const field = (k: string) => rows.filter(r => r.startsWith(`${k}:`)).map(r => r.slice(k.length + 1).trim());
   const findings = rows.filter(r => r.startsWith("- ")).map(r => r.slice(2));
-  const target = s.takes.length ? "takes" : "strip";
+  const target = s.panels.length ? "strip" : "takes";
   return (
     <section className="comic-card comic-review" aria-label="Review">
       <div className="comic-take-head"><h3>Review</h3>
@@ -200,15 +209,16 @@ function ReviewCard({ s, busy, onReview }: { s: Strip; busy: boolean; onReview: 
       {field("verdict").map((v, i) => <p key={i}><b>{v}</b></p>)}
       {findings.length > 0 && <ul className="small">{findings.map((f, i) => <li key={i}>{f}</li>)}</ul>}
       {field("recommendation").map((v, i) => <p key={i} className="small"><b>Recommends:</b> {v}</p>)}
+      {field("note").map((v, i) => <p key={i} className="small warnish">{v}</p>)}
       {field("option").length > 0 && <p className="small muted">Its rewrites are in the takes below, marked “review”.</p>}
     </section>
   );
 }
 
-function TakeCard({ tk, i, onPick }: { tk: Take; i: number; onPick: () => void }) {
+function TakeCard({ tk, i, onPick, disabled }: { tk: Take; i: number; onPick: () => void; disabled: boolean }) {
   return (
     <div className="comic-take">
-      <div className="comic-take-head"><b>{tk.name || `Take ${i + 1}`}</b><button className="btn take" onClick={onPick}>Use this take</button></div>
+      <div className="comic-take-head"><b>{tk.name || `Take ${i + 1}`}</b><button className="btn take" disabled={disabled} onClick={onPick}>Use this take</button></div>
       <p className="small"><b>Casting:</b> {tk.casting}<br /><b>Ending:</b> {tk.ending}
         {tk.note && <><br /><b>Gives up:</b> {tk.note}</>}</p>
       <ol className="comic-take-panels">

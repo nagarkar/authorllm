@@ -353,7 +353,7 @@ def _brief(manuscript: dict) -> str:
     return f.read_text(encoding="utf-8").strip() if f.exists() else ""
 
 
-def review_text(reply: dict, added: list[str]) -> str:
+def review_text(reply: dict, added: list, failed: str = "") -> str:
     """The `## Review` block: verdict, findings, recommendation, and the
     takes the rewrites became."""
     def one(v: object) -> str:   # one line; a quote the model escaped reads as a quote
@@ -362,8 +362,10 @@ def review_text(reply: dict, added: list[str]) -> str:
     rows = [f"verdict: {one(reply.get('verdict'))}", ""]
     rows += [f"- {one(f.get('where'))}: {one(f.get('text'))}" for f in reply.get("findings") or []]
     rows += ["", f"recommendation: {one(reply.get('recommendation'))}"]
-    for name, opt in zip(added, reply.get("options") or []):
+    for name, opt in added:
         rows.append(f"option: {name} (gives up: {one(opt.get('gives_up'))})")
+    if failed:
+        rows.append(f"note: {one(failed)}")
     return "\n".join(rows)
 
 
@@ -376,16 +378,28 @@ def _review_standing(db, manuscript: dict, path: Path) -> list[str]:
             if brief else standing)
 
 
-def _review_work(standing: list[str], manuscript: dict, path: Path, workspace: str | None) -> dict:
-    """One independent review of the strip file as it stands: its takes
-    when there are any, else the picked strip. The verdict goes into the
-    `## Review` block; each rewrite becomes a take to pick."""
-    data = comic.parse_strip(path.read_text(encoding="utf-8"), _prompts(manuscript))
-    if data["takes"]:
-        target = "takes"
-        script = "\n\n".join(f"{t['name'].upper()}\n{t['body']}" for t in data["takes"])
-    elif data["panels"]:
-        target = "strip"
+REWRITE_LABEL = "review"
+
+
+def _is_rewrite(take: dict) -> bool:
+    return f"· {REWRITE_LABEL}" in take["name"]
+
+
+def _review_work(standing: list[str], manuscript: dict, path: Path, workspace: str | None,
+                 target: str = "") -> dict:
+    """One independent review: of the drafted takes (`target` "takes"), or
+    of the picked strip ("strip"); by default the strip once there is one.
+    Rewrites from an earlier review are replaced, never stacked or read as
+    drafted takes. The verdict is written first, so a rewrite that cannot be
+    saved never loses it; and nothing is written if the file changed while
+    the model read it."""
+    raw = path.read_text(encoding="utf-8")
+    data = comic.parse_strip(raw, _prompts(manuscript))
+    drafted = [t for t in data["takes"] if not _is_rewrite(t)]
+    target = target or ("strip" if data["panels"] else "takes")
+    if target == "takes" and drafted:
+        script = "\n\n".join(f"{t['name'].upper()}\n{t['body']}" for t in drafted)
+    elif target == "strip" and data["panels"]:
         script = "THE PICKED STRIP\n" + comic.strip_script(data)
         if data["post"]:
             script += "\n\nPOST TEXT\n" + data["post"]["body"]
@@ -398,17 +412,29 @@ def _review_work(standing: list[str], manuscript: dict, path: Path, workspace: s
          "reply_schema": REVIEW_SCHEMA},
         "THE EXCHANGE (anonymised):\n" + exchange + "\n\n" + script
         + f"\n\nReview the {target}.")
+    if path.read_text(encoding="utf-8") != raw:
+        raise RuntimeError("the strip changed while it was being reviewed; review it again")
     options = [o for o in reply.get("options") or [] if (o.get("take") or {}).get("panels")]
-    added = comic.append_takes(path, [{**o["take"], "note": o.get("gives_up", "")} for o in options],
-                               "review") if options else []
-    comic.set_review(path, review_text(reply, added))
+    comic.drop_takes(path, lambda t: _is_rewrite(t))
+    comic.set_review(path, review_text(reply, []))
+    try:
+        added = comic.append_takes(path, [{**o["take"], "note": o.get("gives_up", "")}
+                                          for o in options], REWRITE_LABEL) if options else []
+        failed = ""
+    except Exception as e:  # noqa: BLE001 - the verdict stays; the reason is shown
+        added, failed = [], f"its rewrites could not be saved: {e}"
+    comic.set_review(path, review_text(reply, list(zip(added, options)), failed))
     return {"target": target, "options": len(added)}
 
 
-def review(db, manuscript: dict, stem: str, workspace: str | None, inline: bool = False) -> dict:
+def review(db, manuscript: dict, stem: str, workspace: str | None, inline: bool = False,
+           target: str = "") -> dict:
+    if target not in ("", "takes", "strip"):
+        raise ValueError("review the takes or the strip")
     path = _file(manuscript, stem)
     standing = _review_standing(db, manuscript, path)
-    return _job("review", lambda: _review_work(standing, manuscript, path, workspace), inline=inline)
+    return _job("review", lambda: _review_work(standing, manuscript, path, workspace, target),
+                inline=inline)
 
 
 def draft(db, manuscript: dict, stem: str, workspace: str | None, inline: bool = False) -> dict:
@@ -434,7 +460,7 @@ def draft(db, manuscript: dict, stem: str, workspace: str | None, inline: bool =
         # The review is part of every draft. A review that fails leaves the
         # takes in place and says why; Review again retries it.
         try:
-            reviewed = _review_work(review_standing, manuscript, path, workspace)
+            reviewed = _review_work(review_standing, manuscript, path, workspace, "takes")
         except Exception as e:  # noqa: BLE001 - reported on the job, never lost
             return {"takes": len(takes), "review": f"the review failed: {e}"}
         return {"takes": len(takes), "review": "done", "options": reviewed["options"]}
@@ -804,7 +830,8 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
     if method == "draft":
         return draft(db, manuscript, stem, workspace, inline=inline)
     if method == "review":
-        return review(db, manuscript, stem, workspace, inline=inline)
+        return review(db, manuscript, stem, workspace, inline=inline,
+                      target=str(params.get("target") or ""))
     if method == "pickTake":
         return comic.pick_take(_file(manuscript, stem), int(params["take"]))
     path = _file(manuscript, stem) if stem else None

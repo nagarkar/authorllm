@@ -464,6 +464,21 @@ def write_takes(path: Path, takes: list[dict]) -> None:
     _write(path, rows)
 
 
+def drop_takes(path: Path, which) -> int:
+    """Delete the takes `which(take)` selects (an earlier review's rewrites)."""
+    raw = path.read_text(encoding="utf-8")
+    gone = [t for t in parse_strip(raw)["takes"] if which(t)]
+    rows = raw.split("\n")
+    for t in sorted(gone, key=lambda b: -b["start"]):
+        del rows[t["start"] - 1:t["end"]]
+        i = t["start"] - 1
+        while 0 < i < len(rows) and rows[i - 1] == "" and rows[i] == "":
+            del rows[i]
+    if gone:
+        _write(path, rows)
+    return len(gone)
+
+
 def append_takes(path: Path, takes: list[dict], label: str) -> list[str]:
     """Add takes after the existing ones (a reviewer's rewrites), each
     named "Take N · <label>: <its name>". Returns the new names."""

@@ -584,6 +584,36 @@ def every_draft_is_reviewed(root: Path) -> None:
               job["state"] == "done" and job["result"]["target"] == "strip"
               and "THE PICKED STRIP" in msg and "Panel 1: The Mullah and the Herdsman." in msg
               and "POST TEXT" in msg, (job, msg[-300:]))
+        engine.reviews = [REVIEW, REVIEW, {**REVIEW, "options": []}]
+        _call(ws, "review", stem=stem)
+        _call(ws, "review", stem=stem)
+        model = _call(ws, "strip", stem=stem)
+        check("reviewing again replaces the last review's rewrites instead of stacking them",
+              [t["name"] for t in model["takes"]] == ["Take 1 · review: Spine"], model["takes"])
+        job = _call(ws, "review", stem=stem)
+        check("with rewrites waiting, a review still reads the picked strip, not them",
+              job["state"] == "done" and job["result"]["target"] == "strip"
+              and "THE PICKED STRIP" in engine.sent[-1][1] and "TAKE 1" not in engine.sent[-1][1], job)
+        bad = {**REVIEW, "options": [{"name": "Empty", "gives_up": "everything",
+                                      "take": {**REVIEW["options"][0]["take"], "panels": []}},
+                                     {**REVIEW["options"][0], "gives_up": "only a little"}]}
+        engine.reviews = [bad]
+        _call(ws, "review", stem=stem)
+        model = _call(ws, "strip", stem=stem)
+        check("a rewrite with no panels is left out, and each kept rewrite keeps its own note",
+              len(model["takes"]) == 1 and model["takes"][0]["note"] == "only a little"
+              and "(gives up: only a little)" in model["review"], (model["takes"], model["review"]))
+        path = ms / f"{stem}.md"
+
+        class Editing(FakeEngine):
+            def send(self, context, message):
+                path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+                return REVIEW
+        comic_page.ENGINE_FACTORY = lambda: Editing([])
+        job = _call(ws, "review", stem=stem)
+        check("a review that finds the strip changed under it writes nothing",
+              job["state"] == "failed" and "changed while it was being reviewed" in job["error"], job)
+        comic_page.ENGINE_FACTORY = lambda: engine
         engine.reviews = []
         stem2 = _call(ws, "newStrip", title="Unreviewed", exchange=EXCHANGE)["stem"]
         engine.replies = [TAKES]
