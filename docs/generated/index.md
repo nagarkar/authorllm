@@ -970,6 +970,12 @@ A book as a workflow of roles (book.py): each step is done by a person or an age
 
 Every served page wears the AuthorLM icon (metalm guidelines/ui.md#brand).
 
+## `tests.test_check_strip_stops`
+
+`authorlm/tests/test_check_strip_stops.py`
+
+Direct pins for `comic.check_strip` publish stops (#729).
+
 ## `tests.test_clamped_delta`
 
 `authorlm/tests/test_clamped_delta.py`
@@ -988,11 +994,23 @@ Every served page wears the AuthorLM icon (metalm guidelines/ui.md#brand).
 
 `clip ensure --json`: the plan/job shape podlm reads.
 
+## `tests.test_codex_image_timeout`
+
+`authorlm/tests/test_codex_image_timeout.py`
+
+Direct pin for Codex image renders skipping the API timeout (#723).
+
 ## `tests.test_comic`
 
 `authorlm/tests/test_comic.py`
 
 Comic strips (`comic.py`, `comic_page.dispatch`, `/api/comic`): a strip file from exchange to export, as the strip editor drives it.
+
+## `tests.test_comic_layout_gates`
+
+`authorlm/tests/test_comic_layout_gates.py`
+
+Direct pins for comic layout write gates and layout-driven stale exports (#729 review).
 
 ## `tests.test_comment_context`
 
@@ -1630,6 +1648,12 @@ Pure Omni helpers: model gate, duration clamp, billed USD from token usage, and 
 
 A file only the owner edits: `edits = "owner"` on its toc.toml entry.
 
+## `tests.test_paper_to_white`
+
+`authorlm/tests/test_paper_to_white.py`
+
+Direct pins for `epub_finish.paper_to_white` edge fade (#704).
+
 ## `tests.test_para_comments`
 
 `authorlm/tests/test_para_comments.py`
@@ -1713,6 +1737,12 @@ Hermetic tests: pdf2md must not treat margin stamps as a text layer.
 `authorlm/tests/test_preflight.py`
 
 `export preflight` (`authorlm/preflight.py`): the checks on a book before it is published.
+
+## `tests.test_preflight_helpers`
+
+`authorlm/tests/test_preflight_helpers.py`
+
+Direct pins for `preflight` publish-gate helpers (#717).
 
 ## `tests.test_preview_voice_stamp`
 
