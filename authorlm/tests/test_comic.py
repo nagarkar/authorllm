@@ -635,13 +635,17 @@ def panels_move_and_go(root: Path) -> None:
         stem = _call(ws, "newStrip", title="Order", exchange=EXCHANGE)["stem"]
         _call(ws, "draft", stem=stem)
         _call(ws, "pickTake", stem=stem, take=1)
-        for i in range(4):
-            _call(ws, "keyPanel", stem=stem, panel=i)
         before = _call(ws, "strip", stem=stem)["panels"]
         keys = [p["key"] for p in before]
+        check("picking a take names every panel", all(keys) and len(set(keys)) == 4, keys)
         _call(ws, "comment", stem=stem, anchor="line:1:0", text="Louder?")
         _call(ws, "comment", stem=stem, anchor="panel:0", text="Wider shot.")
+        rows = db.all("SELECT id, detail FROM paragraph_comments WHERE section_id = 'line:1:0'")
+        db.update("paragraph_comments", rows[0]["id"],
+                  {"detail": json.dumps({"reply": {"outcome": "line", "panel": 2, "line": 1}})})
         _call(ws, "movePanel", stem=stem, panel=1, to=0)
+        detail = json.loads(db.one("SELECT detail FROM paragraph_comments WHERE id = ?", (rows[0]["id"],))["detail"])
+        check("a waiting proposal follows its panel too", detail["reply"]["panel"] == 1, detail)
         after = _call(ws, "strip", stem=stem)
         check("moving panel 2 in front of panel 1 swaps them, lines and keys and all",
               [p["key"] for p in after["panels"]] == [keys[1], keys[0], keys[2], keys[3]]
@@ -697,7 +701,11 @@ def sources_inform_the_writing(root: Path) -> None:
     check("the chosen tabs are saved in series.toml, its other lines untouched",
           '[sources]\n"Essays" = ["god.md"]' in text and text.startswith("# the author's note stays")
           and comic.load_series(ms)["sources"] == {"Essays": ["god.md"]}, text)
+    toml.write_text(toml.read_text(encoding="utf-8").rstrip("\n") + "\n# a note after the list\n[later]\nx = 1\n",
+                    encoding="utf-8")
     _call(ws, "setSources", sources={"Essays": ["death.md", "god.md"]})
+    check("rewriting the list keeps the author's lines after it",
+          "# a note after the list\n[later]\nx = 1" in toml.read_text(encoding="utf-8"))
     check("choosing again replaces the list instead of adding a second table",
           toml.read_text(encoding="utf-8").count("[sources]") == 1
           and comic.load_series(ms)["sources"] == {"Essays": ["death.md", "god.md"]})
@@ -706,7 +714,11 @@ def sources_inform_the_writing(root: Path) -> None:
         check("a source must be a real manuscript", False)
     except LookupError:
         check("a source must be a real manuscript", True)
-    _call(ws, "setSources", sources={"Essays": ["god.md"]})
+    toml.write_text(toml.read_text(encoding="utf-8").replace('"Essays" = ', '"Gone" = ["a.md"]\n"Essays" = '),
+                    encoding="utf-8")
+    _call(ws, "setSources", sources={"Gone": ["a.md"], "Essays": ["god.md"]})
+    check("a saved source whose manuscript is gone is dropped, not a block on saving",
+          comic.load_series(ms)["sources"] == {"Essays": ["god.md"]})
     engine = FakeEngine([TAKES, {"variants": [
         {"text": "The kingdom is a hand already open.", "note": "an image", "source": "Essays: God Is Here"},
         {"text": "  ", "note": "empty", "source": ""}]}])

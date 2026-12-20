@@ -148,10 +148,11 @@ def set_sources(root, chosen: dict[str, list[str]]) -> None:
     rows = path.read_text(encoding="utf-8").split("\n") if path.exists() else []
     start = next((i for i, r in enumerate(rows) if r.strip() == "[sources]"), None)
     if start is not None:
-        end = next((i for i in range(start + 1, len(rows))
-                    if rows[i].lstrip().startswith("[")), len(rows))
-        while end > start + 1 and not rows[end - 1].strip():
-            end -= 1
+        # The table's own entries only: a comment or blank line after them,
+        # and whatever follows, stays where the author put it.
+        end = start + 1
+        while (end < len(rows) and rows[end].strip() and not rows[end].lstrip().startswith(("#", "["))):
+            end += 1
         del rows[start:end]
     else:
         while rows and not rows[-1].strip():

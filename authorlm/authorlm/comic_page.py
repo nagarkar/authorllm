@@ -416,11 +416,17 @@ def sources(db, manuscript: dict) -> dict:
 
 def set_sources(db, manuscript: dict, chosen: dict) -> dict:
     clean: dict[str, list[str]] = {}
+    saved = comic.load_series(_root(manuscript)).get("sources") or {}
     for name, files in (chosen or {}).items():
         files = [str(f) for f in files or [] if str(f).strip()]
         if not files:
             continue
-        api.get_manuscript(db, str(name))          # names an existing manuscript
+        try:
+            api.get_manuscript(db, str(name))
+        except LookupError:
+            if str(name) in saved:
+                continue          # a manuscript since removed: drop it, keep the rest
+            raise
         clean[str(name)] = sorted(set(files))
     comic.set_sources(_root(manuscript), clean)
     return {"chosen": clean}
@@ -481,6 +487,20 @@ def variants(db, manuscript: dict, stem: str, panel: int, n: int, workspace: str
 
 # ------------------------------------------------------- panel order and comments
 
+# One panel reorder at a time: each reads the strip, rewrites it and then
+# re-points the comments, and two interleaved would mix their mappings.
+_PANEL_LOCK = threading.Lock()
+
+
+def key_panels(manuscript: dict, stem: str) -> None:
+    """Give every panel its key (its prompt file), so its art, balloons and
+    comments can follow it when panels move; panels are keyed when a take
+    is picked, and again before any move, for strips picked earlier."""
+    root = _root(manuscript)
+    for i in range(len(_data(manuscript, stem)["panels"])):
+        illus.ensure_key(root, _panel_slot(manuscript, stem, i))
+
+
 def _remap_comments(db, manuscript: dict, stem: str, mapping: dict[int, int | None],
                     keys: dict[int, str | None], restore: tuple[str, int] | None = None) -> None:
     """Keep each comment on its panel when panels move. A deleted panel's
@@ -491,8 +511,15 @@ def _remap_comments(db, manuscript: dict, stem: str, mapping: dict[int, int | No
         if anchor.startswith("removed:"):
             if restore and anchor.startswith(f"removed:{restore[0]}|"):
                 parts = anchor.split("|", 1)[1].split(":")
+                old = int(parts[1])
                 parts[1] = str(restore[1])
-                db.update("paragraph_comments", r["id"], {"section_id": ":".join(parts)})
+                detail = json.loads(r.get("detail") or "{}")
+                reply = detail.get("reply") or {}
+                changes = {"section_id": ":".join(parts)}
+                if str(reply.get("panel") or "").isdigit():
+                    reply["panel"] = int(reply["panel"]) - old + restore[1]
+                    changes["detail"] = json.dumps(detail, ensure_ascii=False)
+                db.update("paragraph_comments", r["id"], changes)
             continue
         parts = anchor.split(":")
         if parts[0] not in ("panel", "line", "area") or len(parts) < 2 or not parts[1].isdigit():
@@ -501,6 +528,12 @@ def _remap_comments(db, manuscript: dict, stem: str, mapping: dict[int, int | No
         if old not in mapping:
             continue
         new = mapping[old]
+        detail = json.loads(r.get("detail") or "{}")
+        reply = detail.get("reply") or {}
+        if new is not None and new != old and str(reply.get("panel") or "").isdigit():
+            # A waiting proposal names its panel by number (from 1): keep it on the same panel.
+            reply["panel"] = int(reply["panel"]) - old + new
+            db.update("paragraph_comments", r["id"], {"detail": json.dumps(detail, ensure_ascii=False)})
         if new is None:
             db.update("paragraph_comments", r["id"], {"section_id": f"removed:{keys.get(old)}|{anchor}"})
         elif new != old:
@@ -509,7 +542,13 @@ def _remap_comments(db, manuscript: dict, stem: str, mapping: dict[int, int | No
 
 
 def move_panel(db, manuscript: dict, stem: str, panel: int, to: int) -> dict:
+    with _PANEL_LOCK:
+        return _move_panel(db, manuscript, stem, panel, to)
+
+
+def _move_panel(db, manuscript: dict, stem: str, panel: int, to: int) -> dict:
     path = _file(manuscript, stem)
+    key_panels(manuscript, stem)
     count = len(_data(manuscript, stem)["panels"])
     if not (0 <= panel < count and 0 <= to < count):
         raise ValueError(f"the strip has panels 1 to {count}")
@@ -521,7 +560,13 @@ def move_panel(db, manuscript: dict, stem: str, panel: int, to: int) -> dict:
 
 
 def delete_panel(db, manuscript: dict, stem: str, panel: int) -> dict:
+    with _PANEL_LOCK:
+        return _delete_panel(db, manuscript, stem, panel)
+
+
+def _delete_panel(db, manuscript: dict, stem: str, panel: int) -> dict:
     path = _file(manuscript, stem)
+    key_panels(manuscript, stem)
     data = _data(manuscript, stem)
     count = len(data["panels"])
     keys = {p.index: p.key for p in data["panels"]}
@@ -532,6 +577,11 @@ def delete_panel(db, manuscript: dict, stem: str, panel: int) -> dict:
 
 
 def restore_panel(db, manuscript: dict, stem: str, at: int, rows: list) -> dict:
+    with _PANEL_LOCK:
+        return _restore_panel(db, manuscript, stem, at, rows)
+
+
+def _restore_panel(db, manuscript: dict, stem: str, at: int, rows: list) -> dict:
     path = _file(manuscript, stem)
     count = len(_data(manuscript, stem)["panels"])
     comic.insert_panel(path, at, rows)
@@ -1029,7 +1079,9 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         return review(db, manuscript, stem, workspace, inline=inline,
                       target=str(params.get("target") or ""))
     if method == "pickTake":
-        return comic.pick_take(_file(manuscript, stem), int(params["take"]))
+        out = comic.pick_take(_file(manuscript, stem), int(params["take"]))
+        key_panels(manuscript, stem)
+        return out
     path = _file(manuscript, stem) if stem else None
     if method == "setLine":
         i, n = int(params["panel"]), int(params["n"])

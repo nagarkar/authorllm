@@ -121,6 +121,7 @@ function SourcesCard({ t }: { t: Transport }) {
   const [info, setInfo] = useState<SourcesInfo | null>(null);
   const [ms, setMs] = useState(() => localStorage.getItem(SOURCE_MS_KEY) || "");
   const [err, setErr] = useState("");
+  const [saving, setSaving] = useState(false);
   useEffect(() => { t.request<SourcesInfo>("sources", {}).then(setInfo).catch(e => setErr((e as Error).message)); }, [t]);
   useEffect(() => { if (ms) localStorage.setItem(SOURCE_MS_KEY, ms); }, [ms]);
   if (!info) return <section className="comic-card"><h3>Sources</h3><p className="muted">{err || "Loading…"}</p></section>;
@@ -129,8 +130,11 @@ function SourcesCard({ t }: { t: Transport }) {
   const toggle = async (file: string) => {
     if (!shown) return;
     const next = new Set(picked); if (next.has(file)) next.delete(file); else next.add(file);
-    try { setInfo({ ...info, ...(await t.request<{ chosen: Record<string, string[]> }>("setSources", { sources: { ...info.chosen, [shown.name]: [...next] } })) }); }
-    catch (e) { setErr((e as Error).message); }
+    // Only manuscripts that still exist are sent; one tick saves at a time.
+    const known = Object.fromEntries(Object.entries(info.chosen).filter(([n]) => info.manuscripts.some(m => m.name === n)));
+    setSaving(true); setErr("");
+    try { setInfo({ ...info, ...(await t.request<{ chosen: Record<string, string[]> }>("setSources", { sources: { ...known, [shown.name]: [...next] } })) }); }
+    catch (e) { setErr((e as Error).message); } finally { setSaving(false); }
   };
   const words = (name: string) => (info.chosen[name] || []).reduce((n, f) => n + (info.manuscripts.find(m => m.name === name)?.tabs.find(t => t.file === f)?.words || 0), 0);
   return (
@@ -144,7 +148,7 @@ function SourcesCard({ t }: { t: Transport }) {
           {info.manuscripts.map(m => <option key={m.name} value={m.name}>{m.name}{info.chosen[m.name] ? ` · ${info.chosen[m.name].length} ticked` : ""}</option>)}
         </select></label>
       {shown && <ul className="comic-source-tabs">
-        {shown.tabs.map(tb => <li key={tb.file}><label><input type="checkbox" checked={picked.has(tb.file)} onChange={() => void toggle(tb.file)} /> {tb.title} <span className="muted small">({tb.file}, {tb.words.toLocaleString()} words)</span></label></li>)}
+        {shown.tabs.map(tb => <li key={tb.file}><label><input type="checkbox" disabled={saving} checked={picked.has(tb.file)} onChange={() => void toggle(tb.file)} /> {tb.title} <span className="muted small">({tb.file}, {tb.words.toLocaleString()} words)</span></label></li>)}
       </ul>}
     </section>
   );
@@ -344,15 +348,23 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
   };
   // Panels move and go with undo; art, balloons and comments go with them
   // (comic_page.move_panel / delete_panel).
+  // Anything that holds a panel by its place (a selection, a comment being
+  // written, an area being marked, other ways to say a line) is let go
+  // whenever panels move, and the panel buttons wait for the move to finish.
+  const [moving, setMoving] = useState(false);
+  const panelOp = async (fn: () => Promise<void>) => {
+    setMoving(true); setSel(null); setEditing(null); setCommentAt(null); setAreaMode(null); clearVariants();
+    try { await fn(); await reload(); void loadComments(); } finally { setMoving(false); }
+  };
   const movePanel = async (panel: number, to: number) => {
-    const run = async (a: number, b: number) => { setSel(null); await call("movePanel", { panel: a, to: b }); await reload(); void loadComments(); };
+    const run = (a: number, b: number) => panelOp(async () => { await call("movePanel", { panel: a, to: b }); });
     await run(panel, to);
     record({ label: "move a panel", undo: () => run(to, panel), redo: () => run(panel, to) });
   };
   const deletePanel = async (panel: number) => {
     let rows: string[] = [];
-    const del = async () => { setSel(null); const r = await call<{ rows: string[] }>("deletePanel", { panel }); rows = r?.rows || []; await reload(); void loadComments(); };
-    const back = async () => { await call("restorePanel", { at: panel, rows }); await reload(); void loadComments(); };
+    const del = () => panelOp(async () => { const r = await call<{ rows: string[] }>("deletePanel", { panel }); rows = r?.rows || []; });
+    const back = () => panelOp(async () => { await call("restorePanel", { at: panel, rows }); });
     await del();
     if (rows.length) { record({ label: "delete a panel", undo: back, redo: del }); setNote(`Panel ${panel + 1} deleted. Undo puts it back.`); }
   };
@@ -377,8 +389,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
           <button className={view === "row" ? "on" : ""} aria-pressed={view === "row"} onClick={() => setView("row")}>Row</button>
           <button className={view === "stack" ? "on" : ""} aria-pressed={view === "stack"} onClick={() => setView("stack")}>Stack</button>
         </div>
-        <button className="btn" disabled={!undo.length} onClick={doUndo} title={undo.length ? `Undo ${undo[undo.length - 1].label}` : ""}>Undo</button>
-        <button className="btn" disabled={!redo.length} onClick={doRedo} title={redo.length ? `Redo ${redo[redo.length - 1].label}` : ""}>Redo</button>
+        <button className="btn" disabled={!undo.length || moving} onClick={doUndo} title={undo.length ? `Undo ${undo[undo.length - 1].label}` : ""}>Undo</button>
+        <button className="btn" disabled={!redo.length || moving} onClick={doRedo} title={redo.length ? `Redo ${redo[redo.length - 1].label}` : ""}>Redo</button>
         <ExportButton t={t} s={s} L={L} boxes={boxes} finalChecks={finalChecks} reload={reload} setNote={setNote} />
         <PublishButton t={t} s={s} setNote={setNote} />
       </div>
@@ -431,8 +443,9 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
       {commentAt && <CommentForm anchor={commentAt} onCancel={() => setCommentAt(null)} onSend={async (text) => {
         const r = await call<Job>("comment", { anchor: commentAt, text }); setCommentAt(null); if (r) void loadComments();
       }} />}
-      {s.panels.map(p => <PanelTools key={p.key || p.index} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render")}
-        onMove={(to) => movePanel(p.index, to)} onDelete={() => deletePanel(p.index)}
+      {/* Keyed by the panel's name (every panel has one once a take is picked), so a card's drafts stay with its panel when panels move. */}
+      {s.panels.map(p => <PanelTools key={p.key || `at-${p.index}`} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render")}
+        moving={moving} onMove={(to) => movePanel(p.index, to)} onDelete={() => deletePanel(p.index)}
         onComment={() => setCommentAt(`panel:${p.index}`)} onArea={() => setAreaMode(p.index)}
         onAdded={(ln, n) => record({ label: "add a line",
           undo: async () => { await call("deleteLine", { panel: p.index, n }); await reload(); await adoptLayout(); },
@@ -601,10 +614,10 @@ function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onA
   );
 }
 
-function PanelTools({ p, s, call, reload, addJob, rendering, onComment, onArea, onAdded, onMove, onDelete }: {
+function PanelTools({ p, s, call, reload, addJob, rendering, onComment, onArea, onAdded, onMove, onDelete, moving }: {
   p: Panel; s: Strip; call: <T>(m: string, q: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void; addJob: (j: Job) => void;
   rendering: boolean; onComment: () => void; onArea: () => void; onAdded: (ln: { kind: Kind; speaker: string; text: string }, n: number) => void;
-  onMove: (to: number) => void; onDelete: () => void;
+  onMove: (to: number) => void; onDelete: () => void; moving: boolean;
 }) {
   const [note, setNote] = useState("");
   const [desc, setDesc] = useState(p.description);
@@ -617,9 +630,9 @@ function PanelTools({ p, s, call, reload, addJob, rendering, onComment, onArea, 
       <div className="comic-take-head">
         <h3>Panel {p.index + 1} <span className="muted small">({p.cast.join(", ") || "no cast"})</span></h3>
         <div className="comic-row" role="group" aria-label={`Panel ${p.index + 1} order`}>
-          <button className="btn" disabled={p.index === 0} onClick={() => onMove(p.index - 1)} aria-label={`Move panel ${p.index + 1} earlier`}>← Earlier</button>
-          <button className="btn" disabled={p.index === s.panels.length - 1} onClick={() => onMove(p.index + 1)} aria-label={`Move panel ${p.index + 1} later`}>Later →</button>
-          <button className="btn danger" disabled={s.panels.length === 1} onClick={onDelete}>Delete panel</button>
+          <button className="btn" disabled={moving || p.index === 0} onClick={() => onMove(p.index - 1)} aria-label={`Move panel ${p.index + 1} earlier`}>← Earlier</button>
+          <button className="btn" disabled={moving || p.index === s.panels.length - 1} onClick={() => onMove(p.index + 1)} aria-label={`Move panel ${p.index + 1} later`}>Later →</button>
+          <button className="btn danger" disabled={moving || s.panels.length === 1} onClick={onDelete}>Delete panel</button>
         </div>
       </div>
       <label className="comic-field">What we see<textarea rows={3} value={desc} onChange={e => setDesc(e.target.value)} /></label>
