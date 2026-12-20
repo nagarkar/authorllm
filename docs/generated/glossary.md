@@ -16,6 +16,7 @@
 - **landing** (`authorlm.changes`): one call of `land`: a batch of changes to one file, all written or none.
 - **lint change** (`authorlm.lint_page`): one paragraph a fix changed, logged in `lint_changes` with its text before and after; Undo puts the before back through the same road.
 - **pack** (`authorlm.book`): what a role is handed when its run starts: its contract, the register entries in scope, what the steps before it returned, and, on a rerun, the superseded result as reference.
+- **panel key** (`authorlm.comic`): the panel slot's key (`illus.slot_key`).
 - **proof check** (`authorlm.proof`): one of the eight deterministic rules of this module, named by its code (`RULES`).
 - **reading** (`authorlm.register`): the machine's restatement, in one to three sentences, of what the author's words settle.
 - **ready prompt** (`authorlm.para_comments`): text the author pastes into a Claude session to carry a comment further than this page does.
@@ -32,6 +33,8 @@
 - **step contract** (`authorlm.book`): what a step asks of its role: its role, grain, the steps it follows, what it is given, what it returns and what it leaves alone. Not its actor.
 - **step event** (`authorlm.book`): one change of a step run's status, a row of `step_events`: the run, the status before and after, who, and why.
 - **step run** (`authorlm.book`): one attempt at one step for one scope, a row of `step_runs`: running (an agent has it), waiting (a person has it), done, failed (kept; the step can be started again), or superseded (kept, replaced by a restart).
+- **strip** (`authorlm.comic`): one comic, one `.md` file, one Doc tab.
+- **take** (`authorlm.comic`): one drafted casting and script, in its own `[Omit: all]` block until the author picks it.
 - **term index** (`authorlm.terms`): every recurring term of the manuscript, with its locations (file, section heading, paragraph number) and its definition-shaped sentences, from `Terms.index()`.
 - **text-changing step** (`authorlm.book`): a step whose definition says `changes_text = true`; under `direct`, the only kind of step that may land a change.
 - **thread** (`authorlm.para_comments`): a comment, its answer and the follow-ups on one paragraph.

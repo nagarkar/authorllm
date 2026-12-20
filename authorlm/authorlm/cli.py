@@ -10300,6 +10300,59 @@ def cmd_proposal(args):
         print(prop.dismiss(db, mid, dict(row), reason=args.why))
 
 
+def cmd_comic(args):
+    """Comic strips (comic.py, comic_page.py): the same work the strip editor
+    does, for a terminal or an agent. The editor's balloons and export live
+    only on the page, which letters in the browser."""
+    import json as _json
+    from . import comic, comic_page
+
+    db = _open_db(args)
+    manuscript = dict(_manuscript(db, args))
+    ws = getattr(args, "workspace", None)
+    p = list(args.params or [])
+
+    def call(method, **params):
+        return comic_page.dispatch(method, {"manuscript": manuscript["name"], **params},
+                                   workspace=ws, inline=True)
+
+    if args.action == "list":
+        info = call("series")
+        for s in info["strips"]:
+            print(f"{s['stem']}  {s['title']}  ({s['state']})")
+        return
+    if args.action == "new":
+        if len(p) < 2:
+            raise SystemExit('comic new "<title>" <exchange.txt>')
+        out = call("newStrip", title=p[0], exchange=Path(p[1]).read_text(encoding="utf-8"))
+        print(f"Created {out['stem']}.md")
+        return
+    if not p:
+        raise SystemExit(f"comic {args.action} needs the strip's stem")
+    stem = p[0]
+    if args.action == "draft":
+        job = call("draft", stem=stem)
+        print(f"Draft {job['state']}" + (f": {job['error']}" if job["error"] else
+              f": {job['result']['takes']} takes written into {stem}.md"))
+    elif args.action == "pick":
+        out = call("pickTake", stem=stem, take=int(p[1]))
+        print(f"Take {out['picked']} is the strip ({out['panels']} panels)")
+    elif args.action == "render":
+        job = call("render", stem=stem, panel=int(p[1]) - 1, note=args.note or "",
+                   count=args.count)
+        print(f"Render {job['state']}" + (f": {job['error']}" if job["error"] else
+              f": {', '.join(job['result']['written'] or [])}"))
+    elif args.action == "check":
+        findings = call("check", stem=stem, final=args.final)
+        for f in findings:
+            print(f"[{f['level']}] {f['where']}: {f['text']}")
+        if not findings:
+            print("No findings.")
+    elif args.action == "publish":
+        out = call("publish", stem=stem, dryRun=not args.live)
+        print(_json.dumps(out, indent=1, ensure_ascii=False))
+
+
 def cmd_style(args):
     db = _open_db(args)
     manuscript = _manuscript(db, args)
@@ -12934,6 +12987,18 @@ def build_parser() -> argparse.ArgumentParser:
                         "files from that lint check; a comma list "
                         "displaces several; edit --overrides '' clears it")
     p.set_defaults(func=cmd_style)
+
+    p = sub.add_parser("comic", help="comic strips: new, draft, pick, render, check, publish")
+    p.add_argument("action", choices=["list", "new", "draft", "pick", "render", "check", "publish"])
+    p.add_argument("params", nargs="*",
+                   help='new: "<title>" <exchange file>; draft/check/publish: <stem>; '
+                        "pick: <stem> <take number>; render: <stem> <panel number>")
+    p.add_argument("--note", help="render: a one-off direction for this render only")
+    p.add_argument("--count", type=int, default=2, help="render: candidates (default 2)")
+    p.add_argument("--final", action="store_true", help="check: also the export checks")
+    p.add_argument("--live", action="store_true",
+                   help="publish: open the site PR (default prints the plan only)")
+    p.set_defaults(func=cmd_comic)
 
     p = sub.add_parser("status", help="show current state")
     p.set_defaults(func=cmd_status)

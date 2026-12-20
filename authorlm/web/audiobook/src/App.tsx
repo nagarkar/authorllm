@@ -6,8 +6,9 @@ import { recall, remember } from "./remember";
 import { ReadList } from "./ReadingList";
 import { after, loadList, loadReading, saveList, saveReading } from "./readList";
 import { VoicePicker } from "./ListenVoice";
-import { boardsTransport, deveditTransport, formsTransport, request, runsTransport, setManuscript, styleTransport, workbenchTransport, workflowTransport } from "./transport";
+import { boardsTransport, comicTransport, deveditTransport, formsTransport, request, runsTransport, setManuscript, styleTransport, workbenchTransport, workflowTransport } from "./transport";
 import { Boards } from "./Boards";
+import { Comic } from "./Comic";
 import { Workflows, WorkflowPingPicker, WorkflowVoicePicker, parseRoute, routeItem } from "./Workflows";
 import { StyleLaws } from "./StyleLaws";
 import { Workbench } from "./Workbench";
@@ -54,12 +55,13 @@ const when = (iso: string | null | undefined) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 const mmss = (s: number | null | undefined) => s == null ? "" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
-type PageMode = "chapters" | "narration" | "pron" | "devedit" | "forms" | "runs" | "style" | "workflows" | "boards";
+type PageMode = "chapters" | "narration" | "pron" | "devedit" | "forms" | "runs" | "style" | "workflows" | "boards" | "comic";
 // #<manuscript>/<stem>, #<manuscript>/narration[:voices] (Narration.tsx), #<manuscript>/pron:<term>, #<manuscript>/devedit, #<manuscript>/forms or
 // #<manuscript>/runs[:<filter|lens>:<name>] (Filters & lenses, with the open one),
 // #<manuscript>/style[:<level>] (Style laws: all, guide:<name>, file:<name>, defaults),
 // #<manuscript>/workflows[:<essay>/<instance>/<step>] (Workflows),
-// #<manuscript>/boards[:<board>[/<topic>]] (Boards, Boards.tsx); a bare #<stem> opens
+// #<manuscript>/boards[:<board>[/<topic>]] (Boards, Boards.tsx),
+// #<manuscript>/comic[:<stem>] (Strips, Comic.tsx: the open strip); a bare #<stem> opens
 // on the server's -m manuscript.
 // Every view, in menu order: its name and one line of what is inside.
 const MODES: [PageMode, string, string][] = [
@@ -72,6 +74,7 @@ const MODES: [PageMode, string, string][] = [
   ["style", "Style", "Style laws: browse, edit, add and retire, by level"],
   ["workflows", "Workflows", "The per-essay editing workflow: lists, letter, construction, wrap-up, filters"],
   ["boards", "Boards", "An essay beside its past versions, coloured by shared topic, to merge from"],
+  ["comic", "Strips", "Comic strips: takes, art, balloons, comments, export and publish (a comic series only)"],
 ];
 const modeLabel = (m: PageMode) => MODES.find(x => x[0] === m)?.[1] ?? m;
 const parseHash = (): {ms: string; mode: PageMode; stem: string; term: string; tab?: string; item?: string; clip?: Clip | null} => {
@@ -87,6 +90,7 @@ const parseHash = (): {ms: string; mode: PageMode; stem: string; term: string; t
   if (h === "style" || h.startsWith("style:")) return {ms, mode: "style", stem: "", term: "", item: h.slice(6)};
   if (h === "workflows" || h.startsWith("workflows:")) return {ms, mode: "workflows", stem: "", term: "", item: h.slice(10)};
   if (h === "boards" || h.startsWith("boards:")) return {ms, mode: "boards", stem: "", term: "", item: h.slice(7)};
+  if (h === "comic" || h.startsWith("comic:")) return {ms, mode: "comic", stem: "", term: "", item: h.slice(6)};
   // #<manuscript>/<stem>[/<preview|take>:<id>]: the clip being listened to (listenPlace.ts).
   const {stem, clip} = parseChapterHash(h);
   return {ms, mode: "chapters", stem, term: "", clip};
@@ -137,6 +141,7 @@ export function App() {
   const [wfItem, setWfItem] = useState<string>(parseHash().mode === "workflows" ? parseHash().item || "" : "");
   // The open board and its topic filter name what is looked at: the hash.
   const [boardItem, setBoardItem] = useState<string>(parseHash().mode === "boards" ? parseHash().item || "" : "");
+  const [comicItem, setComicItem] = useState<string>(parseHash().mode === "comic" ? parseHash().item || "" : "");
   const [formsActions, setFormsActions] = useState<FormsActions | null>(null);
   const onFormsTabs = useCallback((tabs: FormsTab[], actions: FormsActions) => {
     setFormsTabs(tabs); setFormsActions(actions);
@@ -226,10 +231,11 @@ export function App() {
       : mode === "runs" ? (runsItem ? `runs:${runsItem}` : "runs")
       : mode === "style" ? (styleLevel ? `style:${styleLevel}` : "style")
       : mode === "workflows" ? (wfItem ? `workflows:${wfItem}` : "workflows")
-      : mode === "boards" ? (boardItem ? `boards:${boardItem}` : "boards") : chapterHash(stem, now);
+      : mode === "boards" ? (boardItem ? `boards:${boardItem}` : "boards")
+      : mode === "comic" ? (comicItem ? `comic:${comicItem}` : "comic") : chapterHash(stem, now);
     history.replaceState(null, "", `#${encodeURIComponent(ms)}/${rest}`);
     if (mode === "chapters" && stem) remember(`authorlm.lastStem.${ms}`, stem);
-  }, [ms, stem, mode, term, formsTab, runsItem, styleLevel, wfItem, boardItem, narTab, now]);
+  }, [ms, stem, mode, term, formsTab, runsItem, styleLevel, wfItem, boardItem, comicItem, narTab, now]);
   const switchManuscript = useCallback((name: string) => {
     audioRef.current?.pause();
     setNow(null);
@@ -489,7 +495,7 @@ export function App() {
   const placed = placeComments(comments, chapter && chapter.stem === stem ? chapter.sections.map(x => x.id) : []);
 
   return (
-    <div className={mode === "boards" && boardItem ? "page wide" : "page"}>
+    <div className={(mode === "boards" && boardItem) || mode === "comic" ? "page wide" : "page"}>
       <header>
         {/* One compact bar on every width (owner's ask 2026-11-26, "Use standard
             UI controls like drop-downs, … menus, etc."): the view's name opens a
@@ -610,6 +616,7 @@ export function App() {
         onLevel={l => { setStyleLevel(l); window.scrollTo({top: 0}); }} />}
       {mode === "workflows" && <Workflows key={ms} transport={workflowTransport} lintTransport={runsTransport} manuscript={ms} route={parseRoute(wfItem)}
         onRoute={r => setWfItem(routeItem(r))} />}
+      {mode === "comic" && <Comic key={ms} transport={comicTransport} manuscript={ms} stem={comicItem} onStem={s => { setComicItem(s); window.scrollTo({top: 0}); }} />}
       {mode === "boards" && <Boards key={ms} transport={boardsTransport} manuscript={ms} route={boardItem} onRoute={setBoardItem} />}
       {mode === "runs" && <FiltersLenses key={ms} transport={runsTransport} manuscript={ms} open={runsItem} onOpen={setRunsItem} />}
       {mode === "chapters" && <JobStrip jobs={jobs} held={status.held || []} onForms={openForms} onStop={() => act("stop", {})} />}
