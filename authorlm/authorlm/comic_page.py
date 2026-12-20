@@ -20,6 +20,7 @@ Methods:
     setPanel {stem, panel, description}
     setPost {stem, text}
     saveLayout {stem, layout}
+    keyPanel {stem, panel}            -> the panel's key, minted if it has none
     render {stem, panel, note?, count?} -> job: new candidates for the panel
     pickArt {stem, panel, name}
     renderSheet {cast, note?, count?, from?} -> job: candidates for a character sheet
@@ -280,11 +281,21 @@ def jobs(ids: list[str]) -> dict:
                 for i in ids}
 
 
-def _engine():
+def engine_choice(manuscript: dict) -> tuple[str, str]:
+    """(engine, model) for the series' model turns: series.toml `[engine]`
+    `name` and `model` when set, else the comment engine
+    (`para_comments.engine_choice`, the global config)."""
+    from . import para_comments
+    own = comic.load_series(_root(manuscript)).get("engine") or {}
+    name, model = para_comments.engine_choice()
+    return (str(own.get("name") or name), str(own.get("model") or (model if not own.get("name") else "")))
+
+
+def _engine(manuscript: dict):
     if ENGINE_FACTORY:
         return ENGINE_FACTORY()
     from . import para_comments
-    return para_comments._make_engine(*para_comments.engine_choice())
+    return para_comments._make_engine(*engine_choice(manuscript))
 
 
 def _standing(db, manuscript: dict, file: str) -> list[str]:
@@ -308,7 +319,7 @@ def draft(db, manuscript: dict, stem: str, workspace: str | None, inline: bool =
     standing = _standing(db, manuscript, path.name)
 
     def work():
-        engine = _engine()
+        engine = _engine(manuscript)
         reply = engine.send({"standing": standing, "manuscript": manuscript["name"],
                              "essay": path.name, "workspace": workspace,
                              "protocol": DRAFT_PROMPT.read_text(encoding="utf-8"),
@@ -440,8 +451,7 @@ def post_comment(db_factory, db, manuscript: dict, stem: str, anchor: str, text:
     if not text:
         raise ValueError("a comment needs words")
     what = _anchor_text(manuscript, stem, anchor)
-    from . import para_comments
-    engine_name, model = para_comments.engine_choice()
+    engine_name, model = engine_choice(manuscript)
     base = ko_fields("pc")
     cid = base["id"]
     db.insert("paragraph_comments", {
@@ -456,7 +466,7 @@ def post_comment(db_factory, db, manuscript: dict, stem: str, anchor: str, text:
     def work():
         wdb = db_factory()
         try:
-            engine = _engine()
+            engine = _engine(manuscript)
             history = "".join(f"\nEarlier: {r['comment']}\nAnswer: {r['answer']}\n" for r in earlier)
             reply = engine.send({"standing": standing, "manuscript": manuscript["name"],
                                  "essay": path.name, "workspace": workspace,
@@ -632,7 +642,7 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
 
 # ------------------------------------------------------------------ dispatch
 
-METHODS = ("series", "strip", "newStrip", "setExchange", "draft", "pickTake", "setLine",
+METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "pickTake", "setLine",
            "addLine", "deleteLine", "setPanel", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish")
@@ -693,6 +703,11 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         return render(factory, manuscript, stem, int(params["panel"]),
                       str(params.get("note") or ""), int(params.get("count") or 2),
                       workspace, inline=inline)
+    if method == "keyPanel":
+        # A panel gets its key (and its prompt file) the first time its
+        # balloons are placed, so lettering can come before any art.
+        slot = illus.ensure_key(root, _panel_slot(manuscript, stem, int(params["panel"])))
+        return {"key": slot["key"]}
     if method == "pickArt":
         p = _data(manuscript, stem)["panels"][int(params["panel"])]
         return pick_art(manuscript, f"{stem}.md", p.key, str(params["name"]))

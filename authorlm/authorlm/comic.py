@@ -99,6 +99,7 @@ DEFAULT_SERIES: dict = {
     "export": {"panel_px": 1080, "gutter_px": 24, "community_px": 1080},
     "names": {},
     "publish": {"site_repo": "", "site_slug": "", "base": "main"},
+    "engine": {"name": "", "model": ""},
 }
 
 KINDS = ("speech", "thought", "shout", "whisper", "caption", "sfx")

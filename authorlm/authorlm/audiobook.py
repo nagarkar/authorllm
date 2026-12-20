@@ -843,12 +843,20 @@ def dispatch(method: str, params: dict[str, Any],
     if method not in METHODS:
         raise ValueError(f"unknown audiobook method {method!r} (one of "
                          f"{', '.join(METHODS)})")
-    s = session(workspace, params.get("manuscript"), db=db, inline=inline)
     if method == "manuscripts":
         # A fresh connection: the session's belongs to the thread that
         # opened it, and the server answers each request on its own thread.
-        return {"current": s.manuscript["name"],
-                "manuscripts": manuscripts(db or api.open_db(workspace))}
+        # A comic series has no audio export, so no session: the page opens
+        # it on its strip editor (`comics`).
+        adb = db or api.open_db(workspace)
+        try:
+            current = session(workspace, params.get("manuscript"), db=db,
+                              inline=inline).manuscript["name"]
+        except (audio.AudioError, OSError, LookupError, ValueError):
+            current = api.get_manuscript(adb, params.get("manuscript"))["name"]
+        return {"current": current, "manuscripts": manuscripts(adb),
+                "comics": comic_series(adb)}
+    s = session(workspace, params.get("manuscript"), db=db, inline=inline)
     if method == "status":
         return s.status(params.get("stem"))
     if method == "jobs":
@@ -893,13 +901,28 @@ def dispatch(method: str, params: dict[str, Any],
 
 def manuscripts(db) -> list[str]:
     """The manuscripts the page's dropdown offers: those with an audio
-    export (`audio export` writes it; one without has nothing to play)."""
+    export (`audio export` writes it; one without has nothing to play),
+    and every comic series (its strip editor)."""
+    out = []
+    comics = set(comic_series(db))
+    for m in api.list_manuscripts(db):
+        try:
+            if m["name"] in comics or (audio.audio_dir(m) / audio.BOOK_FILENAME).exists():
+                out.append(m["name"])
+        except (audio.AudioError, OSError, KeyError, TypeError):
+            continue
+    return out
+
+
+def comic_series(db) -> list[str]:
+    """The manuscripts that are comic series (a `series.toml`, comic.py)."""
+    from . import comic
     out = []
     for m in api.list_manuscripts(db):
         try:
-            if (audio.audio_dir(m) / audio.BOOK_FILENAME).exists():
+            if comic.is_series(m["path"]):
                 out.append(m["name"])
-        except (audio.AudioError, OSError, KeyError, TypeError):
+        except (OSError, KeyError, TypeError):
             continue
     return out
 

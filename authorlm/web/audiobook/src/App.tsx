@@ -101,12 +101,19 @@ export function App() {
   // loads until the choice is known, so no request goes to the wrong book.
   const [ms, setMs] = useState<string>("");
   const [manuscripts, setManuscripts] = useState<string[]>([]);
+  // Comic series (a series.toml) have no audio export: they open on the
+  // strip editor only (Comic.tsx), with no audiobook status behind them.
+  const [comics, setComics] = useState<string[]>([]);
+  const comicsRef = useRef<string[]>([]);
   useEffect(() => {
-    request<{current: string; manuscripts: string[]}>("manuscripts", {})
+    request<{current: string; manuscripts: string[]; comics?: string[]}>("manuscripts", {})
       .then(r => {
         const asked = parseHash().ms;
         const pick = asked && r.manuscripts.includes(asked) ? asked : r.current;
         setManuscripts(r.manuscripts.includes(r.current) ? r.manuscripts : [r.current, ...r.manuscripts]);
+        comicsRef.current = r.comics || [];
+        setComics(r.comics || []);
+        if ((r.comics || []).includes(pick)) setMode("comic");
         setManuscript(pick);
         setMs(pick);
       })
@@ -202,7 +209,7 @@ export function App() {
 
   const load = useCallback(async (s: string) => {
     const m = latestMs.current;
-    if (!m) return;
+    if (!m || comicsRef.current.includes(m)) return;
     try {
       const st = await request<Status>("status", s ? {stem: s} : {});
       if (s !== latestStem.current || m !== latestMs.current) return;
@@ -248,6 +255,9 @@ export function App() {
     setBoardItem("");
     setStyleLevel("");
     setWfItem("");
+    setComicItem("");
+    if (comicsRef.current.includes(name)) setMode("comic");
+    else setMode(m => m === "comic" ? "chapters" : m);
     setMs(name);
   }, []);
   const openWord = useCallback((t: string) => { setTerm(t); setMode("pron"); window.scrollTo({top: 0}); }, []);
@@ -483,6 +493,20 @@ export function App() {
   }, [now, playable, continuous]);
 
   // ------------------------------------------------------- render
+  if (ms && comics.includes(ms)) return (
+    <div className="page wide">
+      <header>
+        <div className="topbar">
+          <img className="brand-icon" src="/icon-192.png" alt="AuthorLM" />
+          <span className="view-pick" title="Comic strips">Strips</span>
+          {manuscripts.length > 1 && <select className="ms-pick" value={ms} onChange={e => switchManuscript(e.target.value)} aria-label="Manuscript">
+            {manuscripts.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>}
+        </div>
+      </header>
+      <Comic key={ms} transport={comicTransport} manuscript={ms} stem={comicItem} onStem={s => { setComicItem(s); window.scrollTo({top: 0}); }} />
+    </div>
+  );
   if (error && !status) return <div className="boot bad">{error}</div>;
   if (!status) return <div className="boot">Opening {ms || "the audiobook"}…</div>;
   const {book, doc, account, jobs} = status;
@@ -554,7 +578,7 @@ export function App() {
               <button className="close" onClick={() => setMenuOpen(false)} aria-label="Close the menu">✕</button>
             </div>
             {account && <div className="sheet-note">{fmt(account.remaining)} ElevenLabs characters left</div>}
-            {MODES.map(([m, label, about]) => {
+            {MODES.filter(([m]) => m !== "comic").map(([m, label, about]) => {
               const count = m === "forms" && formsSummary ? formsSummary.open - formsSummary.ruled : null;
               return <button key={m} role="menuitemradio" aria-checked={mode === m} className={`sheet-item${mode === m ? " on" : ""}`}
                 onClick={() => { setMode(m); setMenuOpen(false); window.scrollTo({top: 0}); }}>

@@ -136,7 +136,7 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
   const [s, setS] = useState<Strip | null>(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
-  const load = useCallback(() => t.request<Strip>("strip", { stem }).then(v => { setS(v); setErr(""); }).catch(e => setErr((e as Error).message)), [t, stem]);
+  const load = useCallback(() => t.request<Strip>("strip", { stem }).then(v => setS(v)).catch(e => setErr((e as Error).message)), [t, stem]);
   useEffect(() => { void load(); }, [load]);
   const { add, running } = useJobs(t, j => { if (j.state !== "done") setErr(`${j.kind}: ${j.error}`); void load(); });
   const call = async <T,>(method: string, params: Record<string, unknown>): Promise<T | undefined> => {
@@ -202,7 +202,9 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
   const [view, setView] = useState<"row" | "stack">(() => (localStorage.getItem(VIEW_KEY) as "row" | "stack") || "row");
   useEffect(() => localStorage.setItem(VIEW_KEY, view), [view]);
   const [layout, setLayout] = useState<Record<string, PanelLayout>>(s.layout.panels || {});
-  useEffect(() => setLayout(s.layout.panels || {}), [s.layout]);
+  // Only this page writes the layout, so it is read once per strip; a
+  // reload after a text edit must not put back positions saved since.
+  useEffect(() => setLayout(s.layout.panels || {}), [s.stem]);  // eslint-disable-line react-hooks/exhaustive-deps
   const [sel, setSel] = useState<Sel>(null);
   const [editing, setEditing] = useState<{ panel: number; n: number } | null>(null);
   const [undo, setUndo] = useState<Step[]>([]);
@@ -222,11 +224,17 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
 
   const boxes = (p: Panel) => boxesFor(p.key ? layout[p.key] : undefined, p.lines);
   const record = (step: Step) => { setUndo(u => [...u, step]); setRedo([]); };
+  // The layout as last set, for saves that finish after an await (a panel
+  // getting its key): building on a render's stale copy dropped moves.
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const saveLayout = async (next: Record<string, PanelLayout>) => {
+    layoutRef.current = next;
     setLayout(next);
     await call("saveLayout", { layout: { panels: next } });
   };
-  const commitLayout = (before: Record<string, PanelLayout>, after: Record<string, PanelLayout>, label: string) => {
+  const commitPanel = (key: string, next: PanelLayout, label: string) => {
+    const before = layoutRef.current, after = { ...before, [key]: next };
     void saveLayout(after);
     record({ label, undo: () => saveLayout(before), redo: () => saveLayout(after) });
   };
@@ -273,9 +281,10 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
             editing={editing} setEditing={setEditing} areaMode={areaMode === p.index}
             pins={threads.filter(th => !th.dismissed && th.anchor.split(":")[1] === String(p.index))}
             onArea={(a) => { setAreaMode(null); setCommentAt(`area:${p.index}:${a.map(v => v.toFixed(3)).join(",")}`); }}
-            onMoved={(next) => {
-              if (!p.key) { setNote("Render this panel once before placing its balloons: the layout is kept under the panel's picture key."); return; }
-              commitLayout(layout, { ...layout, [p.key]: next }, "move a box");
+            onMoved={async (next) => {
+              let key = p.key;
+              if (!key) { key = (await call<{ key: string }>("keyPanel", { panel: p.index }))?.key || null; if (!key) return; await reload(); }
+              commitPanel(key, next, "move a box");
             }}
             onText={(n, text) => setLine(p.index, n, { text })} />
         ))}
@@ -292,9 +301,9 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
         onComment={() => setCommentAt(`line:${sel.panel}:${sel.n}`)}
         onReset={() => {
           const p = s.panels[sel.panel]; if (!p.key) return;
-          const cur = layout[p.key]; if (!cur) return;
+          const cur = layoutRef.current[p.key]; if (!cur) return;
           const strip = (list: Box[]) => list.filter(b => b.n !== sel.n);
-          commitLayout(layout, { ...layout, [p.key]: { balloons: strip(cur.balloons || []), sfx: strip(cur.sfx || []) } }, "reset a box");
+          commitPanel(p.key, { balloons: strip(cur.balloons || []), sfx: strip(cur.sfx || []) }, "reset a box");
         }} />}
       {commentAt && <CommentForm anchor={commentAt} onCancel={() => setCommentAt(null)} onSend={async (text) => {
         const r = await call<Job>("comment", { anchor: commentAt, text }); setCommentAt(null); if (r) void loadComments();
