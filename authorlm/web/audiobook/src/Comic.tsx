@@ -17,7 +17,7 @@ interface TakePanel { description: string; cast: string[]; lines: { kind: Kind; 
 interface Take { name: string; casting: string; ending: string; postText: string; panels: TakePanel[]; }
 interface Finding { level: "stop" | "warn"; where: string; text: string; }
 interface Series { series: { title: string }; lettering: { dialogue_font: string; sfx_font: string; uppercase: boolean }; branding: { signature: string; site: string; title_bar: boolean }; export: { panel_px: number; gutter_px: number }; }
-interface Strip { stem: string; title: string; stripTitle: string; number: string; exchange: string; takes: Take[]; post: string; panels: Panel[]; layout: { panels: Record<string, PanelLayout> }; series: Series; castIds: string[]; checks: Finding[]; exports: Record<string, string>; }
+interface Strip { stem: string; title: string; stripTitle: string; number: string; exchange: string; takes: Take[]; post: string; panels: Panel[]; layout: { panels: Record<string, PanelLayout> }; series: Series; castIds: string[]; checks: Finding[]; exports: Record<string, string>; exportsStale: boolean; }
 interface CastMember { id: string; key: string | null; description: string; picked: string | null; pickedUrl: string | null; candidates: Cand[]; }
 interface SeriesInfo { name: string; series: Series; cast: CastMember[]; strips: { stem: string; title: string; state: string; panels: number; takes: number; exported: boolean }[]; }
 interface Job { id: string; kind: string; state: "running" | "done" | "failed" | "missing"; error: string; result: unknown; }
@@ -44,7 +44,9 @@ function useJobs(t: Transport, onDone: (j: Job) => void) {
     }, 1500);
     return () => window.clearInterval(timer);
   }, [pending.join(","), t]);
-  const add = (j: Job) => setJobs(prev => ({ ...prev, [j.id]: j }));
+  // A job that finished (or failed) before its reply arrived is never
+  // polled, so it reports here.
+  const add = (j: Job) => { setJobs(prev => ({ ...prev, [j.id]: j })); if (j.state !== "running") done.current(j); };
   const running = (kind: string) => Object.values(jobs).some(j => j.kind === kind && j.state === "running");
   return { jobs, add, running };
 }
@@ -233,6 +235,15 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
     setLayout(next);
     await call("saveLayout", { layout: { panels: next } });
   };
+  // Adding, deleting or re-kinding a line renumbers its panel's boxes on
+  // the server (comic.renumber_layout); take that copy, so the next save
+  // here does not write the old numbering back.
+  const adoptLayout = async () => {
+    const fresh = await call<Strip>("strip", {});
+    const next = fresh?.layout.panels || {};
+    layoutRef.current = next;
+    setLayout(next);
+  };
   const commitPanel = (key: string, next: PanelLayout, label: string) => {
     const before = layoutRef.current, after = { ...before, [key]: next };
     void saveLayout(after);
@@ -241,7 +252,10 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
   const setLine = async (panel: number, n: number, change: { text?: string; kind?: Kind; speaker?: string }) => {
     const ln = s.panels[panel].lines[n];
     const before = { text: ln.text, kind: ln.kind, speaker: ln.speaker };
-    const run = async (v: typeof change) => { await call("setLine", { panel, n, ...v }); await reload(); };
+    const run = async (v: typeof change) => {
+      await call("setLine", { panel, n, ...v }); await reload();
+      if (v.kind && v.kind !== ln.kind) await adoptLayout();
+    };
     await run(change);
     record({ label: "edit a line", undo: () => run(before), redo: () => run(change) });
   };
@@ -293,8 +307,17 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
         onChange={(c) => setLine(sel.panel, sel.n, c)}
         onDelete={async () => {
           const p = s.panels[sel.panel]; const ln = p.lines[sel.n];
-          const del = async () => { await call("deleteLine", { panel: sel.panel, n: ln.n }); await reload(); };
-          const back = async () => { await call("addLine", { panel: sel.panel, kind: ln.kind, speaker: ln.speaker, text: ln.text }); await reload(); };
+          const panel = sel.panel;
+          let boxes: unknown = null;
+          const del = async () => {
+            const r = await call<{ boxes: unknown }>("deleteLine", { panel, n: ln.n });
+            boxes = r?.boxes || null; await reload(); await adoptLayout();
+          };
+          // Back where it was, with the boxes it had.
+          const back = async () => {
+            await call("addLine", { panel, at: ln.n, boxes, kind: ln.kind, speaker: ln.speaker, text: ln.text });
+            await reload(); await adoptLayout();
+          };
           setSel(null); await del();
           record({ label: "delete a line", undo: back, redo: del });
         }}
@@ -310,7 +333,9 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote }: {
       }} />}
       {s.panels.map(p => <PanelTools key={p.index} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render")}
         onComment={() => setCommentAt(`panel:${p.index}`)} onArea={() => setAreaMode(p.index)}
-        onAdded={() => record({ label: "add a line", undo: async () => { await call("deleteLine", { panel: p.index, n: p.lines.length }); await reload(); }, redo: async () => {} })} />)}
+        onAdded={(ln, n) => record({ label: "add a line",
+          undo: async () => { await call("deleteLine", { panel: p.index, n }); await reload(); await adoptLayout(); },
+          redo: async () => { await call("addLine", { panel: p.index, at: n, ...ln }); await reload(); await adoptLayout(); } })} />)}
       <Comments t={t} threads={threads} reload={loadComments} after={reload} addJob={addJob} s={s} />
       <PostBox s={s} call={call} reload={reload} />
     </>
@@ -430,11 +455,15 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
 function InlineEditor({ box, text, onDone }: { box: Box; text: string; onDone: (t: string | null) => void }) {
   const [v, setV] = useState(text);
   const ref = useRef<HTMLTextAreaElement>(null);
+  // Escape unmounts the editor, and the blur that follows must not save:
+  // the first finish wins.
+  const over = useRef(false);
+  const finish = (t: string | null) => { if (over.current) return; over.current = true; onDone(t); };
   useEffect(() => { ref.current?.focus(); ref.current?.select(); }, []);
   return <textarea ref={ref} className="comic-inline" aria-label="Balloon text" value={v}
     style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${Math.max(box.h, 0.12) * 100}%` }}
-    onChange={e => setV(e.target.value)} onBlur={() => onDone(v)}
-    onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onDone(v); } if (e.key === "Escape") onDone(null); }} />;
+    onChange={e => setV(e.target.value)} onBlur={() => finish(v)}
+    onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finish(v); } if (e.key === "Escape") finish(null); }} />;
 }
 
 function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset }: { line: Line; panel: Panel; onChange: (c: { text?: string; kind?: Kind; speaker?: string }) => void; onDelete: () => void; onComment: () => void; onReset: () => void }) {
@@ -462,7 +491,7 @@ function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset }: {
 
 function PanelTools({ p, s, call, reload, addJob, rendering, onComment, onArea, onAdded }: {
   p: Panel; s: Strip; call: <T>(m: string, q: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void; addJob: (j: Job) => void;
-  rendering: boolean; onComment: () => void; onArea: () => void; onAdded: () => void;
+  rendering: boolean; onComment: () => void; onArea: () => void; onAdded: (ln: { kind: Kind; speaker: string; text: string }, n: number) => void;
 }) {
   const [note, setNote] = useState("");
   const [desc, setDesc] = useState(p.description);
@@ -493,7 +522,12 @@ function PanelTools({ p, s, call, reload, addJob, rendering, onComment, onArea, 
         <select value={kind} onChange={e => setKind(e.target.value as Kind)} aria-label="New line kind">{KINDS.map(k => <option key={k}>{k}</option>)}</select>
         {kind !== "caption" && kind !== "sfx" && <input value={speaker} onChange={e => setSpeaker(e.target.value)} placeholder="Speaker" aria-label="New line speaker" list="comic-speakers" />}
         <input value={text} onChange={e => setText(e.target.value)} placeholder="A new line" aria-label={`New line, panel ${p.index + 1}`} />
-        <button className="btn" disabled={!text.trim()} onClick={async () => { await call("addLine", { panel: p.index, kind, speaker, text }); setText(""); await reload(); onAdded(); }}>Add</button>
+        <button className="btn" disabled={!text.trim()} onClick={async () => {
+          const ln = { kind, speaker, text };
+          const r = await call<{ n: number }>("addLine", { panel: p.index, ...ln });
+          if (!r) return;
+          setText(""); await reload(); onAdded(ln, r.n);
+        }}>Add</button>
       </div>
       {s.checks.filter(f => f.where.startsWith(`panel ${p.index + 1}`)).length > 0 && <p className="small warnish">See the checks above for this panel.</p>}
     </section>
@@ -624,11 +658,12 @@ function PublishButton({ t, s, setNote }: { t: Transport; s: Strip; setNote: (n:
   const [busy, setBusy] = useState(false);
   const run = async (dryRun: boolean) => {
     setBusy(true);
-    try { const r = await t.request<{ branch: string; files: string[]; repo: string; pr?: string }>("publish", { stem: s.stem, dryRun }); setPlan(r); if (r.pr) setNote(`Site PR opened: ${r.pr} (not merged; merging deploys the site).`); }
+    try { const r = await t.request<{ branch: string; files: string[]; repo: string; pr?: string; updated?: boolean }>("publish", { stem: s.stem, dryRun }); setPlan(r); if (r.pr) setNote(`Site PR ${r.updated ? "updated" : "opened"}: ${r.pr} (not merged; merging deploys the site).`); }
     catch (e) { setNote(`Publish: ${(e as Error).message}`); } finally { setBusy(false); }
   };
   return <>
-    <button className="btn" disabled={busy || !s.exports.row} onClick={() => run(true)} title={s.exports.row ? "" : "Export first"}>Publish…</button>
+    <button className="btn" disabled={busy || !s.exports.row || s.exportsStale} onClick={() => run(true)}
+      title={!s.exports.row ? "Export first" : s.exportsStale ? "The strip changed after its export: export again first" : ""}>Publish…</button>
     {plan && !plan.pr && <div className="comic-pop" role="dialog" aria-label="Publish plan">
       <p>Opens a PR on the site repo (<code>{plan.repo}</code>), branch <code>{plan.branch}</code>, with {plan.files.length} files. It is not merged: merging deploys the site.</p>
       <ul className="small">{plan.files.map(f => <li key={f}>{f}</li>)}</ul>

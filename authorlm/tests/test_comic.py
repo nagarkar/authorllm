@@ -410,6 +410,118 @@ def a_failed_draft_is_reported(root: Path) -> None:
         comic_page.ENGINE_FACTORY = None
 
 
+def edits_keep_the_strip_whole(root: Path) -> None:
+    """Review findings on PR #729: line numbers, layout, tags and comment
+    targets stay consistent through deletes, undo, kind changes and stale
+    exports."""
+    ws, db, manuscript, ms, site = _series(root, "edits")
+    exch = EXCHANGE.replace("B: I am Christ.", "\nB: I am Christ.")
+    comic_page.ENGINE_FACTORY = lambda: FakeEngine([TAKES])
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Edits", exchange=exch)["stem"]
+        _call(ws, "draft", stem=stem)
+        _call(ws, "pickTake", stem=stem, take=1)
+        text = (ms / f"{stem}.md").read_text(encoding="utf-8")
+        check("picking a take leaves the author's blank lines in the exchange alone",
+              "every day.\n\nB: I am Christ." not in text and "\n\nB: I am Christ." in text, text[:600])
+        key = _call(ws, "keyPanel", stem=stem, panel=0)["key"]
+        boxes = {"panels": {key: {"balloons": [
+            {"n": 0, "x": 0.1, "y": 0.1, "w": 0.3, "h": 0.2},
+            {"n": 1, "x": 0.6, "y": 0.1, "w": 0.3, "h": 0.2}], "sfx": []}}}
+        _call(ws, "saveLayout", stem=stem, layout=boxes)
+        gone = _call(ws, "deleteLine", stem=stem, panel=0, n=0)
+        lay = _call(ws, "strip", stem=stem)["layout"]["panels"][key]["balloons"]
+        check("deleting a line moves the later balloon up to its new number with its box",
+              lay == [{"n": 0, "x": 0.6, "y": 0.1, "w": 0.3, "h": 0.2}], lay)
+        _call(ws, "addLine", stem=stem, panel=0, at=0, boxes=gone["boxes"],
+              **{k: gone["deleted"][k] for k in ("kind", "speaker", "text")})
+        model = _call(ws, "strip", stem=stem)
+        lay = sorted(model["layout"]["panels"][key]["balloons"], key=lambda b: b["n"])
+        check("undoing the delete puts the line back where it was, with its box",
+              model["panels"][0]["lines"][0]["text"] == "May God soften your heart, friend."
+              and [b["x"] for b in lay] == [0.1, 0.6], (model["panels"][0]["lines"], lay))
+        _call(ws, "setLine", stem=stem, panel=0, n=1, kind="sfx")
+        lay = _call(ws, "strip", stem=stem)["layout"]["panels"][key]
+        check("a line that becomes a sound effect keeps its place",
+              [b["x"] for b in lay["sfx"]] == [0.6] and [b["n"] for b in lay["balloons"]] == [0], lay)
+        for bad, label in ((lambda: _call(ws, "setLine", stem=stem, panel=0, n=0, text="  "),
+                            "emptying a line is turned back (delete it instead)"),
+                           (lambda: _call(ws, "deleteLine", stem=stem, panel=-1, n=0),
+                            "a panel number outside the strip is turned back")):
+            try:
+                bad()
+                check(label, False)
+            except ValueError:
+                check(label, True)
+        path = ms / f"{stem}.md"
+        rows = path.read_text(encoding="utf-8").split("\n")
+        i = next(j for j, r in enumerate(rows) if r.startswith("[Illustration: The Herdsman sips tea."))
+        rows[i] = "[Illustration: The Herdsman sips tea. | cast: herdsman | size: 1024x1024]"
+        path.write_text("\n".join(rows), encoding="utf-8")
+        _call(ws, "setPanel", stem=stem, panel=1, description="The Herdsman sips slowly.")
+        check("saving a description keeps the tag's other options",
+              "[Illustration: The Herdsman sips slowly. | cast: herdsman | size: 1024x1024]"
+              in path.read_text(encoding="utf-8"))
+        for i in range(4):
+            _call(ws, "render", stem=stem, panel=i, count=1)
+        url = "data:image/png;base64," + base64.b64encode(png(8, 4)).decode()
+        site.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=site, check=True)
+        out = _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
+        check("export is fresh straight after", out["written"] and not _call(ws, "strip", stem=stem)["exportsStale"])
+        import os, time
+        later = time.time() + 5
+        os.utime(path, (later, later))
+        check("a strip edited after its export says so", _call(ws, "strip", stem=stem)["exportsStale"])
+        try:
+            _call(ws, "publish", stem=stem)
+            check("publish declines an export older than the strip", False)
+        except ValueError as e:
+            check("publish declines an export older than the strip", "export again" in str(e), e)
+        _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
+        os.utime(path, None)
+        old = ms / "_illustrations" / f"{stem}-export-panel-5.png"
+        old.write_bytes(png())
+        _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
+        check("an export clears panel images a longer, earlier export left", not old.exists())
+        try:
+            _call(ws, "export", stem=stem, images={"row": url, "panels": ["data:image/jpeg;base64,AA"]})
+        except ValueError:
+            pass
+        check("a failed export leaves the last good panel images alone",
+              (ms / "_illustrations" / f"{stem}-export-panel-4.png").exists())
+        plan = _call(ws, "publish", stem=stem)
+        check("publish names exactly the strip's panels",
+              sum("panel-" in f for f in plan["files"]) == 4, plan["files"])
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
+def comment_targets_must_be_named(root: Path) -> None:
+    ws, db, manuscript, ms, site = _series(root, "targets")
+    comic_page.ENGINE_FACTORY = lambda: FakeEngine([TAKES, {"outcome": "line", "text": "Try this.",
+                                                           "proposed": "New words.", "note": "",
+                                                           "panel": 0, "line": 0}])
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Targets", exchange=EXCHANGE)["stem"]
+        _call(ws, "draft", stem=stem)
+        _call(ws, "pickTake", stem=stem, take=1)
+        r = _call(ws, "comment", stem=stem, anchor="panel:0", text="Better words?")
+        before = (ms / f"{stem}.md").read_text(encoding="utf-8")
+        try:
+            _call(ws, "commentApply", id=r["comment"])
+            check("an answer that names no panel or line changes nothing", False)
+        except ValueError:
+            check("an answer that names no panel or line changes nothing",
+                  (ms / f"{stem}.md").read_text(encoding="utf-8") == before)
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
 def alt_text_reads_like_a_description(root: Path) -> None:
     from types import SimpleNamespace as NS
     from authorlm import comic
@@ -452,6 +564,7 @@ def main() -> None:
     for fn in (lines_parse_every_kind, series_defaults_and_cast,
                a_manuscript_without_series_is_left_alone, exchange_to_export,
                takes_are_replaced_not_stacked, a_failed_draft_is_reported,
+               edits_keep_the_strip_whole, comment_targets_must_be_named,
                alt_text_reads_like_a_description, server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)

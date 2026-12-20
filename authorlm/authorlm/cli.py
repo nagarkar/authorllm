@@ -10338,6 +10338,8 @@ def cmd_comic(args):
         out = call("pickTake", stem=stem, take=int(p[1]))
         print(f"Take {out['picked']} is the strip ({out['panels']} panels)")
     elif args.action == "render":
+        if len(p) < 2 or not p[1].isdigit() or int(p[1]) < 1:
+            raise SystemExit("comic render needs a panel number, counting from 1")
         job = call("render", stem=stem, panel=int(p[1]) - 1, note=args.note or "",
                    count=args.count)
         print(f"Render {job['state']}" + (f": {job['error']}" if job["error"] else

@@ -295,6 +295,10 @@ def parse_take(body: str) -> dict:
 
 def format_line(kind: str, speaker: str, text: str) -> str:
     text = " ".join(str(text).split())
+    if not text:
+        # `NAME: ` with nothing after it is not a line to the parser: the
+        # row would stay in the file and drop out of the strip.
+        raise ValueError("a line needs words; delete the line instead")
     if kind in ("caption", "sfx"):
         return f"{kind}: {text}"
     who = speaker.strip().upper() or "?"
@@ -310,9 +314,8 @@ def set_line(path: Path, panel_index: int, n: int, *, text: str | None = None,
              prompts: dict | None = None) -> dict:
     """Rewrite one line of a panel in place (the editor's inline edit)."""
     raw = path.read_text(encoding="utf-8")
-    data = parse_strip(raw, prompts)
-    panel = data["panels"][panel_index]
-    line = panel.lines[n]
+    panel = _panel(parse_strip(raw, prompts), panel_index)
+    line = _line(panel, n)
     new = format_line(kind or line.kind, line.speaker if speaker is None else speaker,
                       line.text if text is None else text)
     rows = raw.split("\n")
@@ -322,24 +325,41 @@ def set_line(path: Path, panel_index: int, n: int, *, text: str | None = None,
 
 
 def add_line(path: Path, panel_index: int, kind: str, speaker: str, text: str,
-             prompts: dict | None = None) -> dict:
-    """Append a line to a panel (after its last line, or its tag and embed)."""
+             prompts: dict | None = None, at: int | None = None) -> dict:
+    """Add a line to a panel: before line `at` (0-based) when given, else
+    after its last line (or its tag and embed)."""
     if kind not in KINDS:
         raise ValueError(f"kind is one of {', '.join(KINDS)}")
+    new = format_line(kind, speaker, text)
     raw = path.read_text(encoding="utf-8")
-    data = parse_strip(raw, prompts)
-    panel = data["panels"][panel_index]
+    panel = _panel(parse_strip(raw, prompts), panel_index)
     rows = raw.split("\n")
-    after = panel.lines[-1].lineno if panel.lines else panel.tag_line + (1 if panel.embed else 0)
-    rows.insert(after, format_line(kind, speaker, text))
+    if at is not None and 0 <= at < len(panel.lines):
+        rows.insert(panel.lines[at].lineno - 1, new)
+        n = at
+    else:
+        after = panel.lines[-1].lineno if panel.lines else panel.tag_line + (1 if panel.embed else 0)
+        rows.insert(after, new)
+        n = len(panel.lines)
     _write(path, rows)
-    return {"n": len(panel.lines)}
+    return {"n": n}
+
+
+def _panel(data: dict, index: int):
+    if not 0 <= index < len(data["panels"]):
+        raise ValueError(f"the strip has panels 1 to {len(data['panels'])}")
+    return data["panels"][index]
+
+
+def _line(panel, n: int):
+    if not 0 <= n < len(panel.lines):
+        raise ValueError(f"panel {panel.index + 1} has lines 1 to {len(panel.lines)}")
+    return panel.lines[n]
 
 
 def delete_line(path: Path, panel_index: int, n: int, prompts: dict | None = None) -> dict:
     raw = path.read_text(encoding="utf-8")
-    data = parse_strip(raw, prompts)
-    line = data["panels"][panel_index].lines[n]
+    line = _line(_panel(parse_strip(raw, prompts), panel_index), n)
     rows = raw.split("\n")
     del rows[line.lineno - 1]
     _write(path, rows)
@@ -350,8 +370,10 @@ def set_panel_description(path: Path, panel_index: int, description: str,
                           root: Path, prompts: dict | None = None) -> dict:
     """Change what a panel shows. An externalized panel's description lives
     in its prompt file; an inline one in its tag."""
+    if not description.strip():
+        raise ValueError("a panel needs a description")
     raw = path.read_text(encoding="utf-8")
-    panel = parse_strip(raw, prompts)["panels"][panel_index]
+    panel = _panel(parse_strip(raw, prompts), panel_index)
     ref = panel.slot.get("ref")
     if ref:
         pfile = root / illus.ILLUS_DIR / illus.PROMPTS_SUBDIR / ref
@@ -360,8 +382,13 @@ def set_panel_description(path: Path, panel_index: int, description: str,
                          encoding="utf-8")
     else:
         rows = raw.split("\n")
-        cast = panel.slot.get("cast") or []
-        rows[panel.tag_line - 1] = panel_tag(description, cast)
+        # Only the description changes: cast, size, caption, alt and the
+        # rest of the tag's options stay as they are.
+        tag = rows[panel.tag_line - 1]
+        desc = " ".join(description.replace("[", "(").replace("]", ")").split())
+        m = re.match(r"(\s*\[Illustration:\s*)(.*?)(\s*(?:\|.*)?\]\s*)$", tag)
+        rows[panel.tag_line - 1] = (m.group(1) + desc + m.group(3)) if m else \
+            panel_tag(description, panel.slot.get("cast") or [])
         _write(path, rows)
     return {"description": description.strip()}
 
@@ -439,6 +466,11 @@ def pick_take(path: Path, number: int) -> dict:
         spans.append((data["post"]["start"], data["post"]["end"]))
     for start, end in sorted(spans, reverse=True):
         del rows[start - 1:end]
+        # Close the gap the removed block leaves, and nothing else: blank
+        # lines the author left elsewhere (inside the exchange) stay.
+        i = start - 1
+        while 0 < i < len(rows) and rows[i - 1] == "" and rows[i] == "":
+            del rows[i]
     while rows and rows[-1] == "":
         rows.pop()
     title = data["title"].split("·", 1)[-1].strip() or "Untitled"
@@ -446,8 +478,7 @@ def pick_take(path: Path, number: int) -> dict:
     number_text = m.group(1) if m else ""
     rows += ["", *omit_block("Post", take.get("postText") or ""), "",
              *strip_block(title, number_text, take["panels"]), ""]
-    text = "\n".join(re.sub(r"\n{3,}", "\n\n", "\n".join(rows)).split("\n"))
-    path.write_text(text, encoding="utf-8")
+    path.write_text("\n".join(rows), encoding="utf-8")
     return {"picked": number, "panels": len(take["panels"])}
 
 
@@ -477,6 +508,51 @@ def load_layout(root: Path, stem: str) -> dict:
     data = json.loads(p.read_text(encoding="utf-8"))
     data.setdefault("panels", {})
     return data
+
+
+def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | None = None,
+                    inserted: int | None = None, boxes: dict | None = None,
+                    kind_from: str | None = None, kind_to: str | None = None,
+                    n: int | None = None) -> dict:
+    """Keep a panel's saved boxes on their lines when lines come and go.
+    Boxes are keyed by line number within the panel, so removing line
+    `removed` drops its boxes and moves every later box up one; inserting
+    at `inserted` moves every box at or after it down one and puts `boxes`
+    (what an earlier removal returned) back. A line that turns from a
+    sound effect into a balloon, or back, carries its box across. Returns
+    the boxes a removal took out."""
+    if not key:
+        return {}
+    layout = load_layout(root, stem)
+    panel = layout["panels"].get(key)
+    if not panel:
+        return {}
+    taken: dict = {}
+    for kind in ("balloons", "sfx"):
+        out = []
+        for b in panel.get(kind) or []:
+            if removed is not None and b.get("n") == removed:
+                taken[kind] = b
+                continue
+            if removed is not None and b.get("n", 0) > removed:
+                b = {**b, "n": b["n"] - 1}
+            if inserted is not None and b.get("n", 0) >= inserted:
+                b = {**b, "n": b["n"] + 1}
+            out.append(b)
+        if inserted is not None and boxes and boxes.get(kind):
+            out.append({**boxes[kind], "n": inserted})
+        panel[kind] = out
+    if kind_from and kind_to and n is not None:
+        src, dst = ("sfx" if kind_from == "sfx" else "balloons",
+                    "sfx" if kind_to == "sfx" else "balloons")
+        if src != dst:
+            box = next((b for b in panel.get(src) or [] if b.get("n") == n), None)
+            if box:
+                panel[src] = [b for b in panel[src] if b is not box]
+                moved = {k: v for k, v in box.items() if k not in ("tx", "ty", "rot")}
+                panel.setdefault(dst, []).append(moved)
+    layout_path(root, stem).write_text(json.dumps(layout, indent=2), encoding="utf-8")
+    return taken
 
 
 def save_layout(root: Path, stem: str, layout: dict) -> dict:
