@@ -682,6 +682,47 @@ def panels_move_and_go(root: Path) -> None:
         comic_page.RENDER = None
 
 
+def hidden_panels_stay_out_of_the_export(root: Path) -> None:
+    ws, db, manuscript, ms, site = _series(root, "hidden")
+    comic_page.ENGINE_FACTORY = lambda: FakeEngine([TAKES])
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Hide", exchange=EXCHANGE)["stem"]
+        _call(ws, "draft", stem=stem)
+        _call(ws, "pickTake", stem=stem, take=1)
+        _call(ws, "saveLayout", stem=stem, layout={"panels": {}})
+        _call(ws, "hidePanel", stem=stem, panel=1, hidden=True)
+        model = _call(ws, "strip", stem=stem)
+        check("a hidden panel is still in the editor, marked hidden",
+              len(model["panels"]) == 4 and [p["hidden"] for p in model["panels"]] == [False, True, False, False],
+              model["panels"])
+        check("checks count only the shown panels and say nothing about the hidden one",
+              not any(f["where"].startswith("panel 2") for f in model["checks"]), model["checks"])
+        data = comic_page._data(manuscript, stem)
+        alt = comic.alt_text(data)
+        check("the alt text leaves the hidden panel out and numbers the rest as a reader sees them",
+              "slurp" not in alt.lower() and "Panel 3." in alt and "Panel 4." not in alt, alt)
+        check("a reviewer reads only the shown panels", "sips tea" not in comic.strip_script(data))
+        _call(ws, "saveLayout", stem=stem, layout={"panels": {}})
+        check("saving balloon positions keeps the panel hidden",
+              _call(ws, "strip", stem=stem)["panels"][1]["hidden"])
+        _call(ws, "movePanel", stem=stem, panel=1, to=3)
+        check("a hidden panel stays hidden when it moves",
+              [p["hidden"] for p in _call(ws, "strip", stem=stem)["panels"]] == [False, False, False, True])
+        for i in (0, 1, 2):
+            _call(ws, "hidePanel", stem=stem, panel=i, hidden=True)
+        checks = _call(ws, "check", stem=stem, final=True)
+        check("hiding every panel holds the export back",
+              any(f["level"] == "stop" and f["text"] == "every panel is hidden" for f in checks), checks)
+        for i in range(4):
+            _call(ws, "hidePanel", stem=stem, panel=i, hidden=False)
+        check("showing a panel again puts it back",
+              not any(p["hidden"] for p in _call(ws, "strip", stem=stem)["panels"]))
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
 def sources_inform_the_writing(root: Path) -> None:
     ws, db, manuscript, ms, site = _series(root, "sources")
     other = ws / "Essays"
@@ -796,6 +837,7 @@ def main() -> None:
                takes_are_replaced_not_stacked, a_failed_draft_is_reported,
                edits_keep_the_strip_whole, comment_targets_must_be_named,
                every_draft_is_reviewed, panels_move_and_go, sources_inform_the_writing,
+               hidden_panels_stay_out_of_the_export,
                alt_text_reads_like_a_description, server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)

@@ -71,6 +71,12 @@ already exists, because the Doc cannot carry it.
 2026-12-19: image models render word-free art, the tool overlays the
 balloons), so rewording a line never needs a new render.
 
+**Hidden panels** stay in the strip and in the editor (shown dimmed) but are
+left out of everything that leaves it: the export, the alt text, the
+published pages, the checks and what a reviewer reads. Which panels are
+hidden is the editor's, like the layout, so it is kept in the layout file
+(`hidden`: panel keys) and travels with the panel when panels move.
+
 Never imports: gdocs, audiobook (the page reaches this module through
 `comic_page`).
 
@@ -86,8 +92,10 @@ Terms:
 
 from __future__ import annotations
 
+import functools
 import json
 import re
+import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -602,11 +610,18 @@ def set_review(path: Path, text: str) -> None:
     _write(path, rows)
 
 
+def shown(data: dict) -> list:
+    """The panels that go out: every panel whose key is not hidden
+    (`data["hidden"]`, filled in by whoever loaded the strip)."""
+    hidden = data.get("hidden") or ()
+    return [p for p in data["panels"] if getattr(p, "key", None) not in hidden or not hidden]
+
+
 def strip_script(data: dict) -> str:
     """The picked strip as a script a reader (or a reviewer) can follow:
-    each panel's description and cast, then its lines."""
+    each shown panel's description and cast, then its lines."""
     rows = []
-    for p in data["panels"]:
+    for p in shown(data):
         cast = p.slot.get("cast") or []
         rows.append(f"Panel {p.index + 1}: {' '.join(str(p.slot.get('prompt', '')).split())}"
                     + (f" | cast: {', '.join(cast)}" if cast else ""))
@@ -669,6 +684,41 @@ def layout_path(root: Path, stem: str) -> Path:
     return Path(root) / illus.ILLUS_DIR / f"{stem}{LAYOUT_SUFFIX}"
 
 
+# Every read-modify-write of a layout file (balloon saves, line renumbering,
+# hiding) holds this lock, so one never writes back another's stale copy.
+_LAYOUT_LOCK = threading.RLock()
+
+
+def _layout_locked(fn):
+    @functools.wraps(fn)
+    def run(*args, **kwargs):
+        with _LAYOUT_LOCK:
+            return fn(*args, **kwargs)
+    return run
+
+
+def hidden_keys(root: Path, stem: str) -> set[str]:
+    return {str(k) for k in load_layout(root, stem).get("hidden") or []}
+
+
+@_layout_locked
+def set_hidden(root: Path, stem: str, key: str, hidden: bool) -> list[str]:
+    """Hide a panel from the export (or show it again), by its key."""
+    if not key:
+        raise ValueError("a panel is hidden by its key")
+    data = load_layout(root, stem)
+    keys = set(data.get("hidden") or [])
+    if hidden:
+        keys.add(key)
+    else:
+        keys.discard(key)
+    data["hidden"] = sorted(keys)
+    p = layout_path(root, stem)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    return data["hidden"]
+
+
 def load_layout(root: Path, stem: str) -> dict:
     p = layout_path(root, stem)
     if not p.exists():
@@ -678,6 +728,7 @@ def load_layout(root: Path, stem: str) -> dict:
     return data
 
 
+@_layout_locked
 def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | None = None,
                     inserted: int | None = None, boxes: dict | None = None,
                     kind_from: str | None = None, kind_to: str | None = None,
@@ -723,6 +774,7 @@ def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | No
     return taken
 
 
+@_layout_locked
 def save_layout(root: Path, stem: str, layout: dict) -> dict:
     """The editor's balloons and sound effects. Every position is a
     fraction of the panel (0..1); anything else is a mistake, not a
@@ -738,8 +790,10 @@ def save_layout(root: Path, stem: str, layout: dict) -> dict:
                     raise ValueError(f"panel {key}: box {k} must be a fraction of the panel")
     p = layout_path(root, stem)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"panels": panels}, indent=1, ensure_ascii=False) + "\n",
-                 encoding="utf-8")
+    # The page saves boxes only; which panels are hidden is kept as it was.
+    hidden = load_layout(root, stem).get("hidden") or []
+    p.write_text(json.dumps({"panels": panels, **({"hidden": hidden} if hidden else {})},
+                            indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     return {"saved": str(p.name)}
 
 
@@ -795,9 +849,11 @@ def check_strip(root: Path, data: dict, series: dict, *, final: bool = False) ->
     findings hold an export back; the author decides every `warn`."""
     out: list[dict] = []
     fmt = series.get("format") or {}
-    panels = data["panels"]
+    panels = shown(data)
     cast_known = set(cast_ids(root))
     lo, hi = int(fmt.get("min_panels", 3)), int(fmt.get("max_panels", 5))
+    if data["panels"] and not panels:
+        out.append({"level": "stop", "where": "strip", "text": "every panel is hidden"})
     if panels and not lo <= len(panels) <= hi:
         out.append({"level": "warn", "where": "strip",
                     "text": f"{len(panels)} panels; the series uses {lo} to {hi}"})
@@ -852,7 +908,7 @@ def check_strip(root: Path, data: dict, series: dict, *, final: bool = False) ->
             if rx.search(data["post"]["body"]):
                 out.append({"level": "stop", "where": "post",
                             "text": f"the post text contains {what}"})
-    if final and not panels:
+    if final and not data["panels"]:
         out.append({"level": "stop", "where": "strip", "text": "no [Strip] block yet"})
     return out
 
@@ -883,13 +939,14 @@ def _seen(prompt: str) -> str:
 
 
 def alt_text(data: dict) -> str:
-    """The strip as words, panel by panel: what is drawn, then what is said."""
+    """The strip as words, panel by panel (the shown panels, numbered as a
+    reader sees them): what is drawn, then what is said."""
     parts = []
-    for p in data["panels"]:
+    for number, p in enumerate(shown(data), start=1):
         said = " ".join(
             f"Sound: {ln.text}." if ln.kind == "sfx"
             else f"Caption: {ln.text}" if ln.kind == "caption"
             else f"{ln.speaker.title()}: {ln.text}"
             for ln in p.lines)
-        parts.append(f"Panel {p.index + 1}. {_seen(p.slot.get('prompt', ''))} {said}".strip())
+        parts.append(f"Panel {number}. {_seen(p.slot.get('prompt', ''))} {said}".strip())
     return " ".join(parts)

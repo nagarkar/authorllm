@@ -12,7 +12,7 @@ import type { Transport } from "./transport";
 import { S, boxesFor, drawPanel, fit, fontFor, outline, tail, type Box, type Kind, type Line, type PanelLayout } from "./comicDraw";
 
 interface Cand { name: string; n: string; url: string; }
-interface Panel { index: number; key: string | null; description: string; cast: string[]; art: string | null; artUrl: string | null; candidates: Cand[]; lines: (Line & { lineno: number })[]; }
+interface Panel { index: number; key: string | null; hidden: boolean; description: string; cast: string[]; art: string | null; artUrl: string | null; candidates: Cand[]; lines: (Line & { lineno: number })[]; }
 interface TakePanel { description: string; cast: string[]; lines: { kind: Kind; speaker: string; text: string }[]; }
 interface Take { name: string; casting: string; ending: string; postText: string; note: string; panels: TakePanel[]; }
 interface Finding { level: "stop" | "warn"; where: string; text: string; }
@@ -374,6 +374,13 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
     await run(panel, to);
     record({ label: "move a panel", undo: () => run(to, panel), redo: () => run(panel, to) });
   };
+  // Hidden panels stay on the page, dimmed, and stay out of the export
+  // (comic.shown); kept in the layout file with the panel's key.
+  const hidePanel = async (panel: number, hidden: boolean) => {
+    const run = (h: boolean) => panelOp(async () => { await call("hidePanel", { panel, hidden: h }); });
+    await run(hidden);
+    record({ label: hidden ? "hide a panel" : "show a panel", undo: () => run(!hidden), redo: () => run(hidden) });
+  };
   const deletePanel = async (panel: number) => {
     let rows: string[] = [];
     const del = () => panelOp(async () => { const r = await call<{ rows: string[] }>("deletePanel", { panel }); rows = r?.rows || []; });
@@ -414,7 +421,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
       <div className={`comic-strip ${view}`}>
         {s.panels.map(p => (
           <div key={p.key || `at-${p.index}`} data-slot={p.index}
-            className={`comic-panel-slot${dragFrom === p.index ? " dragging" : ""}${dragOver === p.index && dragFrom !== null && dragFrom >= 0 && dragFrom !== p.index ? " drop-target" : ""}`}>
+            className={`comic-panel-slot${p.hidden ? " is-hidden" : ""}${dragFrom === p.index ? " dragging" : ""}${dragOver === p.index && dragFrom !== null && dragFrom >= 0 && dragFrom !== p.index ? " drop-target" : ""}`}>
+          <div className="comic-panel-bar">
           <div className={`comic-panel-handle${moving ? " busy" : ""}`} title="Drag to move this panel"
             onPointerDown={(e) => {
               if (moving || drag || !p.key || s.panels.length < 2 || e.button !== 0) return;
@@ -430,7 +438,11 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
               if (!moving && from !== null && from >= 0 && to !== null && from !== to) void movePanel(from, to);
             }}
             onPointerCancel={(e) => { if (drag?.pointer === e.pointerId) endDrag(); }}>
-            <span aria-hidden="true">⠿</span> Panel {p.index + 1}
+            <span aria-hidden="true">⠿</span> Panel {p.index + 1}{p.hidden ? " · not exported" : ""}
+          </div>
+          <button className="linkish comic-hide-toggle" disabled={moving} aria-pressed={p.hidden}
+            aria-label={p.hidden ? `Show panel ${p.index + 1} in the export` : `Hide panel ${p.index + 1} from the export`}
+            onClick={() => void hidePanel(p.index, !p.hidden)}>{p.hidden ? "Show" : "Hide"}</button>
           </div>
           <PanelView key={p.index} p={p} L={L} layout={boxes(p)} sel={sel} setSel={setSel}
             editing={editing} setEditing={setEditing} areaMode={areaMode === p.index}
@@ -775,12 +787,13 @@ function loadImage(url: string | null): Promise<HTMLImageElement | null> {
 export async function renderExports(s: Strip, L: { dialogue: string; sfx: string; upper: boolean }, boxes: (p: Panel) => PanelLayout) {
   await document.fonts?.load(`700 40px "${L.dialogue}"`); await document.fonts?.load(`40px "${L.sfx}"`);
   const P = s.series.export.panel_px || 1080, g = s.series.export.gutter_px || 24, bar = s.series.branding.title_bar ? 90 : 0;
-  const imgs = await Promise.all(s.panels.map(p => loadImage(p.artUrl)));
-  const panels = s.panels.map((p, i) => {
+  const out = s.panels.filter(p => !p.hidden);    // a hidden panel never leaves the editor
+  const imgs = await Promise.all(out.map(p => loadImage(p.artUrl)));
+  const panels = out.map((p, i) => {
     const c = document.createElement("canvas"); c.width = P; c.height = P;
     const x = c.getContext("2d")!;
     drawPanel(x, imgs[i], p.lines, boxes(p), P, L);
-    if (i === s.panels.length - 1) {
+    if (i === out.length - 1) {
       const sig = [s.series.branding.signature, s.series.branding.site].filter(Boolean).join(" · ");
       if (sig) { x.font = `700 26px "${L.dialogue}", sans-serif`; x.textAlign = "right"; x.textBaseline = "bottom"; x.lineWidth = 6; x.strokeStyle = "#fff"; x.fillStyle = "#000"; x.strokeText(sig, P - 22, P - 16); x.fillText(sig, P - 22, P - 16); }
     }
