@@ -355,14 +355,18 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
   // Drag a panel by its handle onto another panel's place, with pointer
   // events so mouse, pen and touch all work (the Earlier/Later buttons stay
   // for the keyboard). Not saved: a drag lasts as long as the button is held.
-  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  // The dragged panel is held by its key, not its place, and only the
+  // pointer that picked it up can move or drop it.
+  const [drag, setDrag] = useState<{ key: string; pointer: number } | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
+  const dragFrom = drag ? s.panels.findIndex(q => q.key === drag.key) : null;
+  const endDrag = () => { setDrag(null); setDragOver(null); };
   const slotAt = (e: { clientX: number; clientY: number }): number | null => {
     const slot = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("[data-slot]");
     return slot ? Number(slot.dataset.slot) : null;
   };
   const panelOp = async (fn: () => Promise<void>) => {
-    setMoving(true); setSel(null); setEditing(null); setCommentAt(null); setAreaMode(null); clearVariants();
+    setMoving(true); setSel(null); setEditing(null); setCommentAt(null); setAreaMode(null); clearVariants(); endDrag();
     try { await fn(); await reload(); void loadComments(); } finally { setMoving(false); }
   };
   const movePanel = async (panel: number, to: number) => {
@@ -410,14 +414,22 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
       <div className={`comic-strip ${view}`}>
         {s.panels.map(p => (
           <div key={p.key || `at-${p.index}`} data-slot={p.index}
-            className={`comic-panel-slot${dragFrom === p.index ? " dragging" : ""}${dragOver === p.index && dragFrom !== null && dragFrom !== p.index ? (dragFrom < p.index ? " drop-after" : " drop-before") : ""}`}>
+            className={`comic-panel-slot${dragFrom === p.index ? " dragging" : ""}${dragOver === p.index && dragFrom !== null && dragFrom >= 0 && dragFrom !== p.index ? " drop-target" : ""}`}>
           <div className={`comic-panel-handle${moving ? " busy" : ""}`} title="Drag to move this panel"
-            onPointerDown={(e) => { if (moving || s.panels.length < 2 || e.button !== 0) return; e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); setDragFrom(p.index); setDragOver(p.index); }}
-            onPointerMove={(e) => { if (dragFrom !== null) { const to = slotAt(e); if (to !== null) setDragOver(to); } }}
+            onPointerDown={(e) => {
+              if (moving || drag || !p.key || s.panels.length < 2 || e.button !== 0) return;
+              e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId);
+              setDrag({ key: p.key, pointer: e.pointerId }); setDragOver(p.index);
+            }}
+            onPointerMove={(e) => { if (drag?.pointer === e.pointerId) { const to = slotAt(e); if (to !== null) setDragOver(to); } }}
             // The drop target is read where the pointer is let go: a quick
             // drag can end before the last move has re-rendered.
-            onPointerUp={(e) => { const from = dragFrom, to = slotAt(e); setDragFrom(null); setDragOver(null); if (from !== null && to !== null && from !== to) void movePanel(from, to); }}
-            onPointerCancel={() => { setDragFrom(null); setDragOver(null); }}>
+            onPointerUp={(e) => {
+              if (drag?.pointer !== e.pointerId) return;
+              const from = dragFrom, to = slotAt(e); endDrag();
+              if (!moving && from !== null && from >= 0 && to !== null && from !== to) void movePanel(from, to);
+            }}
+            onPointerCancel={(e) => { if (drag?.pointer === e.pointerId) endDrag(); }}>
             <span aria-hidden="true">⠿</span> Panel {p.index + 1}
           </div>
           <PanelView key={p.index} p={p} L={L} layout={boxes(p)} sel={sel} setSel={setSel}

@@ -809,10 +809,7 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-panel{position:relative;border:4px solid #000;background:#fff;line-height:0}
 .comic-panel-slot{display:flex;flex-direction:column;gap:4px;border-radius:6px;transition:opacity .12s}
 .comic-panel-slot.dragging{opacity:.4}
-.comic-panel-slot.drop-before{box-shadow:-6px 0 0 var(--focus)}
-.comic-panel-slot.drop-after{box-shadow:6px 0 0 var(--focus)}
-.comic-strip.stack .comic-panel-slot.drop-before{box-shadow:0 -6px 0 var(--focus)}
-.comic-strip.stack .comic-panel-slot.drop-after{box-shadow:0 6px 0 var(--focus)}
+.comic-panel-slot.drop-target{outline:3px dashed var(--focus);outline-offset:3px}
 .comic-panel-handle{cursor:grab;user-select:none;touch-action:none;font-size:13px;line-height:1.6;color:var(--muted);padding:2px 6px;border:1px dashed var(--line);border-radius:6px;align-self:flex-start}
 .comic-panel-handle:active{cursor:grabbing}
 .comic-panel-handle.busy{cursor:progress;opacity:.6}
