@@ -18,6 +18,7 @@ Methods:
     addLine {stem, panel, kind, speaker, text}
     deleteLine {stem, panel, n}
     setPanel {stem, panel, description}
+    hidePanel {stem, panel, hidden}   -> keep a panel out of the export (dimmed in the editor)
     movePanel {stem, panel, to}       -> the strip's panels with `panel` now at `to`
     deletePanel {stem, panel}         -> {rows}: the panel's rows, for restorePanel
     restorePanel {stem, at, rows}     -> the panel back as panel `at` (undo)
@@ -180,8 +181,10 @@ def _prompts(manuscript: dict) -> dict:
 
 
 def _data(manuscript: dict, stem: str) -> dict:
-    return comic.parse_strip(_file(manuscript, stem).read_text(encoding="utf-8"),
+    data = comic.parse_strip(_file(manuscript, stem).read_text(encoding="utf-8"),
                              _prompts(manuscript))
+    data["hidden"] = comic.hidden_keys(_root(manuscript), stem)
+    return data
 
 
 def _raw_url(manuscript: dict, rel: str) -> str:
@@ -237,6 +240,7 @@ def strip_model(manuscript: dict, stem: str) -> dict:
         panels.append({
             "index": p.index, "key": p.key, "description": p.slot.get("prompt", ""),
             "cast": p.slot.get("cast") or [],
+            "hidden": bool(p.key and p.key in data["hidden"]),
             "art": p.embed, "artUrl": _raw_url(manuscript, p.embed) if p.embed else None,
             "candidates": [{"name": c["name"], "n": c["n"],
                             "url": _raw_url(manuscript, f"{illus.ILLUS_DIR}/{c['name']}")}
@@ -638,6 +642,7 @@ def _review_work(standing: list[str], manuscript: dict, path: Path, workspace: s
     the model read it."""
     raw = path.read_text(encoding="utf-8")
     data = comic.parse_strip(raw, _prompts(manuscript))
+    data["hidden"] = comic.hidden_keys(_root(manuscript), path.stem)
     drafted = [t for t in data["takes"] if not _is_rewrite(t)]
     target = target or ("strip" if data["panels"] else "takes")
     if target == "takes" and drafted:
@@ -987,8 +992,8 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
         raise ValueError("the strip changed after its export; export again, then publish")
     stops = [f for f in comic.check_strip(root, data, series, final=True) if f["level"] == "stop"]
     if stops:
-        raise ValueError("held back: " + "; ".join(f"{f['where']}: {f['message']}" for f in stops))
-    panels = [directory / f"{stem}-export-panel-{i + 1}.png" for i in range(len(data["panels"]))]
+        raise ValueError("held back: " + "; ".join(f"{f['where']}: {f['text']}" for f in stops))
+    panels = [directory / f"{stem}-export-panel-{i + 1}.png" for i in range(len(comic.shown(data)))]
     if not all(p.exists() for p in panels):
         raise LookupError("export the strip again: a panel image is missing")
     number = int((data["strip"] or {}).get("number") or re.match(r"(\d+)", stem).group(1))
@@ -1041,7 +1046,7 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
 # ------------------------------------------------------------------ dispatch
 
 METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "review", "pickTake", "setLine",
-           "addLine", "deleteLine", "setPanel", "movePanel", "deletePanel", "restorePanel",
+           "addLine", "deleteLine", "setPanel", "hidePanel", "movePanel", "deletePanel", "restorePanel",
            "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish")
@@ -1110,6 +1115,10 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         out = comic.delete_line(path, i, n, prompts=_prompts(manuscript))
         out["boxes"] = comic.renumber_layout(root, stem, key, removed=n)
         return out
+    if method == "hidePanel":
+        key_panels(manuscript, stem)
+        p = comic._panel(_data(manuscript, stem), int(params["panel"]))
+        return {"hidden": comic.set_hidden(root, stem, p.key, bool(params.get("hidden")))}
     if method == "movePanel":
         return move_panel(db, manuscript, stem, int(params["panel"]), int(params["to"]))
     if method == "deletePanel":
