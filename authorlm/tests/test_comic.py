@@ -626,6 +626,132 @@ def every_draft_is_reviewed(root: Path) -> None:
         comic_page.RENDER = None
 
 
+def panels_move_and_go(root: Path) -> None:
+    ws, db, manuscript, ms, site = _series(root, "panels")
+    engine = FakeEngine([TAKES])
+    comic_page.ENGINE_FACTORY = lambda: engine
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Order", exchange=EXCHANGE)["stem"]
+        _call(ws, "draft", stem=stem)
+        _call(ws, "pickTake", stem=stem, take=1)
+        before = _call(ws, "strip", stem=stem)["panels"]
+        keys = [p["key"] for p in before]
+        check("picking a take names every panel", all(keys) and len(set(keys)) == 4, keys)
+        _call(ws, "comment", stem=stem, anchor="line:1:0", text="Louder?")
+        _call(ws, "comment", stem=stem, anchor="panel:0", text="Wider shot.")
+        rows = db.all("SELECT id, detail FROM paragraph_comments WHERE section_id = 'line:1:0'")
+        db.update("paragraph_comments", rows[0]["id"],
+                  {"detail": json.dumps({"reply": {"outcome": "line", "panel": 2, "line": 1}})})
+        _call(ws, "movePanel", stem=stem, panel=1, to=0)
+        detail = json.loads(db.one("SELECT detail FROM paragraph_comments WHERE id = ?", (rows[0]["id"],))["detail"])
+        check("a waiting proposal follows its panel too", detail["reply"]["panel"] == 1, detail)
+        after = _call(ws, "strip", stem=stem)
+        check("moving panel 2 in front of panel 1 swaps them, lines and keys and all",
+              [p["key"] for p in after["panels"]] == [keys[1], keys[0], keys[2], keys[3]]
+              and after["panels"][0]["lines"][0]["text"] == "slurp", after["panels"])
+        anchors = {t["items"][0]["comment"]: t["anchor"] for t in _call(ws, "comments", stem=stem)}
+        check("comments follow their panel when it moves",
+              anchors == {"Louder?": "line:0:0", "Wider shot.": "panel:1"}, anchors)
+        gone = _call(ws, "deletePanel", stem=stem, panel=1)
+        after = _call(ws, "strip", stem=stem)
+        anchors = {t["items"][0]["comment"]: t["anchor"] for t in _call(ws, "comments", stem=stem)}
+        check("deleting a panel takes it, its lines and its comments out of view",
+              [p["key"] for p in after["panels"]] == [keys[1], keys[2], keys[3]]
+              and anchors == {"Louder?": "line:0:0"}, (after["panels"], anchors))
+        _call(ws, "restorePanel", stem=stem, at=1, rows=gone["rows"])
+        after = _call(ws, "strip", stem=stem)
+        anchors = {t["items"][0]["comment"]: t["anchor"] for t in _call(ws, "comments", stem=stem)}
+        check("undoing the delete puts the panel, its lines and its comments back",
+              [p["key"] for p in after["panels"]] == [keys[1], keys[0], keys[2], keys[3]]
+              and after["panels"][1]["lines"][0]["text"] == "May God soften your heart, friend."
+              and anchors == {"Louder?": "line:0:0", "Wider shot.": "panel:1"}, (after["panels"], anchors))
+        text = (ms / f"{stem}.md").read_text(encoding="utf-8")
+        check("the strip block stays well formed after the moves",
+              text.count("[Strip:") == 1 and text.count("[/Strip]") == 1
+              and "\n\n\n" not in text.split("[Strip:")[1], text)
+        for _ in range(3):
+            _call(ws, "deletePanel", stem=stem, panel=0)
+        try:
+            _call(ws, "deletePanel", stem=stem, panel=0)
+            check("the last panel cannot be deleted", False)
+        except ValueError as e:
+            check("the last panel cannot be deleted", "at least one panel" in str(e), str(e))
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
+def sources_inform_the_writing(root: Path) -> None:
+    ws, db, manuscript, ms, site = _series(root, "sources")
+    other = ws / "Essays"
+    other.mkdir()
+    (other / "god.md").write_text("# God Is Here\n\nThe kingdom is a hand already open.", encoding="utf-8")
+    (other / "death.md").write_text("# On Death\n\nUnrelated.", encoding="utf-8")
+    api.register_manuscript(db, "Essays", str(other))
+    toml = ms / comic.SERIES_FILE
+    toml.write_text("# the author's note stays\n" + toml.read_text(encoding="utf-8"), encoding="utf-8")
+    listed = _call(ws, "sources")
+    essays = next(m for m in listed["manuscripts"] if m["name"] == "Essays")
+    check("every other manuscript's tabs are offered, with their titles",
+          {t["file"]: t["title"] for t in essays["tabs"]} == {"god.md": "God Is Here", "death.md": "On Death"}
+          and all(m["name"] != "Herdsman" for m in listed["manuscripts"]), listed)
+    _call(ws, "setSources", sources={"Essays": ["god.md"]})
+    text = toml.read_text(encoding="utf-8")
+    check("the chosen tabs are saved in series.toml, its other lines untouched",
+          '[sources]\n"Essays" = ["god.md"]' in text and text.startswith("# the author's note stays")
+          and comic.load_series(ms)["sources"] == {"Essays": ["god.md"]}, text)
+    toml.write_text(toml.read_text(encoding="utf-8").rstrip("\n") + "\n# a note after the list\n[later]\nx = 1\n",
+                    encoding="utf-8")
+    _call(ws, "setSources", sources={"Essays": ["death.md", "god.md"]})
+    check("rewriting the list keeps the author's lines after it",
+          "# a note after the list\n[later]\nx = 1" in toml.read_text(encoding="utf-8"))
+    check("choosing again replaces the list instead of adding a second table",
+          toml.read_text(encoding="utf-8").count("[sources]") == 1
+          and comic.load_series(ms)["sources"] == {"Essays": ["death.md", "god.md"]})
+    try:
+        _call(ws, "setSources", sources={"Nowhere": ["x.md"]})
+        check("a source must be a real manuscript", False)
+    except LookupError:
+        check("a source must be a real manuscript", True)
+    toml.write_text(toml.read_text(encoding="utf-8").replace('"Essays" = ', '"Gone" = ["a.md"]\n"Essays" = '),
+                    encoding="utf-8")
+    _call(ws, "setSources", sources={"Gone": ["a.md"], "Essays": ["god.md"]})
+    check("a saved source whose manuscript is gone is dropped, not a block on saving",
+          comic.load_series(ms)["sources"] == {"Essays": ["god.md"]})
+    engine = FakeEngine([TAKES, {"variants": [
+        {"text": "The kingdom is a hand already open.", "note": "an image", "source": "Essays: God Is Here"},
+        {"text": "  ", "note": "empty", "source": ""}]}])
+    comic_page.ENGINE_FACTORY = lambda: engine
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Sourced", exchange=EXCHANGE)["stem"]
+        _call(ws, "draft", stem=stem)
+        check("drafting and the review read the chosen tabs and only those",
+              all("The kingdom is a hand already open." in "\n".join(c["standing"])
+                  and "Unrelated." not in "\n".join(c["standing"]) for c, _ in engine.sent), len(engine.sent))
+        _call(ws, "pickTake", stem=stem, take=1)
+        job = _call(ws, "variants", stem=stem, panel=0, n=0)
+        ctx, msg = engine.sent[-1]
+        check("other ways to say a line come back with their source; blanks are dropped",
+              job["state"] == "done" and job["result"]["variants"] == [
+                  {"text": "The kingdom is a hand already open.", "note": "an image",
+                   "source": "Essays: God Is Here"}]
+              and ctx["reply_schema"] is comic_page.VARIANTS_SCHEMA
+              and "PADRE: May God soften your heart, friend." in msg, (job, msg))
+        check("asking for other ways changes nothing in the strip",
+              _call(ws, "strip", stem=stem)["panels"][0]["lines"][0]["text"] == "May God soften your heart, friend.")
+        comic_page.SOURCES_CAP, cap = 10, comic_page.SOURCES_CAP
+        try:
+            text = comic_page.source_text(db, comic.load_series(ms))
+        finally:
+            comic_page.SOURCES_CAP = cap
+        check("sources over the length cap are left out and named", "left out: Essays/god.md" in text, text)
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
 def alt_text_reads_like_a_description(root: Path) -> None:
     from types import SimpleNamespace as NS
     from authorlm import comic
@@ -669,7 +795,7 @@ def main() -> None:
                a_manuscript_without_series_is_left_alone, exchange_to_export,
                takes_are_replaced_not_stacked, a_failed_draft_is_reported,
                edits_keep_the_strip_whole, comment_targets_must_be_named,
-               every_draft_is_reviewed,
+               every_draft_is_reviewed, panels_move_and_go, sources_inform_the_writing,
                alt_text_reads_like_a_description, server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)

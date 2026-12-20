@@ -140,6 +140,33 @@ def load_series(root) -> dict:
     return out
 
 
+def set_sources(root, chosen: dict[str, list[str]]) -> None:
+    """Write the `[sources]` table of series.toml (manuscript name = the tab
+    files whose writing the series draws on), leaving the rest of the file,
+    its comments included, as it is."""
+    path = Path(root) / SERIES_FILE
+    rows = path.read_text(encoding="utf-8").split("\n") if path.exists() else []
+    start = next((i for i, r in enumerate(rows) if r.strip() == "[sources]"), None)
+    if start is not None:
+        # The table's own entries only: a comment or blank line after them,
+        # and whatever follows, stays where the author put it.
+        end = start + 1
+        while (end < len(rows) and rows[end].strip() and not rows[end].lstrip().startswith(("#", "["))):
+            end += 1
+        del rows[start:end]
+    else:
+        while rows and not rows[-1].strip():
+            rows.pop()
+        start = len(rows) + 1
+        rows.append("")
+    block = ["[sources]"] + [f"{json.dumps(k, ensure_ascii=False)} = "
+                             f"{json.dumps(v, ensure_ascii=False)}" for k, v in chosen.items()]
+    rows[start:start] = block if chosen else []
+    text = "\n".join(rows).rstrip("\n") + "\n"
+    tomllib.loads(text)                     # never write a file that does not parse
+    path.write_text(text, encoding="utf-8")
+
+
 def is_series(root) -> bool:
     return (Path(root) / SERIES_FILE).exists()
 
@@ -377,6 +404,68 @@ def delete_line(path: Path, panel_index: int, n: int, prompts: dict | None = Non
     del rows[line.lineno - 1]
     _write(path, rows)
     return {"deleted": line.as_dict()}
+
+
+def _panel_blocks(path: Path) -> tuple[list[str], int, list[list[str]], int]:
+    """The strip block cut into panels: (all rows, index of the first panel
+    tag, each panel's rows (its tag, picture embed and lines, trailing
+    blank rows dropped), index of the `[/Strip]` row)."""
+    rows = path.read_text(encoding="utf-8").split("\n")
+    data = parse_strip("\n".join(rows))
+    if not data["strip"] or not data["panels"]:
+        raise ValueError("the strip has no panels yet")
+    close = data["strip"]["end"] - 1
+    starts = [p.tag_line - 1 for p in data["panels"]] + [close]
+    blocks = []
+    for a, b in zip(starts, starts[1:]):
+        block = rows[a:b]
+        while block and not block[-1].strip():
+            block.pop()
+        blocks.append(block)
+    return rows, starts[0], blocks, close
+
+
+def _write_blocks(path: Path, rows: list[str], first: int, close: int,
+                  blocks: list[list[str]]) -> None:
+    body: list[str] = []
+    for i, block in enumerate(blocks):
+        body += ([""] if i else []) + block
+    _write(path, rows[:first] + body + [""] + rows[close:])
+
+
+def reorder_panels(path: Path, order: list[int]) -> None:
+    """Put the panels in `order` (old indices, each once; every panel must
+    be named). A panel's art, balloons and key go with it: they are keyed
+    by the panel's name, not its place."""
+    rows, first, blocks, close = _panel_blocks(path)
+    if sorted(order) != list(range(len(blocks))):
+        raise ValueError(f"name each of the {len(blocks)} panels once")
+    _write_blocks(path, rows, first, close, [blocks[i] for i in order])
+
+
+def delete_panel(path: Path, index: int) -> list[str]:
+    """Take panel `index` out of the strip; returns its rows, which
+    `insert_panel` puts back (undo). Its art and layout stay on disk."""
+    rows, first, blocks, close = _panel_blocks(path)
+    if not 0 <= index < len(blocks):
+        raise ValueError(f"the strip has panels 1 to {len(blocks)}")
+    if len(blocks) == 1:
+        raise ValueError("a strip keeps at least one panel")
+    gone = blocks.pop(index)
+    _write_blocks(path, rows, first, close, blocks)
+    return gone
+
+
+def insert_panel(path: Path, at: int, block: list[str]) -> None:
+    """Put a panel's rows back as panel `at` (the undo of delete_panel)."""
+    block = [str(r) for r in block]
+    if not block or not illus.parse_tag(block[0]):
+        raise ValueError("a panel starts with its [Illustration:] tag")
+    rows, first, blocks, close = _panel_blocks(path)
+    if not 0 <= at <= len(blocks):
+        raise ValueError(f"a panel goes at 1 to {len(blocks) + 1}")
+    blocks.insert(at, block)
+    _write_blocks(path, rows, first, close, blocks)
 
 
 def set_panel_description(path: Path, panel_index: int, description: str,
