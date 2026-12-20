@@ -410,6 +410,25 @@ def a_failed_draft_is_reported(root: Path) -> None:
         comic_page.ENGINE_FACTORY = None
 
 
+def alt_text_reads_like_a_description(root: Path) -> None:
+    from types import SimpleNamespace as NS
+    from authorlm import comic
+    ln = lambda kind, text, speaker="": NS(kind=kind, text=text, speaker=speaker)
+    data = {"panels": [NS(index=0, slot={"prompt": (
+        "The padre extends a hand toward the herdsman; keep that corner free of detail. "
+        "Preserve open space above for the balloons. The herdsman smiles.")},
+        lines=[ln("speech", "Then who is attending to yours?", "HERDSMAN"),
+               ln("sfx", "Tok"), ln("caption", "Later.")])]}
+    alt = comic.alt_text(data)
+    check("alt text leaves out the directions meant for the image model",
+          "keep that corner" not in alt and "Preserve" not in alt
+          and "The padre extends a hand toward the herdsman." in alt
+          and "The herdsman smiles." in alt, alt)
+    check("alt text names a sound effect and a caption as such, and the speaker",
+          "Sound: Tok." in alt and "Caption: Later." in alt
+          and "Herdsman: Then who is attending to yours?" in alt, alt)
+
+
 def server_routes_api_comic(root: Path) -> None:
     from http.server import ThreadingHTTPServer
     from authorlm import audiobook_server
@@ -433,7 +452,7 @@ def main() -> None:
     for fn in (lines_parse_every_kind, series_defaults_and_cast,
                a_manuscript_without_series_is_left_alone, exchange_to_export,
                takes_are_replaced_not_stacked, a_failed_draft_is_reported,
-               server_routes_api_comic):
+               alt_text_reads_like_a_description, server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)
     print(f"OK — {PASSED} comic checks")

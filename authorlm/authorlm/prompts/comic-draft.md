@@ -27,6 +27,9 @@ in wording:
 - Speakers are written as the character's display name in capitals
   (HERDSMAN, PADRE, MULLAH, MONK, …) and every speaker in a panel is in
   that panel's cast list (cast ids, lowercase).
+- Write each line's words in ordinary sentence case, never in capitals:
+  the lettering puts them in capitals when it draws the balloon, and the
+  sentence-case text is what the alt text and the site's description read.
 - post: two or three plain sentences to post with the strip on YouTube's
   Community tab and the site; no hashtags, no names.
 

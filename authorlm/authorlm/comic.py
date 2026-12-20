@@ -615,12 +615,37 @@ def check_strip(root: Path, data: dict, series: dict, *, final: bool = False) ->
 
 # ----------------------------------------------------------------- alt text
 
+# Directions to the image model that a reader of the alt text has no use
+# for: a sentence that opens with one is dropped, a clause after ";" that
+# opens with one is cut.
+_ART_DIRECTION = re.compile(
+    r"^\s*(keep|preserve|leave|reserve|allow|make room|no words|"
+    r"open (sky|space) (fills|above)|.*\bopen space\b.*\bballoons?\b)", re.I)
+
+
+def _seen(prompt: str) -> str:
+    """A panel's description as a reader would want it: what is drawn,
+    without the room-for-balloons and composition directions."""
+    keep = []
+    for sentence in re.split(r"(?<=[.!?])\s+", prompt.strip()):
+        clause = sentence.split(";")[0].rstrip(" .;") if ";" in sentence else sentence.rstrip(" .")
+        tail = sentence.split(";", 1)[1] if ";" in sentence else ""
+        if _ART_DIRECTION.match(clause):
+            continue
+        if tail and not _ART_DIRECTION.match(tail):
+            clause = sentence.rstrip(" .")
+        keep.append(clause + ".")
+    return " ".join(keep)
+
+
 def alt_text(data: dict) -> str:
     """The strip as words, panel by panel: what is drawn, then what is said."""
     parts = []
     for p in data["panels"]:
         said = " ".join(
-            (f"{ln.speaker.title()}: {ln.text}" if ln.speaker else ln.text)
+            f"Sound: {ln.text}." if ln.kind == "sfx"
+            else f"Caption: {ln.text}" if ln.kind == "caption"
+            else f"{ln.speaker.title()}: {ln.text}"
             for ln in p.lines)
-        parts.append(f"Panel {p.index + 1}. {p.slot.get('prompt', '').rstrip('.')}. {said}".strip())
+        parts.append(f"Panel {p.index + 1}. {_seen(p.slot.get('prompt', ''))} {said}".strip())
     return " ".join(parts)
