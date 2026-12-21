@@ -533,6 +533,34 @@ def edits_keep_the_strip_whole(root: Path) -> None:
         plan = _call(ws, "publish", stem=stem)
         check("publish names exactly the strip's panels",
               sum("panel-" in f for f in plan["files"]) == 4, plan["files"])
+
+        # Publishing status: read from the site repo's origin, step by step.
+        bare = root / "status-origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+        subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=site, check=True)
+        states = lambda st: {x["step"]: x["state"] for x in st["steps"]}  # noqa: E731
+        st = _call(ws, "publishStatus", stem=stem)
+        check("before anything is sent, only the export is done and the site cannot be checked",
+              states(st) == {"Exported": "done", "On GitHub": "waiting", "Merged": "waiting",
+                             "On the website": "unknown"}, st)
+        git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa: E731
+                                        cwd=site, check=True, capture_output=True)
+        dest = site / "public/comics/the-herdsman/001/row.png"
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes((ms / "_illustrations" / f"{stem}-export-row.png").read_bytes())
+        git("checkout", "-q", "-b", "comic/the-herdsman-001")
+        git("add", "-A")
+        git("commit", "-q", "-m", "strip")
+        git("push", "-q", "origin", "comic/the-herdsman-001")
+        check("a branch holding this export counts as sent",
+              states(_call(ws, "publishStatus", stem=stem))["On GitHub"] == "done")
+        dest.write_bytes(png(3, 3))
+        git("commit", "-q", "-am", "other")
+        git("push", "-q", "origin", "comic/the-herdsman-001")
+        st = _call(ws, "publishStatus", stem=stem)
+        check("a branch holding another image says GitHub has an older version",
+              states(st)["On GitHub"] == "waiting"
+              and "older version" in next(x["text"] for x in st["steps"] if x["step"] == "On GitHub"), st)
     finally:
         comic_page.ENGINE_FACTORY = None
         comic_page.RENDER = None

@@ -836,3 +836,13 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-panel svg .handle.base { cursor: ew-resize; }
 .comic-publish { display: inline-flex; align-items: center; gap: .4rem; }
 .flash { outline: 3px solid var(--focus); outline-offset: 4px; transition: outline-color 1s; }
+
+/* Publishing status under the strip toolbar. */
+.comic-pubstatus { margin: .5rem 0; padding: .5rem .75rem; border: 1px solid var(--line, #ccc); border-radius: .5rem; }
+.comic-pubsteps { list-style: none; padding: 0; margin: .4rem 0 0; font-size: .9rem; }
+.comic-pubsteps li { margin: .15rem 0; }
+.comic-pubsteps .mark { display: inline-block; width: 1.1em; font-weight: 700; }
+.comic-pubsteps li.done .mark { color: #2a8f4f; }
+.comic-pubsteps li.waiting .mark { color: #b07a12; }
+.comic-pubsteps li.unknown .mark { color: #b23b3b; }
+.comic-pubsteps a { color: #8ab4ff; }

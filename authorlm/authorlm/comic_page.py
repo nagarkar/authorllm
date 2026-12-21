@@ -40,6 +40,7 @@ Methods:
     check {stem, final?}              -> findings
     export {stem, images}             -> the exported PNGs written, after the final check
     publish {stem, dryRun?}           -> the site PR (or its plan)
+    publishStatus {stem}              -> each publishing step checked now: GitHub, merged, site
 
 The model turns (draft, comment) go through the engines layer with the
 comment engine (`para_comments.engine_choice`, default the claude
@@ -1112,13 +1113,138 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
                        capture_output=True)
 
 
+def _site_target(manuscript: dict, stem: str) -> dict:
+    """Where a strip goes on the site: the checkout, the PR branch, the
+    branch it merges into, the branch the site deploys from, and the paths
+    and public addresses of its page and row image."""
+    root = _root(manuscript)
+    pub = comic.load_series(root).get("publish") or {}
+    repo = Path(str(pub.get("site_repo") or "")).expanduser()
+    slug = str(pub.get("site_slug") or "").strip()
+    if not slug or not (repo / ".git").exists():
+        raise ValueError("series.toml [publish] needs site_repo (a git checkout) and site_slug")
+    data = _data(manuscript, stem)
+    number = int((data["strip"] or {}).get("number") or re.match(r"(\d+)", stem).group(1))
+    nnn = f"{number:03d}"
+    # [publish] page_url: the strip's public page, with {slug}, {nnn} and
+    # {number} filled in; without it the website step says it cannot check.
+    page = str(pub.get("page_url") or "").format(slug=slug, nnn=nnn, number=number)
+    origin = re.match(r"https?://[^/]+", page).group(0) if page.startswith("http") else ""
+    return {"repo": repo, "slug": slug, "nnn": nnn, "number": number,
+            "branch": f"comic/{slug}-{nnn}", "base": str(pub.get("base") or "main"),
+            # [publish] deploy_branch: the branch the site is built from (default main).
+            "deploy": str(pub.get("deploy_branch") or "main"),
+            "row_path": f"public/comics/{slug}/{nnn}/row.png",
+            "page": page, "image": f"{origin}/comics/{slug}/{nnn}/row.png" if origin else ""}
+
+
+def _blob(repo: Path, ref: str, path: str) -> str:
+    """The git object id of `path` at `ref`, '' when it is not there."""
+    got = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{ref}:{path}"], cwd=repo,
+                         capture_output=True, text=True)
+    return got.stdout.strip() if got.returncode == 0 else ""
+
+
+def _fetch_url(url: str) -> tuple[int, bytes]:
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "authorlm"}),
+                                    timeout=15) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, b""
+
+
+def publish_status(manuscript: dict, stem: str) -> dict:
+    """Where a published strip has got to, checked now, step by step:
+    exported here; on GitHub (the PR branch, and whether it holds this
+    export); merged; in the branch the site deploys from; on the website.
+    Each step is "done", "waiting" (not yet), or "unknown" (the check
+    itself failed, with the reason). Reads only: it never merges or
+    pushes."""
+    root = _root(manuscript)
+    tgt = _site_target(manuscript, stem)
+    repo = tgt["repo"]
+    row = root / illus.ILLUS_DIR / f"{stem}-export-row.png"
+    steps: list[dict] = []
+
+    def step(name: str, state: str, text: str, url: str = "") -> None:
+        steps.append({"step": name, "state": state, "text": text, "url": url})
+
+    if not row.exists():
+        step("Exported", "waiting", "Not exported yet.")
+    elif exports_stale(root, stem):
+        step("Exported", "waiting", "The strip changed after its last export.")
+    else:
+        step("Exported", "done", "The exported images match the strip.")
+    mine = _git(repo, "hash-object", str(row)) if row.exists() else ""
+    try:
+        _git(repo, "fetch", "-q", "--prune", "origin")
+    except subprocess.CalledProcessError as e:
+        step("On GitHub", "unknown", f"Could not reach GitHub: {(e.stderr or '').strip()[:200]}")
+        return {"checked": now_iso(), "steps": steps, **{k: tgt[k] for k in ("branch", "page")}}
+    pr = subprocess.run(["gh", "pr", "view", tgt["branch"], "--json",
+                         "url,state,mergedAt,baseRefName"],
+                        cwd=repo, capture_output=True, text=True)
+    info = json.loads(pr.stdout) if pr.returncode == 0 and pr.stdout.strip() else {}
+    url = info.get("url", "")
+    on_branch = _blob(repo, f"origin/{tgt['branch']}", tgt["row_path"])
+    if not info and not on_branch:
+        step("On GitHub", "waiting", "Not sent yet: press Publish.")
+    elif on_branch and on_branch != mine:
+        step("On GitHub", "waiting", "GitHub has an older version: press Publish to send this one.", url)
+    else:
+        step("On GitHub", "done", f"Sent, in pull request {url.rsplit('/', 1)[-1]}." if url
+             else "Sent.", url)
+    state = info.get("state", "")
+    if state == "MERGED":
+        step("Merged", "done", f"Merged into {info.get('baseRefName') or tgt['base']}.", url)
+    elif state == "CLOSED":
+        step("Merged", "waiting", "The pull request was closed without merging.", url)
+    else:
+        step("Merged", "waiting", "Not merged yet. Merging is yours to do on GitHub.", url)
+    if tgt["base"] != tgt["deploy"]:
+        live = _blob(repo, f"origin/{tgt['deploy']}", tgt["row_path"])
+        # The pull request that carries the base branch into the deploy branch, if one is open.
+        carry = subprocess.run(["gh", "pr", "list", "--head", tgt["base"], "--base", tgt["deploy"],
+                                "--state", "all", "--json", "url", "-q", ".[0].url"],
+                               cwd=repo, capture_output=True, text=True)
+        step(f"In {tgt['deploy']}", "done" if live and live == mine else "waiting",
+             f"In {tgt['deploy']}, which the site is built from." if live == mine and live else
+             (f"{tgt['deploy']} has an older version." if live else
+              f"Not in {tgt['deploy']} yet: the site is built from {tgt['deploy']}, and "
+              f"{tgt['base']} has to be merged into it as well."),
+             carry.stdout.strip() if carry.returncode == 0 else "")
+    if not tgt["page"]:
+        step("On the website", "unknown", "Set [publish] page_url in series.toml to check the site.")
+    else:
+        try:
+            code, _ = _fetch_url(tgt["page"])
+            img_code, img = _fetch_url(tgt["image"]) if code == 200 else (0, b"")
+        except Exception as e:  # noqa: BLE001 - the step says why
+            step("On the website", "unknown", f"Could not reach the site: {e}", tgt["page"])
+        else:
+            import hashlib
+            same = img_code == 200 and row.exists() and \
+                hashlib.sha1(b"blob %d\0" % len(img) + img).hexdigest() == mine
+            if code != 200:
+                step("On the website", "waiting", f"Not on the site yet (the page answers {code}).",
+                     tgt["page"])
+            elif same:
+                step("On the website", "done", "Live, showing this export.", tgt["page"])
+            else:
+                step("On the website", "waiting", "Live, but showing an older version.", tgt["page"])
+    return {"checked": now_iso(), "steps": steps, **{k: tgt[k] for k in ("branch", "page")}}
+
+
 # ------------------------------------------------------------------ dispatch
 
 METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "review", "pickTake", "setLine",
            "addLine", "deleteLine", "setPanel", "hidePanel", "movePanel", "deletePanel", "restorePanel",
            "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
-           "commentApply", "commentDismiss", "check", "export", "publish")
+           "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus")
 
 
 def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
@@ -1247,6 +1373,8 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
                                  final=bool(params.get("final")))
     if method == "export":
         return export(manuscript, stem, params.get("images") or {})
+    if method == "publishStatus":
+        return publish_status(manuscript, stem)
     if method == "publish":
         return publish(manuscript, stem, dry_run=params.get("dryRun", True) is not False)
     raise ValueError(method)

@@ -483,6 +483,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
   const selectedLine = sel ? s.panels[sel.panel]?.lines[sel.n] : null;
   const finalChecks = async () => { const f = await call<Finding[]>("check", { final: true }); return f || []; };
 
+  const [pubTick, setPubTick] = useState(0);
   return (
     <>
       <div className="comic-toolbar" role="toolbar" aria-label="Strip tools">
@@ -493,8 +494,9 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         <button className="btn" disabled={!undo.length || moving} onClick={doUndo} title={undo.length ? `Undo ${undo[undo.length - 1].label}` : ""}>Undo</button>
         <button className="btn" disabled={!redo.length || moving} onClick={doRedo} title={redo.length ? `Redo ${redo[redo.length - 1].label}` : ""}>Redo</button>
         <ExportButton t={t} s={s} L={L} boxes={boxes} finalChecks={finalChecks} reload={reload} setNote={setNote} />
-        <PublishButton t={t} s={s} setNote={setNote} />
+        <PublishButton t={t} s={s} setNote={setNote} onPublished={() => setPubTick(n => n + 1)} />
       </div>
+      <PublishStatus t={t} stem={s.stem} tick={pubTick} />
       {s.checks.length > 0 && <ul className="comic-checks" aria-label="Checks">
         {s.checks.map((f, i) => <li key={i} className={f.level}><b>{f.level === "stop" ? "Stops export" : "Check"}</b> · {f.where}: {f.text}</li>)}
       </ul>}
@@ -950,12 +952,45 @@ function ExportButton({ t, s, L, boxes, finalChecks, reload, setNote }: { t: Tra
   </>;
 }
 
-function PublishButton({ t, s, setNote }: { t: Transport; s: Strip; setNote: (n: string) => void }) {
+interface PubStep { step: string; state: "done" | "waiting" | "unknown"; text: string; url: string; }
+
+// Where the published strip has got to (comic_page.publish_status), checked
+// when the strip opens, after each publish, and on Refresh. Nothing here is
+// kept: each look asks GitHub and the site again.
+function PublishStatus({ t, stem, tick }: { t: Transport; stem: string; tick: number }) {
+  const [got, setGot] = useState<{ checked: string; steps: PubStep[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const check = useCallback(async () => {
+    setBusy(true); setErr("");
+    try { setGot(await t.request<{ checked: string; steps: PubStep[] }>("publishStatus", { stem })); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }, [t, stem]);
+  useEffect(() => { void check(); }, [check, tick]);
+  const mark = { done: "✓", waiting: "○", unknown: "?" };
+  return (
+    <section className="comic-pubstatus" aria-label="Publishing status">
+      <div className="comic-row">
+        <b>Publishing</b>
+        <button className="btn" disabled={busy} onClick={check}>{busy ? "Checking…" : "Refresh"}</button>
+        {got && <span className="muted small">checked {new Date(got.checked).toLocaleTimeString()}</span>}
+        {err && <span className="small warnish">{err}</span>}
+      </div>
+      {got && <ol className="comic-pubsteps">
+        {got.steps.map(st => <li key={st.step} className={st.state}>
+          <span className="mark" aria-hidden>{mark[st.state]}</span> <b>{st.step}</b>: {st.text}
+          {st.url && <> <a href={st.url} target="_blank" rel="noreferrer">open</a></>}</li>)}
+      </ol>}
+    </section>
+  );
+}
+
+function PublishButton({ t, s, setNote, onPublished }: { t: Transport; s: Strip; setNote: (n: string) => void; onPublished: () => void }) {
   const [plan, setPlan] = useState<{ branch: string; files: string[]; repo: string; pr?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const run = async (dryRun: boolean) => {
     setBusy(true);
-    try { const r = await t.request<{ branch: string; files: string[]; repo: string; pr?: string; updated?: boolean }>("publish", { stem: s.stem, dryRun }); setPlan(r); if (r.pr) setNote(`Site PR ${r.updated ? "updated" : "opened"}: ${r.pr} (not merged; merging deploys the site).`); }
+    try { const r = await t.request<{ branch: string; files: string[]; repo: string; pr?: string; updated?: boolean }>("publish", { stem: s.stem, dryRun }); setPlan(r); if (r.pr) { setNote(`Site PR ${r.updated ? "updated" : "opened"}: ${r.pr} (not merged; merging deploys the site).`); onPublished(); } }
     catch (e) { setNote(`Publish: ${(e as Error).message}`); } finally { setBusy(false); }
   };
   // A disabled button shows no tooltip in most browsers, so the reason sits
