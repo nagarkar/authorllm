@@ -745,7 +745,11 @@ def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | No
     layout = load_layout(root, stem)
     panel = layout["panels"].get(key)
     if not panel:
-        return {}
+        if inserted is None or not boxes:
+            return {}
+        # A panel never laid out by hand still takes the box a new line
+        # comes with (a balloon added where the author double-clicked).
+        panel = layout["panels"][key] = {"balloons": [], "sfx": []}
     taken: dict = {}
     for kind in ("balloons", "sfx"):
         out = []
@@ -768,9 +772,11 @@ def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | No
             box = next((b for b in panel.get(src) or [] if b.get("n") == n), None)
             if box:
                 panel[src] = [b for b in panel[src] if b is not box]
-                moved = {k: v for k, v in box.items() if k not in ("tx", "ty", "rot")}
+                moved = {k: v for k, v in box.items() if k not in ("tx", "ty", "tb", "rot")}
                 panel.setdefault(dst, []).append(moved)
-    layout_path(root, stem).write_text(json.dumps(layout, indent=2), encoding="utf-8")
+    out_path = layout_path(root, stem)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(layout, indent=2), encoding="utf-8")
     return taken
 
 

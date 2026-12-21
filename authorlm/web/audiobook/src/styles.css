@@ -828,3 +828,11 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-proposal{background:var(--ground);border-radius:8px;padding:6px 10px}
 .comic-pop{position:absolute;z-index:10;background:var(--panel);border:2px solid var(--line);border-radius:12px;padding:12px;max-width:560px;box-shadow:0 8px 30px rgba(0,0,0,.2);top:56px}
 .comic .warnish{color:var(--warn)}
+
+/* Comic: the × on a selected balloon, the tail-base diamond, jump flash. */
+.comic-panel svg .delete-handle { cursor: pointer; }
+.comic-panel svg .delete-handle circle { fill: #b3261e; stroke: #fff; stroke-width: 4; }
+.comic-panel svg .delete-handle path { stroke: #fff; stroke-width: 5; stroke-linecap: round; }
+.comic-panel svg .handle.base { cursor: ew-resize; }
+.comic-publish { display: inline-flex; align-items: center; gap: .4rem; }
+.flash { outline: 3px solid var(--focus); outline-offset: 4px; transition: outline-color 1s; }

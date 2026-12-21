@@ -5,7 +5,14 @@
 
 export const S = 1000;
 export type Kind = "speech" | "thought" | "shout" | "whisper" | "caption" | "sfx";
-export interface Box { n: number; x: number; y: number; w: number; h: number; tx?: number; ty?: number; rot?: number; }
+// `tb` is where the tail leaves the balloon, as a fraction of its width
+// (0.5, the middle, when unset), so a tail can start on either side.
+export interface Box { n: number; x: number; y: number; w: number; h: number; tx?: number; ty?: number; tb?: number; rot?: number; }
+
+/** Where the tail leaves the balloon, in panel fractions. */
+export function tailBase(b: Box): { x: number; y: number } {
+  return { x: b.x + Math.max(0.1, Math.min(0.9, b.tb ?? 0.5)) * b.w, y: b.y + b.h / 2 };
+}
 export interface PanelLayout { balloons: Box[]; sfx: Box[]; }
 export interface Line { n: number; kind: Kind; speaker: string; text: string; }
 
@@ -74,7 +81,8 @@ export function outline(kind: Kind, b: Box): string {
  *  two small bubbles on the way. Empty when there is no tip. */
 export function tail(kind: Kind, b: Box): { wedge?: string; dots?: { x: number; y: number; r: number }[] } {
   if (b.tx == null || b.ty == null || kind === "caption" || kind === "sfx") return {};
-  const cx = (b.x + b.w / 2) * S, cy = (b.y + b.h / 2) * S, tx = b.tx * S, ty = b.ty * S;
+  const base = tailBase(b);
+  const cx = base.x * S, cy = base.y * S, tx = b.tx * S, ty = b.ty * S;
   if (kind === "thought") {
     return { dots: [0.55, 0.78].map((t, i) => ({ x: cx + (tx - cx) * (0.5 + t / 2), y: cy + (ty - cy) * (0.5 + t / 2), r: 16 - i * 6 })) };
   }
