@@ -62,11 +62,19 @@ function useJobs(t: Transport, onDone: (j: Job) => void, onLanded?: (j: Job) => 
   }, [pending.join(","), t]);
   // A job that finished (or failed) before its reply arrived is never
   // polled, so it reports here.
-  const add = (j: Job) => { setJobs(prev => ({ ...prev, [j.id]: j })); if (j.state !== "running") done.current(j); };
-  const running = (kind: string) => Object.values(jobs).some(j => j.kind === kind && j.state === "running");
+  // Which panel a job works on, when it works on one, so each panel's
+  // buttons wait only for their own panel's render or look.
+  const panelOf = useRef<Record<string, number>>({});
+  const add = (j: Job, panel?: number) => {
+    if (panel != null) panelOf.current[j.id] = panel;
+    setJobs(prev => ({ ...prev, [j.id]: j })); if (j.state !== "running") done.current(j);
+  };
+  const live = (kind: string, panel?: number) => Object.values(jobs).filter(j => j.kind === kind && j.state === "running"
+    && (panel == null || panelOf.current[j.id] === panel));
+  const running = (kind: string, panel?: number) => live(kind, panel).length > 0;
   // "Rendering 1/2…" while a job of this kind has said how far it is.
-  const label = (kind: string, verb: string) => {
-    const j = Object.values(jobs).find(x => x.kind === kind && x.state === "running");
+  const label = (kind: string, verb: string, panel?: number) => {
+    const j = live(kind, panel)[0];
     return j?.progress ? `${verb} ${j.progress.done}/${j.progress.of}…` : `${verb}…`;
   };
   return { jobs, add, running, label };
@@ -227,11 +235,12 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
   }, [t, stem]);
   useEffect(() => { void load(); }, [load]);
   const [variants, setVariants] = useState<VariantSet | null>(null);
-  const [fitted, setFitted] = useState<Fitted | null>(null);
+  // Looks that came back, oldest first: two can land in one poll.
+  const [fitted, setFitted] = useState<Fitted[]>([]);
   const { add, running, label } = useJobs(t, j => {
     if (j.state !== "done") setErr(`${j.kind}: ${j.error}`);
     if (j.kind === "variants" && j.state === "done") setVariants(j.result as VariantSet);
-    if (j.kind === "fit" && j.state === "done") setFitted(j.result as Fitted);
+    if (j.kind === "fit" && j.state === "done") setFitted(f => [...f, j.result as Fitted]);
     // A draft whose review failed is still a draft; say why the review is missing.
     const r = j.result as { review?: string } | null;
     if (j.kind === "draft" && j.state === "done" && r?.review && r.review !== "done") setErr(`The takes are in, but ${r.review}`);
@@ -259,8 +268,8 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
       {(!s.panels.length || s.takes.length > 0) && <TakesCard s={s} busy={busy} drafting={running("draft")}
         onDraft={async () => { const j = await call<Job>("draft", {}); if (j) add(j); }}
         onPick={async (i) => { await call("pickTake", { take: i + 1 }); await load(); }} />}
-      {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={label("render", "Rendering")} setNote={setNote}
-        variants={variants} clearVariants={() => setVariants(null)} fitted={fitted} clearFitted={() => setFitted(null)} />}
+      {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={(panel: number) => label("render", "Rendering", panel)} setNote={setNote}
+        variants={variants} clearVariants={() => setVariants(null)} fitted={fitted} clearFitted={() => setFitted([])} />}
     </div>
   );
 }
@@ -373,8 +382,8 @@ function TakeCard({ tk, i, onPick, disabled }: { tk: Take; i: number; onPick: ()
 
 function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote, variants, clearVariants, fitted, clearFitted }: {
   t: Transport; s: Strip; call: <T>(m: string, p: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void;
-  addJob: (j: Job) => void; running: (k: string) => boolean; renderLabel: string; setNote: (n: string) => void;
-  variants: VariantSet | null; clearVariants: () => void; fitted: Fitted | null; clearFitted: () => void;
+  addJob: (j: Job, panel?: number) => void; running: (k: string, panel?: number) => boolean; renderLabel: (panel: number) => string; setNote: (n: string) => void;
+  variants: VariantSet | null; clearVariants: () => void; fitted: Fitted[]; clearFitted: () => void;
 }) {
   const [view, setView] = useState<"row" | "stack">(() => (localStorage.getItem(VIEW_KEY) as "row" | "stack") || "row");
   useEffect(() => localStorage.setItem(VIEW_KEY, view), [view]);
@@ -428,14 +437,17 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
   // A look at the art came back: every balloon goes over its speaker as
   // found there; sound effects stay. One step, so Undo puts them back.
   useEffect(() => {
-    if (!fitted) return;
+    if (!fitted.length) return;
     clearFitted();
-    const p = s.panels[fitted.panel];
-    if (!p?.key) return;
-    const placed = autoPlace(p.lines, figureSpots(fitted.figures), s.series.names);
-    commitPanel(p.key, { balloons: placed.balloons, sfx: boxes(p).sfx }, "fit balloons to art");
-    const found = fitted.figures.map(f => f.name).join(", ") || "nobody";
-    setNote(`Panel ${p.index + 1}: balloons fitted to the art (found ${found}). Undo puts them back.`);
+    const said: string[] = [];
+    for (const f of fitted) {
+      const p = s.panels[f.panel];
+      if (!p?.key) continue;
+      const placed = autoPlace(p.lines, figureSpots(f.figures), s.series.names);
+      commitPanel(p.key, { balloons: placed.balloons, sfx: boxes(p).sfx }, `fit panel ${p.index + 1}'s balloons to art`);
+      said.push(`panel ${p.index + 1} (found ${f.figures.map(x => x.name).join(", ") || "nobody"})`);
+    }
+    if (said.length) setNote(`Balloons fitted to the art: ${said.join("; ")}. Undo puts them back.`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitted]);
   const setLine = async (panel: number, n: number, change: { text?: string; kind?: Kind; speaker?: string }) => {
@@ -634,7 +646,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         const r = await call<Job>("comment", { anchor: commentAt, text }); setCommentAt(null); if (r) void loadComments();
       }} />}
       {/* Keyed by the panel's name (every panel has one once a take is picked), so a card's drafts stay with its panel when panels move. */}
-      {s.panels.map(p => <PanelTools key={p.key || `at-${p.index}`} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render")} renderLabel={renderLabel} fitting={running("fit")}
+      {s.panels.map(p => <PanelTools key={p.key || `at-${p.index}`} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render", p.index)} renderLabel={renderLabel(p.index)} fitting={running("fit", p.index)}
         moving={moving} onMove={(to) => movePanel(p.index, to)} onDelete={() => deletePanel(p.index)}
         onComment={() => setCommentAt(`panel:${p.index}`)} onArea={() => setAreaMode(p.index)}
         onAdded={(ln, n) => record({ label: "add a line",
@@ -842,7 +854,7 @@ function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onA
 }
 
 function PanelTools({ p, s, call, reload, addJob, rendering, renderLabel, fitting, onComment, onArea, onAdded, onMove, onDelete, moving }: {
-  p: Panel; s: Strip; call: <T>(m: string, q: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void; addJob: (j: Job) => void;
+  p: Panel; s: Strip; call: <T>(m: string, q: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void; addJob: (j: Job, panel?: number) => void;
   rendering: boolean; renderLabel: string; fitting: boolean; onComment: () => void; onArea: () => void; onAdded: (ln: { kind: Kind; speaker: string; text: string }, n: number) => void;
   onMove: (to: number) => void; onDelete: () => void; moving: boolean;
 }) {
@@ -871,9 +883,9 @@ function PanelTools({ p, s, call, reload, addJob, rendering, renderLabel, fittin
       </div>
       <div className="comic-row">
         <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note for this render only (optional)" aria-label={`Render note, panel ${p.index + 1}`} />
-        <button className="btn take" disabled={rendering} onClick={async () => { const j = await call<Job>("render", { panel: p.index, note, count: 2 }); if (j) addJob(j); }}>{rendering ? renderLabel : p.art ? "Render 2 more" : "Render 2"}</button>
+        <button className="btn take" disabled={rendering} onClick={async () => { const j = await call<Job>("render", { panel: p.index, note, count: 2 }); if (j) addJob(j, p.index); }}>{rendering ? renderLabel : p.art ? "Render 2 more" : "Render 2"}</button>
         <span title={p.art ? "Look at the art and put each balloon over its speaker (about 10 s)" : "Pick art for this panel first"}>
-          <button className="btn" disabled={!p.art || fitting} onClick={async () => { const j = await call<Job>("fitArt", { panel: p.index }); if (j) addJob(j); }}>{fitting ? "Looking at the art…" : "Fit balloons to art"}</button></span>
+          <button className="btn" disabled={!p.art || fitting} onClick={async () => { const j = await call<Job>("fitArt", { panel: p.index }); if (j) addJob(j, p.index); }}>{fitting ? "Looking at the art…" : "Fit balloons to art"}</button></span>
       </div>
       {p.candidates.length > 0 && <div className="comic-cands">
         {p.candidates.map(c => <figure key={c.name} className={p.art?.endsWith(c.name) ? "on" : ""}>
