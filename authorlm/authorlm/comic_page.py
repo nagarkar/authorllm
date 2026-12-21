@@ -1045,7 +1045,15 @@ def exports_stale(root: Path, stem: str) -> bool:
 
 def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
     """Copy the exported strip into the site repo's comics collection on a
-    branch and open a PR. Never merges: merging deploys the public site."""
+    branch, open a PR and merge it, so the strip goes out in one step.
+    Pressing Publish is the approval (owner: "we've already approved the
+    actual sort of image ... or the full comic strip. So that's the main
+    part of the approval"): the strip itself was approved in the editor, and
+    sending it to the site is mechanical. Publish only runs on a fresh
+    export that passes the final checks, so what merges is what was
+    approved. The site deploys from `[publish] deploy_branch`; when `base`
+    is another branch, the merge lands there and the status says what is
+    left."""
     root = _root(manuscript)
     series = comic.load_series(root)
     pub = series.get("publish") or {}
@@ -1107,7 +1115,12 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
             ["gh", "pr", "create", "--head", branch, "--base", base_branch,
              "--title", f"{fm['series']} #{number}: {title}", "--body", body],
             cwd=work, check=True, capture_output=True, text=True).stdout.strip()
-        return {"dryRun": False, **plan, "pr": url, "updated": existing.returncode == 0}
+        merge = subprocess.run(["gh", "pr", "merge", url, "--merge", "--delete-branch"],
+                               cwd=repo, capture_output=True, text=True)
+        merge_error = "" if merge.returncode == 0 else \
+            " ".join((merge.stderr or merge.stdout).split())[-300:]
+        return {"dryRun": False, **plan, "pr": url, "updated": existing.returncode == 0,
+                "merged": not merge_error, "mergeError": merge_error, "into": base_branch}
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(work)], cwd=repo,
                        capture_output=True)
@@ -1203,7 +1216,7 @@ def publish_status(manuscript: dict, stem: str) -> dict:
     elif state == "CLOSED":
         step("Merged", "waiting", "The pull request was closed without merging.", url)
     else:
-        step("Merged", "waiting", "Not merged yet. Merging is yours to do on GitHub.", url)
+        step("Merged", "waiting", "Not merged yet: press Publish to send and merge it.", url)
     if tgt["base"] != tgt["deploy"]:
         live = _blob(repo, f"origin/{tgt['deploy']}", tgt["row_path"])
         # The pull request that carries the base branch into the deploy branch, if one is open.
