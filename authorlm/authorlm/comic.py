@@ -768,7 +768,7 @@ def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | No
             box = next((b for b in panel.get(src) or [] if b.get("n") == n), None)
             if box:
                 panel[src] = [b for b in panel[src] if b is not box]
-                moved = {k: v for k, v in box.items() if k not in ("tx", "ty", "rot")}
+                moved = {k: v for k, v in box.items() if k not in ("tx", "ty", "tb", "rot")}
                 panel.setdefault(dst, []).append(moved)
     layout_path(root, stem).write_text(json.dumps(layout, indent=2), encoding="utf-8")
     return taken

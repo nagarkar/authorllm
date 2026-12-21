@@ -9,7 +9,7 @@
 // ("comic.view").
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Transport } from "./transport";
-import { S, boxesFor, drawPanel, fit, fontFor, outline, tail, type Box, type Kind, type Line, type PanelLayout } from "./comicDraw";
+import { S, boxesFor, drawPanel, fit, fontFor, outline, tail, tailBase, type Box, type Kind, type Line, type PanelLayout } from "./comicDraw";
 
 interface Cand { name: string; n: string; url: string; }
 interface Panel { index: number; key: string | null; hidden: boolean; description: string; cast: string[]; art: string | null; artUrl: string | null; candidates: Cand[]; lines: (Line & { lineno: number })[]; }
@@ -26,7 +26,7 @@ interface CommentItem { id: string; comment: string; state: string; outcome: str
 interface Thread { thread: string; anchor: string; dismissed: boolean; items: CommentItem[]; }
 interface Step { label: string; undo: () => Promise<void>; redo: () => Promise<void>; }
 type Sel = { panel: number; kind: "balloon" | "sfx"; n: number } | null;
-type Drag = { panel: number; target: "balloon" | "sfx"; n: number; mode: "move" | "size" | "tail" | "rotate"; x0: number; y0: number; box: Box } | null;
+type Drag = { panel: number; target: "balloon" | "sfx"; n: number; mode: "move" | "size" | "tail" | "base" | "rotate"; x0: number; y0: number; box: Box } | null;
 
 const KINDS: Kind[] = ["speech", "thought", "shout", "whisper", "caption", "sfx"];
 const VIEW_KEY = "comic.view";
@@ -402,12 +402,53 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     await del();
     if (rows.length) { record({ label: "delete a panel", undo: back, redo: del }); setNote(`Panel ${panel + 1} deleted. Undo puts it back.`); }
   };
+  // Delete a line (its balloon goes with it) with undo: from the balloon's
+  // tools, its × on the picture, or the Delete key.
+  const deleteLine = async (panel: number, n: number) => {
+    const ln = s.panels[panel]?.lines[n]; if (!ln) return;
+    let boxes: unknown = null;
+    const del = async () => {
+      const r = await call<{ boxes: unknown }>("deleteLine", { panel, n: ln.n });
+      boxes = r?.boxes || null; await reload(); await adoptLayout();
+    };
+    // Back where it was, with the boxes it had.
+    const back = async () => {
+      await call("addLine", { panel, at: ln.n, boxes, kind: ln.kind, speaker: ln.speaker, text: ln.text });
+      await reload(); await adoptLayout();
+    };
+    setSel(null); setEditing(null); await del();
+    record({ label: "delete a line", undo: back, redo: del });
+  };
+  // Double-click on the picture: a new speech balloon there, open for typing.
+  const addBalloonAt = async (panel: number, pt: { x: number; y: number }) => {
+    const p = s.panels[panel]; if (!p) return;
+    if (!p.key && !(await call<{ key: string }>("keyPanel", { panel }))?.key) return;
+    const w = 0.4, h = 0.14;
+    const x = Math.max(0.01, Math.min(0.99 - w, pt.x - w / 2)), y = Math.max(0.01, Math.min(0.99 - h, pt.y - h / 2));
+    const boxes = { balloons: { x, y, w, h, tx: x + w / 2, ty: Math.min(0.95, y + h + 0.15) } };
+    const ln = { kind: "speech" as Kind, speaker: (p.cast[0] || "").toUpperCase(), text: "…" };
+    const at = p.lines.length;
+    const add = async () => {
+      await call("addLine", { panel, at, boxes, ...ln }); await reload(); await adoptLayout();
+    };
+    const del = async () => { await call("deleteLine", { panel, n: at }); setSel(null); setEditing(null); await reload(); await adoptLayout(); };
+    await add();
+    record({ label: "add a balloon", undo: del, redo: add });
+    setSel({ panel, kind: "balloon", n: at }); setEditing({ panel, n: at });
+  };
+  // Where a balloon's tail leaves it: left, middle or right.
+  const setTailBase = (panel: number, n: number, tb: number) => {
+    const p = s.panels[panel]; if (!p?.key) return;
+    const cur = boxes(p);
+    commitPanel(p.key, { ...cur, balloons: cur.balloons.map(b => b.n === n ? { ...b, tb } : b) }, "move a tail");
+  };
   const doUndo = async () => { const step = undo[undo.length - 1]; if (!step) return; setUndo(u => u.slice(0, -1)); await step.undo(); setRedo(r => [...r, step]); };
   const doRedo = async () => { const step = redo[redo.length - 1]; if (!step) return; setRedo(r => r.slice(0, -1)); await step.redo(); setUndo(u => [...u, step]); };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.closest?.("input,textarea,select")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); void (e.shiftKey ? doRedo() : doUndo()); }
+      if ((e.key === "Delete" || e.key === "Backspace") && sel && !editing && !moving) { e.preventDefault(); void deleteLine(sel.panel, sel.n); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -434,7 +475,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
       {areaMode != null && <div className="status">Drag on panel {areaMode + 1} to mark the area for your comment. <button className="linkish" onClick={() => setAreaMode(null)}>cancel</button></div>}
       <div className={`comic-strip ${view}`}>
         {s.panels.map(p => (
-          <div key={p.key || `at-${p.index}`} data-slot={p.index}
+          <div key={p.key || `at-${p.index}`} data-slot={p.index} id={`comic-panel-${p.index}`}
             className={`comic-panel-slot${p.hidden ? " is-hidden" : ""}${dragFrom === p.index ? " dragging" : ""}${dragOver === p.index && dragFrom !== null && dragFrom >= 0 && dragFrom !== p.index ? " drop-target" : ""}`}>
           <div className="comic-panel-bar">
           <div className={`comic-panel-handle${moving ? " busy" : ""}`} title="Drag to move this panel"
@@ -454,6 +495,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
             onPointerCancel={(e) => { if (drag?.pointer === e.pointerId) endDrag(); }}>
             <span aria-hidden="true">⠿</span> Panel {p.index + 1}{p.hidden ? " · not exported" : ""}
           </div>
+          <button className="linkish" onClick={() => jumpTo(`comic-tools-${p.index}`)} aria-label={`Go to panel ${p.index + 1}'s details`}>Details ↓</button>
           <button className="linkish comic-hide-toggle" disabled={moving} aria-pressed={p.hidden}
             aria-label={p.hidden ? `Show panel ${p.index + 1} in the export` : `Hide panel ${p.index + 1} from the export`}
             onClick={() => void hidePanel(p.index, !p.hidden)}>{p.hidden ? "Show" : "Hide"}</button>
@@ -467,7 +509,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
               if (!key) { key = (await call<{ key: string }>("keyPanel", { panel: p.index }))?.key || null; if (!key) return; await reload(); }
               commitPanel(key, next, "move a box");
             }}
-            onText={(n, text) => setLine(p.index, n, { text })} />
+            onText={(n, text) => setLine(p.index, n, { text })}
+            onAddAt={(pt) => void addBalloonAt(p.index, pt)} onDeleteLine={(n) => void deleteLine(p.index, n)} />
           </div>
         ))}
       </div>
@@ -476,22 +519,9 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         asking={running("variants")}
         variants={variants && variants.panel === sel.panel && variants.n === sel.n && variants.line === selectedLine.text ? variants.variants : null}
         onAsk={async () => { clearVariants(); const j = await call<Job>("variants", { panel: sel.panel, n: sel.n }); if (j) addJob(j); }}
-        onDelete={async () => {
-          const p = s.panels[sel.panel]; const ln = p.lines[sel.n];
-          const panel = sel.panel;
-          let boxes: unknown = null;
-          const del = async () => {
-            const r = await call<{ boxes: unknown }>("deleteLine", { panel, n: ln.n });
-            boxes = r?.boxes || null; await reload(); await adoptLayout();
-          };
-          // Back where it was, with the boxes it had.
-          const back = async () => {
-            await call("addLine", { panel, at: ln.n, boxes, kind: ln.kind, speaker: ln.speaker, text: ln.text });
-            await reload(); await adoptLayout();
-          };
-          setSel(null); await del();
-          record({ label: "delete a line", undo: back, redo: del });
-        }}
+        onDelete={() => void deleteLine(sel.panel, sel.n)}
+        tailBase={sel.kind === "balloon" ? (boxes(s.panels[sel.panel]).balloons.find(b => b.n === sel.n)?.tb ?? 0.5) : null}
+        onTailBase={(tb) => setTailBase(sel.panel, sel.n, tb)}
         onComment={() => setCommentAt(`line:${sel.panel}:${sel.n}`)}
         onReset={() => {
           const p = s.panels[sel.panel]; if (!p.key) return;
@@ -515,15 +545,31 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
   );
 }
 
+// In-page jumps between a panel in the strip and its details below. A
+// scroll, not the URL: the hash already names the strip being viewed.
+function jumpTo(id: string) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  // Below whatever is pinned to the top (the header, the strip toolbar).
+  const pinned = [...document.querySelectorAll<HTMLElement>("header, .comic-toolbar")]
+    .filter(x => ["sticky", "fixed"].includes(getComputedStyle(x).position))
+    // Where each sits once pinned: its sticky top plus its height.
+    .reduce((m, x) => Math.max(m, (parseFloat(getComputedStyle(x).top) || 0) + x.offsetHeight), 0);
+  window.scrollTo({ top: window.scrollY + el.getBoundingClientRect().top - pinned - 8, behavior: "smooth" });
+  el.classList.add("flash");
+  window.setTimeout(() => el.classList.remove("flash"), 1200);
+}
+
 function svgPoint(svg: SVGSVGElement, e: { clientX: number; clientY: number }): { x: number; y: number } {
   const r = svg.getBoundingClientRect();
   return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
 }
 
-function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins }: {
+function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins, onAddAt, onDeleteLine }: {
   p: Panel; L: { dialogue: string; sfx: string; upper: boolean }; layout: PanelLayout; sel: Sel; setSel: (s: Sel) => void;
   editing: { panel: number; n: number } | null; setEditing: (e: { panel: number; n: number } | null) => void;
   onMoved: (l: PanelLayout) => void; onText: (n: number, text: string) => void; areaMode: boolean; onArea: (a: number[]) => void; pins: Thread[];
+  onAddAt: (pt: { x: number; y: number }) => void; onDeleteLine: (n: number) => void;
 }) {
   const svg = useRef<SVGSVGElement>(null);
   const [drag, setDrag] = useState<Drag>(null);
@@ -548,6 +594,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
     if (drag.mode === "move") { b.x += dx; b.y += dy; if (b.tx != null) { b.tx += dx; b.ty! += dy; } }
     if (drag.mode === "size") { b.w = Math.max(0.08, b.w + dx); b.h = Math.max(0.05, b.h + dy); }
     if (drag.mode === "tail") { b.tx = pt.x; b.ty = pt.y; }
+    if (drag.mode === "base") { b.tb = Math.round(Math.max(0.1, Math.min(0.9, (pt.x - b.x) / b.w)) * 100) / 100; }
     if (drag.mode === "rotate") { b.rot = Math.round((Math.atan2(pt.y - (b.y + b.h / 2), pt.x - (b.x + b.w / 2)) * 180) / Math.PI + 90); }
     const clamp = (v: number) => Math.max(-0.2, Math.min(1.2, v));
     b.x = clamp(b.x); b.y = clamp(b.y); if (b.tx != null) { b.tx = clamp(b.tx); b.ty = clamp(b.ty!); }
@@ -569,6 +616,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
       <svg ref={svg} viewBox={`0 0 ${S} ${S}`} role="img" aria-label={`Panel ${p.index + 1}: ${p.description}`}
         onPointerMove={move} onPointerUp={end} onPointerLeave={end}
         onPointerDown={(e) => { if (areaMode) { const pt = svgPoint(svg.current!, e); setArea({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y }); } else setSel(null); }}
+        onDoubleClick={(e) => { if (!areaMode && !(e.target as Element).closest(".balloon,.sfx")) onAddAt(svgPoint(svg.current!, e)); }}
         className={areaMode ? "marking" : ""}>
         <rect width={S} height={S} fill="#fff" />
         {p.artUrl ? <image href={p.artUrl} width={S} height={S} preserveAspectRatio="xMidYMid slice" />
@@ -591,6 +639,9 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
               <rect x={b.x * S} y={b.y * S} width={b.w * S} height={b.h * S} fill="none" stroke="var(--focus)" strokeWidth={3} strokeDasharray="8 6" pointerEvents="none" />
               <rect className="handle" x={(b.x + b.w) * S - 14} y={(b.y + b.h) * S - 14} width={28} height={28} onPointerDown={e => start(e, "balloon", b.n, "size")} aria-label="Resize" />
               {b.tx != null && <circle className="handle" cx={b.tx * S} cy={b.ty! * S} r={16} onPointerDown={e => start(e, "balloon", b.n, "tail")} aria-label="Tail" />}
+              {b.tx != null && ln.kind !== "caption" && <rect className="handle base" x={tailBase(b).x * S - 12} y={tailBase(b).y * S - 12} width={24} height={24} transform={`rotate(45 ${tailBase(b).x * S} ${tailBase(b).y * S})`}
+                onPointerDown={e => start(e, "balloon", b.n, "base")} aria-label="Where the tail leaves the balloon"><title>Drag sideways: where the tail leaves the balloon</title></rect>}
+              <DeleteHandle x={(b.x + b.w) * S} y={b.y * S} onDelete={() => onDeleteLine(b.n)} />
             </>}
           </g>;
         })}
@@ -610,6 +661,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
               <rect x={b.x * S} y={b.y * S} width={b.w * S} height={b.h * S} fill="none" stroke="var(--focus)" strokeWidth={3} strokeDasharray="8 6" pointerEvents="none" />
               <rect className="handle" x={(b.x + b.w) * S - 14} y={(b.y + b.h) * S - 14} width={28} height={28} onPointerDown={e => start(e, "sfx", b.n, "size")} aria-label="Resize" />
               <circle className="handle" cx={cx} cy={b.y * S - 40} r={16} onPointerDown={e => start(e, "sfx", b.n, "rotate")} aria-label="Rotate" />
+              <DeleteHandle x={(b.x + b.w) * S} y={b.y * S} onDelete={() => onDeleteLine(b.n)} />
             </>}
           </g>;
         })}
@@ -623,6 +675,16 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
       {ed && edBox && <InlineEditor box={edBox} text={byN.get(ed.n)?.text || ""} onDone={(text) => { setEditing(null); if (text != null && text !== byN.get(ed.n)?.text) onText(ed.n, text); }} />}
     </div>
   );
+}
+
+// The × on a selected balloon or sound effect: deletes its line, with undo.
+function DeleteHandle({ x, y, onDelete }: { x: number; y: number; onDelete: () => void }) {
+  return <g className="delete-handle" role="button" aria-label="Delete this line"
+    onPointerDown={e => { e.stopPropagation(); e.preventDefault(); }} onClick={e => { e.stopPropagation(); onDelete(); }}>
+    <title>Delete this line (Delete key; Undo puts it back)</title>
+    <circle cx={x} cy={y} r={22} />
+    <path d={`M${x - 9},${y - 9}L${x + 9},${y + 9}M${x + 9},${y - 9}L${x - 9},${y + 9}`} />
+  </g>;
 }
 
 function InlineEditor({ box, text, onDone }: { box: Box; text: string; onDone: (t: string | null) => void }) {
@@ -639,9 +701,9 @@ function InlineEditor({ box, text, onDone }: { box: Box; text: string; onDone: (
     onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finish(v); } if (e.key === "Escape") finish(null); }} />;
 }
 
-function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onAsk, asking, variants }: {
+function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onAsk, asking, variants, tailBase, onTailBase }: {
   line: Line; panel: Panel; onChange: (c: { text?: string; kind?: Kind; speaker?: string }) => void; onDelete: () => void; onComment: () => void; onReset: () => void;
-  onAsk: () => void; asking: boolean; variants: Variant[] | null;
+  onAsk: () => void; asking: boolean; variants: Variant[] | null; tailBase: number | null; onTailBase: (tb: number) => void;
 }) {
   const [text, setText] = useState(line.text);
   const [speaker, setSpeaker] = useState(line.speaker);
@@ -650,6 +712,11 @@ function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onA
       <h3>Panel {panel.index + 1}, line {line.n + 1}</h3>
       <div className="comic-row">
         <label>Kind <select value={line.kind} onChange={e => onChange({ kind: e.target.value as Kind })}>{KINDS.map(k => <option key={k}>{k}</option>)}</select></label>
+        {tailBase != null && line.kind !== "caption" && line.kind !== "sfx" && <div className="seg" role="group" aria-label="Where the tail leaves the balloon">
+          <span className="muted small">Tail from</span>
+          {([["left", 0.2], ["middle", 0.5], ["right", 0.8]] as const).map(([name, v]) =>
+            <button key={name} className={Math.abs(tailBase - v) < 0.06 ? "on" : ""} aria-pressed={Math.abs(tailBase - v) < 0.06} onClick={() => onTailBase(v)}>{name}</button>)}
+        </div>}
         {line.kind !== "caption" && line.kind !== "sfx" && <label>Speaker <input value={speaker} onChange={e => setSpeaker(e.target.value)} onBlur={() => speaker !== line.speaker && onChange({ speaker })} list="comic-speakers" /></label>}
       </div>
       <datalist id="comic-speakers">{panel.cast.map(c => <option key={c} value={c.toUpperCase()} />)}</datalist>
@@ -668,7 +735,7 @@ function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onA
           {" "}<button className="linkish" onClick={() => { setText(v.text); onChange({ text: v.text }); }}>use</button></li>)}
         {variants.length === 0 && <li className="muted">No other ways came back.</li>}
       </ul>}
-      <p className="muted small">Drag the balloon to move it, the square to resize, the dot to aim the tail. Double-click to edit in place.</p>
+      <p className="muted small">Drag the balloon to move it, the square to resize, the dot to aim the tail, the diamond to slide where the tail leaves the balloon. Double-click a balloon to edit it in place, or an empty spot on the picture to add one. × or the Delete key removes the selected one; Undo puts it back.</p>
     </section>
   );
 }
@@ -685,9 +752,10 @@ function PanelTools({ p, s, call, reload, addJob, rendering, renderLabel, onComm
   const [text, setText] = useState("");
   useEffect(() => setDesc(p.description), [p.description]);
   return (
-    <section className="comic-card comic-panel-tools" aria-label={`Panel ${p.index + 1} tools`}>
+    <section className="comic-card comic-panel-tools" id={`comic-tools-${p.index}`} aria-label={`Panel ${p.index + 1} tools`}>
       <div className="comic-take-head">
-        <h3>Panel {p.index + 1} <span className="muted small">({p.cast.join(", ") || "no cast"})</span></h3>
+        <h3>Panel {p.index + 1} <span className="muted small">({p.cast.join(", ") || "no cast"})</span>
+          {" "}<button className="linkish small" onClick={() => jumpTo(`comic-panel-${p.index}`)}>↑ Back to strip</button></h3>
         <div className="comic-row" role="group" aria-label={`Panel ${p.index + 1} order`}>
           <button className="btn" disabled={moving || p.index === 0} onClick={() => onMove(p.index - 1)} aria-label={`Move panel ${p.index + 1} earlier`}>← Earlier</button>
           <button className="btn" disabled={moving || p.index === s.panels.length - 1} onClick={() => onMove(p.index + 1)} aria-label={`Move panel ${p.index + 1} later`}>Later →</button>
@@ -854,9 +922,15 @@ function PublishButton({ t, s, setNote }: { t: Transport; s: Strip; setNote: (n:
     try { const r = await t.request<{ branch: string; files: string[]; repo: string; pr?: string; updated?: boolean }>("publish", { stem: s.stem, dryRun }); setPlan(r); if (r.pr) setNote(`Site PR ${r.updated ? "updated" : "opened"}: ${r.pr} (not merged; merging deploys the site).`); }
     catch (e) { setNote(`Publish: ${(e as Error).message}`); } finally { setBusy(false); }
   };
+  // A disabled button shows no tooltip in most browsers, so the reason sits
+  // on a wrapper and, while it holds, beside the button as well.
+  const why = !s.exports.row ? "Export the strip first: Publish sends the exported images."
+    : s.exportsStale ? "The strip changed after its last export: export again, then publish." : "";
   return <>
-    <button className="btn" disabled={busy || !s.exports.row || s.exportsStale} onClick={() => run(true)}
-      title={!s.exports.row ? "Export first" : s.exportsStale ? "The strip changed after its export: export again first" : ""}>Publish…</button>
+    <span className="comic-publish" title={why}>
+      <button className="btn" disabled={busy || !!why} onClick={() => run(true)}>Publish…</button>
+      {why && <span className="muted small"> {why}</span>}
+    </span>
     {plan && !plan.pr && <div className="comic-pop" role="dialog" aria-label="Publish plan">
       <p>Opens a PR on the site repo (<code>{plan.repo}</code>), branch <code>{plan.branch}</code>, with {plan.files.length} files. It is not merged: merging deploys the site.</p>
       <ul className="small">{plan.files.map(f => <li key={f}>{f}</li>)}</ul>
