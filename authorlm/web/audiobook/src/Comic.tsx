@@ -498,6 +498,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
       </div>
       <PublishStatus t={t} stem={s.stem} tick={pubTick} addJob={addJob} uploading={running("youtube")} />
       <CommunityKit t={t} stem={s.stem} tick={pubTick} />
+      <VoicesCard t={t} s={s} />
       {s.checks.length > 0 && <ul className="comic-checks" aria-label="Checks">
         {s.checks.map((f, i) => <li key={i} className={f.level}><b>{f.level === "stop" ? "Stops export" : "Check"}</b> · {f.where}: {f.text}</li>)}
       </ul>}
@@ -977,6 +978,86 @@ function ExportButton({ t, s, L, boxes, finalChecks, reload, setNote }: { t: Tra
     {s.exports.row && <a className="btn" href={s.exports.row} target="_blank" rel="noreferrer">Row PNG</a>}
     {s.exports.stack && <a className="btn" href={s.exports.stack} target="_blank" rel="noreferrer">Stack PNG</a>}
   </>;
+}
+
+interface Character { key: string; name: string; plateUrl: string; voiceId: string; voiceName: string; speed: number; }
+interface FoundVoice { voice_id: string; name: string; labels?: Record<string, string>; preview_url: string; public_owner_id?: string; }
+
+// Which voice speaks for each character (comic_voices; the series'
+// _audio/cast.md, the same table every manuscript's audiobook uses). Open
+// or folded is a personal setting: localStorage "comic.fold.voices".
+function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
+  const [open, setOpen] = useState(() => localStorage.getItem("comic.fold.voices") === "open");
+  const [got, setGot] = useState<{ characters: Character[]; sound: string; music: string[] } | null>(null);
+  const [picking, setPicking] = useState("");
+  const [search, setSearch] = useState("");
+  const [library, setLibrary] = useState(false);
+  const [found, setFound] = useState<FoundVoice[]>([]);
+  const [busy, setBusy] = useState("");
+  const [err, setErr] = useState("");
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const load = useCallback(() => { t.request<typeof got>("voices", {}).then(setGot).catch(e => setErr((e as Error).message)); }, [t]);
+  useEffect(load, [load]);
+  const play = (url: string) => { audioRef.current?.pause(); audioRef.current = new Audio(url); void audioRef.current.play(); };
+  const look = async () => {
+    setBusy("search"); setErr("");
+    try { setFound(await t.request<FoundVoice[]>("findVoices", { search, library })); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  };
+  // The character's first balloon in this strip, or a stock line.
+  const sample = (key: string) => {
+    for (const p of s.panels) for (const l of p.lines) {
+      const who = (l.speaker || "").toLowerCase().replace(/ /g, "-");
+      if ((key === "narrator" && l.kind === "caption") || (who && who === key)) return l.text;
+    }
+    return "Every claim to perfect knowledge is a man admiring his own map.";
+  };
+  const hear = async (key: string) => {
+    setBusy(`hear-${key}`); setErr("");
+    try { play((await t.request<{ url: string }>("hearLine", { key, text: sample(key) })).url); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  };
+  const choose = async (key: string, v: FoundVoice) => {
+    setBusy(`set-${key}`); setErr("");
+    try { await t.request("setVoice", { key, voiceId: v.voice_id, voiceName: v.name, publicOwnerId: v.public_owner_id || "" }); setPicking(""); load(); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  };
+  const chars = got?.characters || [];
+  const voiced = chars.filter(c => c.voiceId).length;
+  const toggle = () => { const o = !open; setOpen(o); localStorage.setItem("comic.fold.voices", o ? "open" : "folded"); };
+  return (
+    <section className="comic-pubstatus" aria-label="Voices">
+      <div className="comic-row">
+        <button className="linkish" onClick={toggle} aria-expanded={open}>{open ? "▾" : "▸"} <b>Voices</b></button>
+        <span className="muted small">{got ? `${voiced} of ${chars.length} characters have a voice · Short sound: ${got.sound}${got.music.length ? "" : " (no music folder yet)"}` : "…"}</span>
+      </div>
+      {err && <div className="status small">{err}</div>}
+      {open && <ul className="comic-voices">
+        {chars.map(c => <li key={c.key}>
+          <div className="comic-row">
+            {c.plateUrl ? <img src={c.plateUrl} alt="" className="comic-voice-plate" /> : <span className="comic-voice-plate" />}
+            <b>{c.name}</b>
+            <span className="muted small">{c.voiceName || "no voice yet"}</span>
+            {c.voiceId && <button className="btn" disabled={!!busy} onClick={() => hear(c.key)}>{busy === `hear-${c.key}` ? "Speaking…" : "Hear a line"}</button>}
+            <button className="btn" onClick={() => { setPicking(picking === c.key ? "" : c.key); setFound([]); }}>{picking === c.key ? "Close" : c.voiceId ? "Change voice" : "Pick a voice"}</button>
+          </div>
+          {picking === c.key && <div className="comic-voice-pick">
+            <div className="comic-row">
+              <input value={search} onChange={e => setSearch(e.target.value)} onKeyDown={e => { if (e.key === "Enter") void look(); }}
+                placeholder="e.g. warm male older calm" aria-label="Describe the voice" />
+              <label className="small"><input type="checkbox" checked={library} onChange={e => setLibrary(e.target.checked)} /> ElevenLabs library</label>
+              <button className="btn" disabled={busy === "search"} onClick={look}>{busy === "search" ? "Looking…" : "Find"}</button>
+            </div>
+            <ul>{found.map(v => <li key={v.voice_id} className="comic-row">
+              <button className="btn" disabled={!v.preview_url} onClick={() => play(v.preview_url)}>▶</button>
+              <span><b>{v.name}</b> <span className="muted small">{Object.values(v.labels || {}).filter(Boolean).join(" · ")}</span></span>
+              <button className="btn take" disabled={!!busy} onClick={() => choose(c.key, v)}>{busy === `set-${c.key}` ? "Saving…" : "Use"}</button>
+            </li>)}</ul>
+          </div>}
+        </li>)}
+      </ul>}
+    </section>
+  );
 }
 
 // The Community post, posted by hand: YouTube's API cannot create one.

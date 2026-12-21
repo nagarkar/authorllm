@@ -216,6 +216,12 @@ The strip editor's server side: `/api/comic` on the audiobook page.
 
 Never imports: gdocs.
 
+## `authorlm.comic_voices`
+
+`authorlm/authorlm/comic_voices.py`
+
+A comic series' voices: which ElevenLabs voice speaks for each character, and the spoken track of a strip's YouTube Short.
+
 ## `authorlm.comic_youtube`
 
 `authorlm/authorlm/comic_youtube.py`

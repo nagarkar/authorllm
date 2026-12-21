@@ -583,14 +583,72 @@ def edits_keep_the_strip_whole(root: Path) -> None:
             def fake_upload(path, body, settings):
                 sent.append((Path(path).stat().st_size, body))
                 return f"vid{len(sent)}"
-            from authorlm import comic_youtube
+            from authorlm import comic_voices, comic_youtube
+            import subprocess as _sp
+            tone = ms / "tone.mp3"
+            _sp.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                     "sine=frequency=440:duration=1.2", str(tone)], check=True)
+            (ms / "music").mkdir(exist_ok=True)
+            _sp.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                     "sine=frequency=220:duration=3", str(ms / "music" / "bed.mp3")], check=True)
+            with (ms / "series.toml").open("a", encoding="utf-8") as fh:
+                fh.write('\n[youtube]\nmusic_dir = "music"\n')
+            spoken = []
+
+            class FakeEleven:
+                def voices(self):
+                    return [{"voice_id": "v-warm", "name": "Warm Elder", "category": "premade",
+                             "labels": {"age": "old"}, "preview_url": ""},
+                            {"voice_id": "v-bright", "name": "Bright", "category": "premade",
+                             "labels": {}, "preview_url": ""}]
+
+                def library_voices(self, search, page_size=20):
+                    return [{"voice_id": "lib1", "name": "Library Voice", "labels": {},
+                             "public_owner_id": "owner1", "preview_url": ""}]
+
+                def add_library_voice(self, owner, vid, name):
+                    return "added-" + vid
+
+                def tts(self, text, voice, fmt, **_kw):
+                    spoken.append((voice["voice_id"], text))
+                    return tone.read_bytes(), "req"
+            comic_voices.CLIENT = FakeEleven()
             comic_youtube.UPLOAD = fake_upload
             try:
+                v = _call(ws, "voices")
+                check("the Voices card lists each cast character and the narrator, none voiced yet",
+                      [c["key"] for c in v["characters"]] == ["herdsman", "mullah", "padre", "narrator"]
+                      and not any(c["voiceId"] for c in v["characters"])
+                      and v["sound"] == "voices+music" and v["music"] == ["bed.mp3"], v)
+                check("finding voices searches the account by name and labels",
+                      [x["voice_id"] for x in _call(ws, "findVoices", search="old")] == ["v-warm"])
+                try:
+                    _call(ws, "youtubeShort", stem=stem)
+                    check("a Short whose characters have no voice is held back", False)
+                except LookupError as err:
+                    check("a Short whose characters have no voice is held back",
+                          "Voices card" in str(err), err)
+                for key in ("herdsman", "mullah", "padre"):
+                    _call(ws, "setVoice", key=key, voiceId="v-warm", voiceName="Warm Elder")
+                lib = _call(ws, "setVoice", key="padre", voiceId="lib1", voiceName="Library Voice",
+                            publicOwnerId="owner1")
+                check("a library voice is added to the account and written to cast.md",
+                      lib["voiceId"] == "added-lib1"
+                      and "added-lib1" in (ms / "_audio" / "cast.md").read_text(), lib)
+                heard = _call(ws, "hearLine", key="mullah", text="One book.")
+                again_heard = _call(ws, "hearLine", key="mullah", text="One book.")
+                check("hearing a line plays it in the character's voice, paid for once",
+                      heard["url"].startswith("/raw/") and heard == again_heard
+                      and spoken.count(("v-warm", "One book.")) == 1, (heard, spoken))
                 job = _call(ws, "youtubeShort", stem=stem)
                 again = _call(ws, "youtubeShort", stem=stem)
                 st = _call(ws, "publishStatus", stem=stem)
             finally:
                 comic_youtube.UPLOAD = None
+                comic_voices.CLIENT = None
+            check("the Short has the balloons read and music under them",
+                  job["result"].get("sound") == "voices + music (bed.mp3)"
+                  and any(t for _v, t in spoken if t != "One book."), job)
             check("the Short is made and uploaded once, with the strip's title and #Shorts",
                   job["state"] == "done" and job["result"]["id"] == "vid1" and len(sent) == 1
                   and sent[0][0] > 1000 and "#Shorts" in sent[0][1]["snippet"]["description"]

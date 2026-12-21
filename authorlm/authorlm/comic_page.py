@@ -42,6 +42,10 @@ Methods:
     publish {stem, dryRun?}           -> the site PR (or its plan)
     publishStatus {stem}              -> each publishing step checked now: GitHub, merged, site,
                                          the YouTube Short and the Community post
+    voices {}                         -> the characters and the voice each speaks in
+    findVoices {search, library?}     -> the account's voices, or the shared library's
+    setVoice {key, voiceId, voiceName, publicOwnerId?, speed?} -> write the cast.md row
+    hearLine {key, text}              -> the words in that voice (a few plan characters)
     youtubeShort {stem, again?}       -> job: make the Short from the export and upload it
     communityKit {stem}               -> the Community post's images, text and link
     communityPosted {stem, posted}    -> mark the Community post as posted by hand (or not)
@@ -69,7 +73,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import api, comic, comic_youtube, illus
+from . import api, comic, comic_voices, comic_youtube, illus
 from .db import ko_fields, now_iso
 
 ACTOR = "comic-page"
@@ -1261,8 +1265,9 @@ def publish_status(manuscript: dict, stem: str) -> dict:
     short = state.get("short") or {}
     if not short.get("id"):
         step("YouTube Short", "waiting", "Not uploaded yet: Publish uploads it.")
-    elif shots and short.get("export") != comic_youtube.export_id(shots):
-        step("YouTube Short", "waiting", "Uploaded, but from an older export.", short["url"])
+    elif shots and short.get("export") != _short_id(manuscript, stem, shots):
+        step("YouTube Short", "waiting", "Uploaded, but from an older export or other voices.",
+             short["url"])
     else:
         step("YouTube Short", "done", f"Uploaded ({short.get('seconds', '?')} s).", short["url"])
     kit = community_kit(manuscript, stem)
@@ -1273,6 +1278,45 @@ def publish_status(manuscript: dict, stem: str) -> dict:
         step("Community post", "done" if kit["current"] else "waiting",
              "Posted." if kit["current"] else "Posted, but from an older export.", kit["postUrl"])
     return {"checked": now_iso(), "steps": steps, **{k: tgt[k] for k in ("branch", "page")}}
+
+
+def _short_id(manuscript: dict, stem: str, shots: list) -> str:
+    root = _root(manuscript)
+    try:
+        number = _site_target(manuscript, stem)["number"]
+        sound = comic_voices.sound_id(root, comic.load_series(root), _data(manuscript, stem), number)
+    except (ValueError, LookupError):
+        sound = ""
+    return comic_youtube.export_id(shots) + sound
+
+
+def voices(manuscript: dict) -> dict:
+    """The series' characters and the voice each speaks in."""
+    root = _root(manuscript)
+    series = comic.load_series(root)
+    chars = comic_voices.characters(root)
+    for c in chars:
+        c["plateUrl"] = _raw_url(manuscript, f"{illus.ILLUS_DIR}/{c['plate']}") if c["plate"] else ""
+    return {"characters": chars, "sound": comic_voices.sound_mode(series),
+            "music": [p.name for p in [comic_voices.music_track(root, series, 1)] if p]}
+
+
+def find_voices(search: str, library: bool) -> list[dict]:
+    return comic_voices.find_voices(search, library)
+
+
+def set_voice(manuscript: dict, params: dict) -> dict:
+    return comic_voices.set_voice(_root(manuscript), str(params["key"]), str(params["voiceId"]),
+                                  str(params.get("voiceName") or ""),
+                                  str(params.get("publicOwnerId") or ""),
+                                  float(params.get("speed") or 1.0))
+
+
+def hear_line(manuscript: dict, key: str, text: str) -> dict:
+    """The words in the character's voice: a URL the page plays."""
+    root = _root(manuscript)
+    path = comic_voices.speak(root, key, text.strip()[:400])
+    return {"url": _raw_url(manuscript, str(path.relative_to(root)))}
 
 
 def _words_per_panel(data: dict) -> list[int]:
@@ -1295,13 +1339,17 @@ def youtube_short(manuscript: dict, stem: str, again: bool, workspace: str | Non
     words = _words_per_panel(data)
     if len(words) != len(shots):
         raise ValueError("export the strip again: its Short frames do not match its panels")
-    made_from = comic_youtube.export_id(shots)
+    tgt = _site_target(manuscript, stem)
+    made_from = comic_youtube.export_id(shots) + comic_voices.sound_id(root, series, data, tgt["number"])
     state = comic_youtube.load_state(root, stem)
     old = state.get("short") or {}
     if old.get("id") and old.get("export") == made_from and not again:
         return _job("youtube", lambda: {**old, "uploaded": False}, inline=True,
                     detail={"stem": stem}, manuscript=manuscript, workspace=workspace)
-    tgt = _site_target(manuscript, stem)
+    if comic_voices.sound_mode(series) == "voices+music":
+        missing = comic_voices.missing_voices(root, series, data)
+        if missing:
+            raise LookupError(f"pick a voice for {', '.join(missing)} in the Voices card first")
     title = (data["strip"] or {}).get("title") or data["title"]
     post = data["post"]["body"] if data["post"] else ""
     body = comic_youtube.short_body(series, title, tgt["number"], post, tgt["page"])
@@ -1310,10 +1358,12 @@ def youtube_short(manuscript: dict, stem: str, again: bool, workspace: str | Non
     def work():
         with tempfile.TemporaryDirectory(prefix="comic-short-") as folder:
             video = Path(folder) / f"{stem}-short.mp4"
-            comic_youtube.make_video(shots, seconds, video)
+            sound, held, what = comic_voices.soundtrack(root, series, data, tgt["number"],
+                                                        seconds, Path(folder))
+            comic_youtube.make_video(shots, held, video, sound)
             vid = comic_youtube.upload(video, body, series.get("youtube") or {})
         rec = {"id": vid, "url": f"https://www.youtube.com/shorts/{vid}", "export": made_from,
-               "uploaded_at": comic_youtube._now(), "seconds": round(sum(seconds), 1)}
+               "uploaded_at": comic_youtube._now(), "seconds": round(sum(held), 1), "sound": what}
         fresh = comic_youtube.load_state(root, stem)
         if old.get("id") and old.get("id") != vid:
             fresh.setdefault("earlier_shorts", []).append(old)
@@ -1365,7 +1415,8 @@ METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "r
            "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus",
-           "youtubeShort", "communityKit", "communityPosted")
+           "youtubeShort", "communityKit", "communityPosted", "voices", "findVoices",
+           "setVoice", "hearLine")
 
 
 def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
@@ -1494,6 +1545,14 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
                                  final=bool(params.get("final")))
     if method == "export":
         return export(manuscript, stem, params.get("images") or {})
+    if method == "voices":
+        return voices(manuscript)
+    if method == "findVoices":
+        return find_voices(str(params.get("search") or ""), bool(params.get("library")))
+    if method == "setVoice":
+        return set_voice(manuscript, params)
+    if method == "hearLine":
+        return hear_line(manuscript, str(params["key"]), str(params["text"]))
     if method == "youtubeShort":
         return youtube_short(manuscript, stem, bool(params.get("again")), workspace, inline=inline)
     if method == "communityKit":

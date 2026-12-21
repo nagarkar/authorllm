@@ -3,9 +3,11 @@ the channel's Community post (YouTube's API cannot create those, so the
 author posts them by hand from the page).
 
 The Short is the export's tall frames (`<stem>-export-short-N.png`, drawn by
-the page with the strip's fonts) held in turn, each long enough to read its
-balloons, with a short cross-fade between them, as a 1080x1920 H.264 video
-with a silent sound track. ffmpeg makes it.
+the page with the strip's fonts) held in turn, with a short cross-fade
+between them, as a 1080x1920 H.264 video. Its sound is comic_voices': the
+balloons read in their characters' voices over a quiet bed of music, each
+panel held while its balloons are read, or the music alone with each panel
+held long enough to read. ffmpeg makes it.
 
 It is uploaded with an existing YouTube sign-in, named in series.toml
 `[youtube]`: `token_file` (an authorized-user token with the upload scope,
@@ -80,14 +82,19 @@ def seconds_for(words: int) -> float:
     return round(max(3.5, 2.0 + 0.4 * words), 1)
 
 
-def make_video(images: list[Path], seconds: list[float], out: Path) -> None:
-    """The frames held for `seconds` each, cross-faded, with silent sound."""
+def make_video(images: list[Path], seconds: list[float], out: Path,
+               sound: Path | None = None) -> None:
+    """The frames held for `seconds` each, cross-faded, with `sound` under
+    them (comic_voices.soundtrack), or silence when there is none."""
     if not images or len(images) != len(seconds):
         raise ValueError("the Short needs one duration per frame")
     cmd = ["ffmpeg", "-y", "-loglevel", "error"]
     for img, s in zip(images, seconds):
         cmd += ["-loop", "1", "-framerate", "30", "-t", f"{s + FADE:.2f}", "-i", str(img)]
-    cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
+    if sound is not None:
+        cmd += ["-i", str(sound)]
+    else:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
     parts = [f"[{i}:v]scale=1080:1920:force_original_aspect_ratio=decrease,"
              f"pad=1080:1920:(ow-iw)/2:(oh-ih)/2:white,setsar=1,format=yuv420p[v{i}]"
              for i in range(len(images))]
