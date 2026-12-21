@@ -320,6 +320,7 @@ def _job(kind: str, fn, *, inline: bool = False, progress: dict | None = None,
         job["progress"] = progress
     with _LOCK:
         _JOBS[jid] = job
+        _RUNNING[0] += 1
 
     def run() -> None:
         t0 = time.monotonic()
@@ -340,6 +341,9 @@ def _job(kind: str, fn, *, inline: bool = False, progress: dict | None = None,
     return _copy(job)
 
 
+_RUNNING = [0]  # comic jobs under way in this process
+
+
 def _trace_job(kind, job, duration_ms, detail, manuscript, workspace) -> None:
     from . import tracelog, usage
 
@@ -348,9 +352,20 @@ def _trace_job(kind, job, duration_ms, detail, manuscript, workspace) -> None:
                         manuscript=(manuscript or {}).get("name"),
                         duration_ms=duration_ms, ok=job["state"] == "done",
                         error=job["error"] or None, detail=detail)
-        usage.flush(f"page comic.{kind}")
     except Exception:  # noqa: BLE001 — a trace must not break the job it measures
         pass
+    # The usage recorder is one per process, so its spend is written only
+    # once no comic job is left running: a job that finished first would
+    # otherwise write another's spend under its own label, or swap the
+    # recorder out from under a call still recording.
+    with _LOCK:
+        _RUNNING[0] -= 1
+        last = _RUNNING[0] == 0
+    if last:
+        try:
+            usage.flush("page comic")
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _copy(job: dict) -> dict:
@@ -521,7 +536,8 @@ def variants(db, manuscript: dict, stem: str, panel: int, n: int, workspace: str
                 "source": " ".join(str(v.get("source", "")).split())}
                for v in reply.get("variants") or [] if str(v.get("text", "")).strip()]
         return {"panel": panel, "n": n, "line": ln.text, "variants": out}
-    return _job("variants", work, inline=inline)
+    return _job("variants", work, inline=inline, detail={"stem": stem, "panel": panel + 1, "n": n},
+                manuscript=manuscript, workspace=workspace)
 
 
 # ------------------------------------------------------- panel order and comments
@@ -717,7 +733,8 @@ def review(db, manuscript: dict, stem: str, workspace: str | None, inline: bool 
     path = _file(manuscript, stem)
     standing = _review_standing(db, manuscript, path)
     return _job("review", lambda: _review_work(standing, manuscript, path, workspace, target),
-                inline=inline)
+                inline=inline, detail={"stem": stem, "target": target},
+                manuscript=manuscript, workspace=workspace)
 
 
 def draft(db, manuscript: dict, stem: str, workspace: str | None, inline: bool = False) -> dict:
@@ -747,7 +764,8 @@ def draft(db, manuscript: dict, stem: str, workspace: str | None, inline: bool =
         except Exception as e:  # noqa: BLE001 - reported on the job, never lost
             return {"takes": len(takes), "review": f"the review failed: {e}"}
         return {"takes": len(takes), "review": "done", "options": reviewed["options"]}
-    return _job("draft", work, inline=inline)
+    return _job("draft", work, inline=inline, detail={"stem": stem},
+                manuscript=manuscript, workspace=workspace)
 
 
 def _panel_slot(manuscript: dict, stem: str, panel: int) -> dict:
@@ -914,7 +932,8 @@ def post_comment(db_factory, db, manuscript: dict, stem: str, anchor: str, text:
             wdb.update("paragraph_comments", cid, {"state": "failed", "error": str(err),
                                                     "finished_at": now_iso()})
             raise
-    job = _job("comment", work, inline=inline)
+    job = _job("comment", work, inline=inline, detail={"stem": stem, "anchor": anchor},
+               manuscript=manuscript, workspace=workspace)
     return {**job, "comment": cid}
 
 

@@ -75,7 +75,12 @@ function useJobs(t: Transport, onDone: (j: Job) => void, onLanded?: (j: Job) => 
 export function Comic({ transport: t, manuscript, stem, onStem }: { transport: Transport; manuscript: string; stem: string; onStem: (s: string) => void }) {
   const [info, setInfo] = useState<SeriesInfo | null>(null);
   const [error, setError] = useState("");
-  const loadInfo = useCallback(() => t.request<SeriesInfo>("series", {}).then(setInfo).catch(e => setError((e as Error).message)), [t]);
+  const infoLoads = useRef(0);  // the newest series load wins, as for a strip
+  const loadInfo = useCallback(() => {
+    const n = ++infoLoads.current;
+    return t.request<SeriesInfo>("series", {}).then(v => { if (n === infoLoads.current) setInfo(v); })
+      .catch(e => { if (n === infoLoads.current) setError((e as Error).message); });
+  }, [t]);
   useEffect(() => { void loadInfo(); }, [loadInfo, manuscript]);
   if (error) return <div className="status bad">{error}</div>;
   if (!info) return <div className="boot">Opening the series…</div>;
@@ -200,7 +205,15 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
   const [s, setS] = useState<Strip | null>(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
-  const load = useCallback(() => t.request<Strip>("strip", { stem }).then(v => setS(v)).catch(e => setErr((e as Error).message)), [t, stem]);
+  // Only the newest load may set the strip: reloads overlap (an image
+  // landing, a save, a pick), and one that answers late must not put an
+  // older strip back on screen.
+  const loads = useRef(0);
+  const load = useCallback(() => {
+    const n = ++loads.current;
+    return t.request<Strip>("strip", { stem }).then(v => { if (n === loads.current) setS(v); })
+      .catch(e => { if (n === loads.current) setErr((e as Error).message); });
+  }, [t, stem]);
   useEffect(() => { void load(); }, [load]);
   const [variants, setVariants] = useState<VariantSet | null>(null);
   const { add, running, label } = useJobs(t, j => {
