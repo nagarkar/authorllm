@@ -593,7 +593,7 @@ function svgPoint(svg: SVGSVGElement, e: { clientX: number; clientY: number }): 
 
 function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins, onAddAt, onDeleteLine }: {
   p: Panel; L: { dialogue: string; sfx: string; upper: boolean }; layout: PanelLayout; sel: Sel; setSel: (s: Sel) => void;
-  editing: { panel: number; n: number } | null; setEditing: (e: { panel: number; n: number } | null) => void;
+  editing: { panel: number; n: number } | null; setEditing: React.Dispatch<React.SetStateAction<{ panel: number; n: number } | null>>;
   onMoved: (l: PanelLayout) => void; onText: (n: number, text: string) => void; areaMode: boolean; onArea: (a: number[]) => void; pins: Thread[];
   onAddAt: (pt: { x: number; y: number }) => void; onDeleteLine: (n: number) => void;
 }) {
@@ -698,7 +698,14 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
         })}
         {area && <rect x={Math.min(area.x0, area.x1) * S} y={Math.min(area.y0, area.y1) * S} width={Math.abs(area.x1 - area.x0) * S} height={Math.abs(area.y1 - area.y0) * S} fill="rgba(123,79,176,.15)" stroke="var(--focus)" strokeWidth={4} />}
       </svg>
-      {ed && edBox && <InlineEditor box={edBox} text={byN.get(ed.n)?.text || ""} onDone={(text) => { setEditing(null); if (text != null && text !== byN.get(ed.n)?.text) onText(ed.n, text); }} />}
+      {/* One editor per balloon (the key): double-clicking another balloon
+          while one is open closes the first, saving its words to its own
+          line, and opens a fresh editor with the second balloon's words. */}
+      {ed && edBox && <InlineEditor key={`${p.index}-${ed.n}`} box={edBox} text={byN.get(ed.n)?.text || ""} onDone={(text) => {
+        const n = ed.n;
+        setEditing(e => e && e.panel === p.index && e.n === n ? null : e);
+        if (text != null && text !== byN.get(n)?.text) onText(n, text);
+      }} />}
     </div>
   );
 }
@@ -720,7 +727,10 @@ function InlineEditor({ box, text, onDone }: { box: Box; text: string; onDone: (
   // the first finish wins.
   const over = useRef(false);
   const finish = (t: string | null) => { if (over.current) return; over.current = true; onDone(t); };
-  useEffect(() => { ref.current?.focus(); ref.current?.select(); }, []);
+  // Closed without Enter, Escape or a blur (another balloon double-clicked,
+  // whose pointer-down keeps the focus here): the words typed still save.
+  const latest = useRef({ v, finish }); latest.current = { v, finish };
+  useEffect(() => { ref.current?.focus(); ref.current?.select(); return () => latest.current.finish(latest.current.v); }, []);
   return <textarea ref={ref} className="comic-inline" aria-label="Balloon text" value={v}
     style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${Math.max(box.h, 0.12) * 100}%` }}
     onChange={e => setV(e.target.value)} onBlur={() => finish(v)}
