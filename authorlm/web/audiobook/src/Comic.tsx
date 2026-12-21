@@ -20,7 +20,8 @@ interface Series { series: { title: string }; lettering: { dialogue_font: string
 interface Strip { stem: string; title: string; stripTitle: string; number: string; exchange: string; takes: Take[]; post: string; panels: Panel[]; layout: { panels: Record<string, PanelLayout> }; series: Series; castIds: string[]; checks: Finding[]; exports: Record<string, string>; exportsStale: boolean; review: string; }
 interface CastMember { id: string; key: string | null; description: string; picked: string | null; pickedUrl: string | null; candidates: Cand[]; }
 interface SeriesInfo { name: string; series: Series; cast: CastMember[]; strips: { stem: string; title: string; state: string; panels: number; takes: number; exported: boolean }[]; }
-interface Job { id: string; kind: string; state: "running" | "done" | "failed" | "missing"; error: string; result: unknown; }
+// `progress` is a render's: how many of its images have landed so far.
+interface Job { id: string; kind: string; state: "running" | "done" | "failed" | "missing"; error: string; result: unknown; progress?: { done: number; of: number; written: string[] }; }
 interface CommentItem { id: string; comment: string; state: string; outcome: string | null; answer: string | null; error: string | null; proposal: { outcome: string; proposed: string | null; note: string | null; panel: number | null; line: number | null } | null; applied: unknown; }
 interface Thread { thread: string; anchor: string; dismissed: boolean; items: CommentItem[]; }
 interface Step { label: string; undo: () => Promise<void>; redo: () => Promise<void>; }
@@ -37,17 +38,25 @@ interface SourcesInfo { chosen: Record<string, string[]>; manuscripts: { name: s
 interface Variant { text: string; note: string; source: string; }
 interface VariantSet { panel: number; n: number; line: string; variants: Variant[]; }
 
-function useJobs(t: Transport, onDone: (j: Job) => void) {
+// `onLanded` fires while a job still runs, when another of its images has
+// landed, so the page shows each image without waiting for the rest.
+function useJobs(t: Transport, onDone: (j: Job) => void, onLanded?: (j: Job) => void) {
   const [jobs, setJobs] = useState<Record<string, Job>>({});
   const pending = Object.values(jobs).filter(j => j.state === "running").map(j => j.id);
   const done = useRef(onDone); done.current = onDone;
+  const landed = useRef(onLanded); landed.current = onLanded;
+  const seen = useRef<Record<string, number>>({});
   useEffect(() => {
     if (!pending.length) return;
     const timer = window.setInterval(async () => {
       const got = await t.request<Record<string, Job>>("jobs", { ids: pending }).catch(() => null);
       if (!got) return;
       setJobs(prev => ({ ...prev, ...got }));
-      for (const j of Object.values(got)) if (j.state !== "running") done.current(j);
+      for (const j of Object.values(got)) {
+        if (j.state !== "running") { done.current(j); continue; }
+        const n = j.progress?.done ?? 0;
+        if (n > (seen.current[j.id] ?? 0)) { seen.current[j.id] = n; landed.current?.(j); }
+      }
     }, 1500);
     return () => window.clearInterval(timer);
   }, [pending.join(","), t]);
@@ -55,13 +64,23 @@ function useJobs(t: Transport, onDone: (j: Job) => void) {
   // polled, so it reports here.
   const add = (j: Job) => { setJobs(prev => ({ ...prev, [j.id]: j })); if (j.state !== "running") done.current(j); };
   const running = (kind: string) => Object.values(jobs).some(j => j.kind === kind && j.state === "running");
-  return { jobs, add, running };
+  // "Rendering 1/2…" while a job of this kind has said how far it is.
+  const label = (kind: string, verb: string) => {
+    const j = Object.values(jobs).find(x => x.kind === kind && x.state === "running");
+    return j?.progress ? `${verb} ${j.progress.done}/${j.progress.of}…` : `${verb}…`;
+  };
+  return { jobs, add, running, label };
 }
 
 export function Comic({ transport: t, manuscript, stem, onStem }: { transport: Transport; manuscript: string; stem: string; onStem: (s: string) => void }) {
   const [info, setInfo] = useState<SeriesInfo | null>(null);
   const [error, setError] = useState("");
-  const loadInfo = useCallback(() => t.request<SeriesInfo>("series", {}).then(setInfo).catch(e => setError((e as Error).message)), [t]);
+  const infoLoads = useRef(0);  // the newest series load wins, as for a strip
+  const loadInfo = useCallback(() => {
+    const n = ++infoLoads.current;
+    return t.request<SeriesInfo>("series", {}).then(v => { if (n === infoLoads.current) setInfo(v); })
+      .catch(e => { if (n === infoLoads.current) setError((e as Error).message); });
+  }, [t]);
   useEffect(() => { void loadInfo(); }, [loadInfo, manuscript]);
   if (error) return <div className="status bad">{error}</div>;
   if (!info) return <div className="boot">Opening the series…</div>;
@@ -76,7 +95,7 @@ function SeriesHome({ t, info, onOpen, reload }: { t: Transport; info: SeriesInf
   const [exchange, setExchange] = useState("");
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
-  const { add, running } = useJobs(t, j => { if (j.state !== "done") setErr(j.error); reload(); });
+  const { add, running, label } = useJobs(t, j => { if (j.state !== "done") setErr(j.error); reload(); }, () => reload());
   const create = async () => {
     setBusy("new"); setErr("");
     try { const r = await t.request<{ stem: string }>("newStrip", { title, exchange }); onOpen(r.stem); }
@@ -107,7 +126,7 @@ function SeriesHome({ t, info, onOpen, reload }: { t: Transport; info: SeriesInf
         <h3>Cast</h3>
         <p className="muted">Each character's sheet is what every panel draws them from. Pick one candidate per character.</p>
         <div className="comic-cast">
-          {info.cast.map(c => <CastCard key={c.id} t={t} c={c} busy={running("sheet")} onJob={add} reload={reload} />)}
+          {info.cast.map(c => <CastCard key={c.id} t={t} c={c} busy={running("sheet")} busyLabel={label("sheet", "Rendering")} onJob={add} reload={reload} />)}
         </div>
       </section>
     </div>
@@ -154,7 +173,7 @@ function SourcesCard({ t }: { t: Transport }) {
   );
 }
 
-function CastCard({ t, c, busy, onJob, reload }: { t: Transport; c: CastMember; busy: boolean; onJob: (j: Job) => void; reload: () => void }) {
+function CastCard({ t, c, busy, busyLabel, onJob, reload }: { t: Transport; c: CastMember; busy: boolean; busyLabel: string; onJob: (j: Job) => void; reload: () => void }) {
   const [note, setNote] = useState("");
   const [from, setFrom] = useState("");
   const [err, setErr] = useState("");
@@ -174,7 +193,7 @@ function CastCard({ t, c, busy, onJob, reload }: { t: Transport; c: CastMember; 
       </div>}
       <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note for this render (optional)" />
       <input value={from} onChange={e => setFrom(e.target.value)} placeholder="Start from an image file (path, optional)" />
-      <button className="btn" disabled={busy} onClick={go}>{busy ? "Rendering…" : "Render 2"}</button>
+      <button className="btn" disabled={busy} onClick={go}>{busy ? busyLabel : "Render 2"}</button>
       {err && <div className="status bad">{err}</div>}
     </div>
   );
@@ -186,17 +205,25 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
   const [s, setS] = useState<Strip | null>(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
-  const load = useCallback(() => t.request<Strip>("strip", { stem }).then(v => setS(v)).catch(e => setErr((e as Error).message)), [t, stem]);
+  // Only the newest load may set the strip: reloads overlap (an image
+  // landing, a save, a pick), and one that answers late must not put an
+  // older strip back on screen.
+  const loads = useRef(0);
+  const load = useCallback(() => {
+    const n = ++loads.current;
+    return t.request<Strip>("strip", { stem }).then(v => { if (n === loads.current) setS(v); })
+      .catch(e => { if (n === loads.current) setErr((e as Error).message); });
+  }, [t, stem]);
   useEffect(() => { void load(); }, [load]);
   const [variants, setVariants] = useState<VariantSet | null>(null);
-  const { add, running } = useJobs(t, j => {
+  const { add, running, label } = useJobs(t, j => {
     if (j.state !== "done") setErr(`${j.kind}: ${j.error}`);
     if (j.kind === "variants" && j.state === "done") setVariants(j.result as VariantSet);
     // A draft whose review failed is still a draft; say why the review is missing.
     const r = j.result as { review?: string } | null;
     if (j.kind === "draft" && j.state === "done" && r?.review && r.review !== "done") setErr(`The takes are in, but ${r.review}`);
     void load();
-  });
+  }, () => void load());
   // One model job at a time on a strip: a review that finishes late must not
   // land on a draft or pick made while it ran.
   const busy = running("draft") || running("review");
@@ -223,7 +250,7 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
           {running("draft") ? "Drafting and reviewing takes…" : s.takes.length ? "Draft new takes" : "Draft takes"}</button>
         {s.takes.map((tk, i) => <TakeCard key={i} tk={tk} i={i} disabled={busy} onPick={async () => { await call("pickTake", { take: i + 1 }); await load(); }} />)}
       </section>}
-      {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} setNote={setNote}
+      {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={label("render", "Rendering")} setNote={setNote}
         variants={variants} clearVariants={() => setVariants(null)} />}
     </div>
   );
@@ -283,9 +310,9 @@ function TakeCard({ tk, i, onPick, disabled }: { tk: Take; i: number; onPick: ()
 
 // ------------------------------------------------------------------ the canvas
 
-function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, clearVariants }: {
+function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote, variants, clearVariants }: {
   t: Transport; s: Strip; call: <T>(m: string, p: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void;
-  addJob: (j: Job) => void; running: (k: string) => boolean; setNote: (n: string) => void;
+  addJob: (j: Job) => void; running: (k: string) => boolean; renderLabel: string; setNote: (n: string) => void;
   variants: VariantSet | null; clearVariants: () => void;
 }) {
   const [view, setView] = useState<"row" | "stack">(() => (localStorage.getItem(VIEW_KEY) as "row" | "stack") || "row");
@@ -489,7 +516,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
         const r = await call<Job>("comment", { anchor: commentAt, text }); setCommentAt(null); if (r) void loadComments();
       }} />}
       {/* Keyed by the panel's name (every panel has one once a take is picked), so a card's drafts stay with its panel when panels move. */}
-      {s.panels.map(p => <PanelTools key={p.key || `at-${p.index}`} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render")}
+      {s.panels.map(p => <PanelTools key={p.key || `at-${p.index}`} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render")} renderLabel={renderLabel}
         moving={moving} onMove={(to) => movePanel(p.index, to)} onDelete={() => deletePanel(p.index)}
         onComment={() => setCommentAt(`panel:${p.index}`)} onArea={() => setAreaMode(p.index)}
         onAdded={(ln, n) => record({ label: "add a line",
@@ -659,9 +686,9 @@ function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onA
   );
 }
 
-function PanelTools({ p, s, call, reload, addJob, rendering, onComment, onArea, onAdded, onMove, onDelete, moving }: {
+function PanelTools({ p, s, call, reload, addJob, rendering, renderLabel, onComment, onArea, onAdded, onMove, onDelete, moving }: {
   p: Panel; s: Strip; call: <T>(m: string, q: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void; addJob: (j: Job) => void;
-  rendering: boolean; onComment: () => void; onArea: () => void; onAdded: (ln: { kind: Kind; speaker: string; text: string }, n: number) => void;
+  rendering: boolean; renderLabel: string; onComment: () => void; onArea: () => void; onAdded: (ln: { kind: Kind; speaker: string; text: string }, n: number) => void;
   onMove: (to: number) => void; onDelete: () => void; moving: boolean;
 }) {
   const [note, setNote] = useState("");
@@ -688,7 +715,7 @@ function PanelTools({ p, s, call, reload, addJob, rendering, onComment, onArea, 
       </div>
       <div className="comic-row">
         <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note for this render only (optional)" aria-label={`Render note, panel ${p.index + 1}`} />
-        <button className="btn take" disabled={rendering} onClick={async () => { const j = await call<Job>("render", { panel: p.index, note, count: 2 }); if (j) addJob(j); }}>{rendering ? "Rendering…" : p.art ? "Render 2 more" : "Render 2"}</button>
+        <button className="btn take" disabled={rendering} onClick={async () => { const j = await call<Job>("render", { panel: p.index, note, count: 2 }); if (j) addJob(j); }}>{rendering ? renderLabel : p.art ? "Render 2 more" : "Render 2"}</button>
       </div>
       {p.candidates.length > 0 && <div className="comic-cands">
         {p.candidates.map(c => <figure key={c.name} className={p.art?.endsWith(c.name) ? "on" : ""}>

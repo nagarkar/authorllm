@@ -1009,8 +1009,21 @@ def generate_image(config: dict, prompt: str,
         raise RuntimeError(
             "no API key for image generation — set "
             f"{VENDOR_KEY_ENV[vendor_of(model)]} in {paths.env_path()}")
+    def traced(line: dict) -> None:
+        # One trace line per render, worked or failed: where its time went
+        # (for a codex/* render, the split read from Codex's own session
+        # log and the prompt Codex actually sent the image tool).
+        from . import clients, tracelog
+
+        tracelog.record("image", surface="image",
+                        workspace=str(clients.default_workspace()),
+                        duration_ms=int(line.get("seconds", 0) * 1000),
+                        ok=bool(line.get("ok")), error=line.get("error"),
+                        detail={k: v for k, v in line.items()
+                                if k not in ("ok", "error", "seconds")})
+
     png = shared_images.generate_image(
-        model, prompt, images=inputs, size=size,
+        model, prompt, images=inputs, size=size, on_trace=traced,
         # A Codex render runs a whole agent turn: llmlm's own default (600 s)
         # suits it, and the [llm] timeout set for API calls does not.
         timeout=None if model.startswith("codex/") else llm.get("timeout_seconds", 120),

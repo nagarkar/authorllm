@@ -1000,7 +1000,8 @@ def resolve_pin(root, config: dict, model_override: str | None = None,
 def render_slot(db, manuscript: dict, slot: dict, config: dict,
                 from_n: int | None = None, count: int = 1,
                 generator=None, model: str | None = None,
-                size: str | None = None, note: str | None = None) -> dict:
+                size: str | None = None, note: str | None = None,
+                on_written=None) -> dict:
     """Render `count` new candidates for a slot. `note` is a one-off
     direction for this render only ("make the Padre look surprised"),
     added to the description sent and never written to the slot. `from_n` passes an
@@ -1048,7 +1049,8 @@ def render_slot(db, manuscript: dict, slot: dict, config: dict,
         characters, pin, CAST_SETTINGS,
         generator=lambda prompt, image, plates: (
             generator(prompt, image, references=plates) if plates
-            else generator(prompt, image)))
+            else generator(prompt, image)),
+        on_written=on_written)
     written = rendered.written
     embedded = embed_target((root / slot["file"]).read_text(encoding="utf-8"),
                             slot["key"])
