@@ -994,6 +994,24 @@ Every served page wears the AuthorLM icon (metalm guidelines/ui.md#brand).
 
 Comic strips (`comic.py`, `comic_page.dispatch`, `/api/comic`): a strip file from exchange to export, as the strip editor drives it.
 
+## `tests.test_comic_engine_choice`
+
+`authorlm/tests/test_comic_engine_choice.py`
+
+Direct pins for comic series engine routing (#724).
+
+## `tests.test_comic_layout_kind`
+
+`authorlm/tests/test_comic_layout_kind.py`
+
+Direct pins for comic layout renumbering and hide gates (#729/#735).
+
+## `tests.test_comic_seen`
+
+`authorlm/tests/test_comic_seen.py`
+
+Direct pins for `comic._seen` (#726/#729): strip image-model directions from a panel prompt before it becomes alt text.
+
 ## `tests.test_comment_context`
 
 `authorlm/tests/test_comment_context.py`
@@ -1131,6 +1149,12 @@ Engines and the read catalogue (authorlm/authorlm/engines/; design docs/plans/fi
 `authorlm/tests/test_episode_for_intent.py`
 
 `sessions.episode_for_intent` must find an intent's open episode in ANY session, not only the current one.
+
+## `tests.test_epub_alt_edges`
+
+`authorlm/tests/test_epub_alt_edges.py`
+
+Direct pins for ebook alt-text and missing-picture edges (#699/#718).
 
 ## `tests.test_essay_summaries`
 
@@ -1827,6 +1851,12 @@ Summary hierarchy, step 3 (docs/summary-hierarchy-design.md §3.3, §3.5, §4.5,
 `authorlm/tests/test_separate_tag_lines.py`
 
 `gdocs.separate_tag_lines` blanks between consecutive `[…]` tag lines in the bytes handed to a markdown import.
+
+## `tests.test_service_export_measure`
+
+`authorlm/tests/test_service_export_measure.py`
+
+Direct pins for style-sheet measurement helpers (#714/#717).
 
 ## `tests.test_service_exports`
 
