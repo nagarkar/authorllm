@@ -882,6 +882,16 @@ def every_image_render_is_traced(root: Path) -> None:
           and line["detail"]["image_prompt"] == "a bold ink panel", line)
 
 
+def a_new_line_keeps_its_box_on_an_unplaced_panel(root: Path) -> None:
+    ms = root / "unplaced"
+    ms.mkdir()
+    box = {"x": 0.5, "y": 0.6, "w": 0.4, "h": 0.14, "tx": 0.7, "ty": 0.9}
+    comic.renumber_layout(ms, "001-x", "a-panel", inserted=0, boxes={"balloons": box})
+    got = comic.load_layout(ms, "001-x")["panels"].get("a-panel")
+    check("a balloon added on a panel never laid out keeps where it was put",
+          got == {"balloons": [{**box, "n": 0}], "sfx": []}, got)
+
+
 def a_flush_refreshes_the_days_spend(root: Path) -> None:
     from authorlm import budget, usage
 
@@ -900,6 +910,7 @@ def main() -> None:
                every_draft_is_reviewed, panels_move_and_go, sources_inform_the_writing,
                hidden_panels_stay_out_of_the_export,
                alt_text_reads_like_a_description, every_image_render_is_traced, a_flush_refreshes_the_days_spend,
+               a_new_line_keeps_its_box_on_an_unplaced_panel,
                server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)

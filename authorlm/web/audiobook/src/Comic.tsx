@@ -433,8 +433,15 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     record({ label: "delete a line", undo: back, redo: del });
   };
   // Double-click on the picture: a new speech balloon there, open for typing.
+  // One add at a time: a second double-click while the first is still
+  // being written would take the same line number.
+  const adding = useRef(false);
   const addBalloonAt = async (panel: number, pt: { x: number; y: number }) => {
-    const p = s.panels[panel]; if (!p) return;
+    const p = s.panels[panel]; if (!p || adding.current) return;
+    adding.current = true;
+    try { await addBalloon(panel, p, pt); } finally { adding.current = false; }
+  };
+  const addBalloon = async (panel: number, p: Panel, pt: { x: number; y: number }) => {
     if (!p.key && !(await call<{ key: string }>("keyPanel", { panel }))?.key) return;
     const w = 0.4, h = 0.14;
     const x = Math.max(0.01, Math.min(0.99 - w, pt.x - w / 2)), y = Math.max(0.01, Math.min(0.99 - h, pt.y - h / 2));
@@ -442,18 +449,24 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     const ln = { kind: "speech" as Kind, speaker: (p.cast[0] || "").toUpperCase(), text: "…" };
     const at = p.lines.length;
     const add = async () => {
-      await call("addLine", { panel, at, boxes, ...ln }); await reload(); await adoptLayout();
+      const r = await call<{ n: number }>("addLine", { panel, at, boxes, ...ln }); await reload(); await adoptLayout();
+      return r;
     };
-    const del = async () => { await call("deleteLine", { panel, n: at }); setSel(null); setEditing(null); await reload(); await adoptLayout(); };
-    await add();
-    record({ label: "add a balloon", undo: del, redo: add });
-    setSel({ panel, kind: "balloon", n: at }); setEditing({ panel, n: at });
+    const first = await add();
+    if (!first) return;  // not added: nothing to undo, nothing to type into
+    const n = first.n;
+    const del = async () => { await call("deleteLine", { panel, n }); setSel(null); setEditing(null); await reload(); await adoptLayout(); };
+    record({ label: "add a balloon", undo: del, redo: async () => { await add(); } });
+    setSel({ panel, kind: "balloon", n }); setEditing({ panel, n });
   };
   // Where a balloon's tail leaves it: left, middle or right.
-  const setTailBase = (panel: number, n: number, tb: number) => {
-    const p = s.panels[panel]; if (!p?.key) return;
-    const cur = boxes(p);
-    commitPanel(p.key, { ...cur, balloons: cur.balloons.map(b => b.n === n ? { ...b, tb } : b) }, "move a tail");
+  const setTailBase = async (panel: number, n: number, tb: number) => {
+    const p = s.panels[panel]; if (!p) return;
+    const cur = boxes(p);  // the boxes on screen, auto-placed ones included
+    let key = p.key;
+    // A panel gets its name the first time its boxes are saved, as a drag does.
+    if (!key) { key = (await call<{ key: string }>("keyPanel", { panel }))?.key || null; if (!key) return; await reload(); }
+    commitPanel(key, { ...cur, balloons: cur.balloons.map(b => b.n === n ? { ...b, tb } : b) }, "move a tail");
   };
   const doUndo = async () => { const step = undo[undo.length - 1]; if (!step) return; setUndo(u => u.slice(0, -1)); await step.undo(); setRedo(r => [...r, step]); };
   const doRedo = async () => { const step = redo[redo.length - 1]; if (!step) return; setRedo(r => r.slice(0, -1)); await step.redo(); setUndo(u => [...u, step]); };
@@ -534,7 +547,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         onAsk={async () => { clearVariants(); const j = await call<Job>("variants", { panel: sel.panel, n: sel.n }); if (j) addJob(j); }}
         onDelete={() => void deleteLine(sel.panel, sel.n)}
         tailBase={sel.kind === "balloon" ? (boxes(s.panels[sel.panel]).balloons.find(b => b.n === sel.n)?.tb ?? 0.5) : null}
-        onTailBase={(tb) => setTailBase(sel.panel, sel.n, tb)}
+        onTailBase={(tb) => void setTailBase(sel.panel, sel.n, tb)}
         onComment={() => setCommentAt(`line:${sel.panel}:${sel.n}`)}
         onReset={() => {
           const p = s.panels[sel.panel]; if (!p.key) return;
