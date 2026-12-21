@@ -134,13 +134,15 @@ class FakeEngine:
         return self.replies.pop(0)
 
 
-def fake_render(db, manuscript, slot, config, count=1, note=None, from_n=None):
+def fake_render(db, manuscript, slot, config, count=1, note=None, from_n=None, on_written=None):
     written = []
     src = Path(tempfile.mkdtemp()) / "art.png"
     src.write_bytes(png())
     for _ in range(count):
         out = illus.import_image(db, manuscript, illus.relocate_slot(Path(manuscript["path"]), slot), src)
         written.append(out["name"])
+        if on_written:
+            on_written(out["name"])
         slot = {**slot, "key": out["key"], "ref": out["ref"]}
     fake_render.notes.append(note)
     fake_render.froms.append(from_n)
@@ -290,6 +292,18 @@ def exchange_to_export(root: Path) -> None:
         job = _call(ws, "render", stem=stem, panel=0, note="the Padre looks surprised", count=2)
         check("a render job writes candidates", job["state"] == "done" and len(job["result"]["written"]) == 2, job)
         check("the one-off note reaches the renderer", fake_render.notes[-1] == "the Padre looks surprised")
+        check("the render job reports each image as it lands",
+              job["progress"] == {"done": 2, "of": 2, "written": job["result"]["written"]}, job)
+        polled = _call(ws, "jobs", ids=[job["id"]])[job["id"]]
+        check("polling a render shows its progress", polled["progress"]["done"] == 2, polled)
+        traced = [json.loads(x) for x in (ws / ".authorlm" / "logs" / "trace.jsonl")
+                  .read_text(encoding="utf-8").splitlines()]
+        line = next((x for x in reversed(traced) if x["verb"] == "comic.render"), {})
+        check("every page job leaves a trace line with its duration and panel",
+              line.get("surface") == "page" and line.get("ok") is True
+              and "duration_ms" in line and line.get("manuscript") == "Herdsman"
+              and line.get("detail", {}).get("panel") == 1
+              and line["detail"].get("count") == 2 and line["detail"].get("note") is True, line)
         model = _call(ws, "strip", stem=stem)
         p0 = model["panels"][0]
         check("the panel now has a key, art and two candidates",
@@ -830,6 +844,40 @@ def server_routes_api_comic(root: Path) -> None:
         server.server_close()
 
 
+def every_image_render_is_traced(root: Path) -> None:
+    """authorlm's image call hands llmlm a trace callback; each render's
+    line lands in the workspace's trace log with Codex's split of its time."""
+    import os
+    from unittest import mock
+
+    from llmlm import images as shared_images
+
+    from authorlm import clients, llm
+
+    ws = root / "image-trace"
+    ws.mkdir()
+
+    def fake(model, prompt, *, on_trace=None, **_):
+        on_trace({"model": model, "seconds": 41.5, "images_in": 3, "bytes_in": 9, "ok": True,
+                  "codex_thread": "01t", "image_seconds": 30.0,
+                  "image_prompt": "a bold ink panel"})
+        return b"png"
+
+    with mock.patch.dict(os.environ, {"AUTHORLM_WORKSPACE": str(ws)}), \
+            mock.patch.object(clients, "_STATE", {**clients._STATE, "workspace": None}), \
+            mock.patch.object(shared_images, "generate_image", fake):
+        llm.generate_image({"illustrations": {"model": "codex/gpt-image"}}, "draw", None,
+                           model="codex/gpt-image")
+    lines = [json.loads(x) for x in (ws / ".authorlm" / "logs" / "trace.jsonl")
+             .read_text(encoding="utf-8").splitlines()]
+    line = lines[-1]
+    check("an image render leaves a trace line with Codex's split of its time",
+          line["surface"] == "image" and line["verb"] == "image" and line["ok"] is True
+          and line["duration_ms"] == 41500 and line["detail"]["codex_thread"] == "01t"
+          and line["detail"]["image_seconds"] == 30.0
+          and line["detail"]["image_prompt"] == "a bold ink panel", line)
+
+
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="comic-"))
     for fn in (lines_parse_every_kind, series_defaults_and_cast,
@@ -838,7 +886,8 @@ def main() -> None:
                edits_keep_the_strip_whole, comment_targets_must_be_named,
                every_draft_is_reviewed, panels_move_and_go, sources_inform_the_writing,
                hidden_panels_stay_out_of_the_export,
-               alt_text_reads_like_a_description, server_routes_api_comic):
+               alt_text_reads_like_a_description, every_image_render_is_traced,
+               server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)
     print(f"OK — {PASSED} comic checks")

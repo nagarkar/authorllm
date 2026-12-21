@@ -1,7 +1,8 @@
 """Operation trace log: one JSONL line per verb invocation.
 
-Every CLI command and MCP tool call appends
-{ts, surface, verb, action, manuscript, duration_ms, ok, error} to
+Every CLI command and MCP tool call, every job the comic page runs
+(surface "page") and every image render (surface "image") appends
+{ts, surface, verb, action, manuscript, duration_ms, ok, error, detail} to
 <workspace>/.authorlm/logs/trace.jsonl (default workspace: ~/.authorlm).
 Zero-dependency and cheap enough to be always on. The log exists to be
 *read by agents*: a scheduled reviewer scans it for slow operations and
@@ -28,7 +29,8 @@ def log_dir(workspace: str | None = None) -> Path:
 def record(verb: str, *, surface: str, workspace: str | None = None,
            action: str | None = None, manuscript: str | None = None,
            duration_ms: int | None = None, ok: bool = True,
-           error: str | None = None, client: dict | None = None) -> None:
+           error: str | None = None, client: dict | None = None,
+           detail: dict | None = None) -> None:
     try:
         directory = log_dir(workspace)
         directory.mkdir(parents=True, exist_ok=True)
@@ -49,6 +51,10 @@ def record(verb: str, *, surface: str, workspace: str | None = None,
         entry["ok"] = ok
         if error:
             entry["error"] = error[:500]
+        if detail:
+            # What the verb alone cannot say: a page job's panel and count,
+            # an image render's split of its time (llmlm.images.trace).
+            entry["detail"] = detail
         # The trace log is the TIMELINE; row metadata is the join key.
         # Together they answer "which client did what, when, to this
         # object" with no schema change and no index. Resolved here so

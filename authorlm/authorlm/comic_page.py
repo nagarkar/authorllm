@@ -58,6 +58,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from datetime import date
 from pathlib import Path
@@ -303,14 +304,25 @@ def set_exchange(manuscript: dict, stem: str, text: str) -> dict:
 
 # ------------------------------------------------------------------ jobs
 
-def _job(kind: str, fn, *, inline: bool = False) -> dict:
+def _job(kind: str, fn, *, inline: bool = False, progress: dict | None = None,
+         detail: dict | None = None, manuscript: dict | None = None,
+         workspace: str | None = None) -> dict:
+    """Run `fn` as a page job. `progress` is a dict the work updates as it
+    goes ({done, of, written} for a render), read by `jobs` so the page can
+    show each image as it lands. Every job leaves one trace line (surface
+    "page", verb "comic.<kind>", its duration and `detail`) and writes the
+    usage it spent: this server is long-lived, so otherwise its spend
+    waited for the process to exit."""
     jid = uuid.uuid4().hex[:10]
     job = {"id": jid, "kind": kind, "state": "running", "started": now_iso(),
            "result": None, "error": ""}
+    if progress is not None:
+        job["progress"] = progress
     with _LOCK:
         _JOBS[jid] = job
 
     def run() -> None:
+        t0 = time.monotonic()
         try:
             job["result"] = fn()
             job["state"] = "done"
@@ -318,17 +330,40 @@ def _job(kind: str, fn, *, inline: bool = False) -> dict:
             job["state"] = "failed"
             job["error"] = str(err) or type(err).__name__
         job["finished"] = now_iso()
+        _trace_job(kind, job, int((time.monotonic() - t0) * 1000), detail,
+                   manuscript, workspace)
 
     if inline:
         run()
     else:
         threading.Thread(target=run, name=f"comic-{kind}-{jid}", daemon=True).start()
-    return dict(job)
+    return _copy(job)
+
+
+def _trace_job(kind, job, duration_ms, detail, manuscript, workspace) -> None:
+    from . import tracelog, usage
+
+    try:
+        tracelog.record(f"comic.{kind}", surface="page", workspace=workspace,
+                        manuscript=(manuscript or {}).get("name"),
+                        duration_ms=duration_ms, ok=job["state"] == "done",
+                        error=job["error"] or None, detail=detail)
+        usage.flush(f"page comic.{kind}")
+    except Exception:  # noqa: BLE001 — a trace must not break the job it measures
+        pass
+
+
+def _copy(job: dict) -> dict:
+    out = dict(job)
+    if "progress" in out:
+        out["progress"] = {k: (list(v) if isinstance(v, list) else v)
+                           for k, v in out["progress"].items()}
+    return out
 
 
 def jobs(ids: list[str]) -> dict:
     with _LOCK:
-        return {i: (dict(_JOBS[i]) if i in _JOBS else {"id": i, "state": "missing",
+        return {i: (_copy(_JOBS[i]) if i in _JOBS else {"id": i, "state": "missing",
                     "error": "the server restarted while this ran; start it again"})
                 for i in ids}
 
@@ -728,23 +763,34 @@ def _panel_slot(manuscript: dict, stem: str, panel: int) -> dict:
     return {**slot, "file": path.name}
 
 
-def _render(db, manuscript, slot, config, count, note, from_n=None):
+def _render(db, manuscript, slot, config, count, note, from_n=None, progress=None):
+    def landed(name: str) -> None:
+        if progress is not None:
+            with _LOCK:
+                progress["done"] += 1
+                progress["written"].append(name)
+
     if RENDER:
-        return RENDER(db, manuscript, slot, config, count=count, note=note, from_n=from_n)
+        return RENDER(db, manuscript, slot, config, count=count, note=note, from_n=from_n,
+                      on_written=landed)
     return illus.render_slot(db, manuscript, slot, config, count=count, note=note,
-                             from_n=from_n)
+                             from_n=from_n, on_written=landed)
 
 
 def render(db_factory, manuscript: dict, stem: str, panel: int, note: str,
            count: int, workspace: str | None, inline: bool = False) -> dict:
     slot = _panel_slot(manuscript, stem, panel)
+    progress = {"done": 0, "of": count, "written": []}
 
     def work():
         db = db_factory()
         config = api.load_config(workspace)
-        out = _render(db, manuscript, slot, config, count, note)
+        out = _render(db, manuscript, slot, config, count, note, progress=progress)
         return {"written": out.get("written"), "model": out.get("model")}
-    return _job("render", work, inline=inline)
+    return _job("render", work, inline=inline, progress=progress,
+                detail={"stem": stem, "panel": panel + 1, "key": slot.get("key"),
+                        "count": count, "note": bool(note and note.strip())},
+                manuscript=manuscript, workspace=workspace)
 
 
 def render_sheet(db_factory, manuscript: dict, cast_id: str, note: str, count: int,
@@ -756,6 +802,7 @@ def render_sheet(db_factory, manuscript: dict, cast_id: str, note: str, count: i
     if slot is None:
         raise LookupError(f"no character '{cast_id}' in {comic.CAST_FILE}")
     slot = {**slot, "file": comic.CAST_FILE}
+    progress = {"done": 0, "of": count, "written": []}
 
     def work():
         db = db_factory()
@@ -766,9 +813,12 @@ def render_sheet(db_factory, manuscript: dict, cast_id: str, note: str, count: i
             imported = illus.import_image(db, manuscript, s, Path(source))
             s = illus.relocate_slot(root, {**s, "key": imported["key"], "ref": imported["ref"]})
             from_n = int(re.sub(r"\D", "", str(imported["n"])) or 1)
-        out = _render(db, manuscript, s, config, count, note, from_n=from_n)
+        out = _render(db, manuscript, s, config, count, note, from_n=from_n,
+                      progress=progress)
         return {"written": out.get("written"), "model": out.get("model")}
-    return _job("sheet", work, inline=inline)
+    return _job("sheet", work, inline=inline, progress=progress,
+                detail={"cast": cast_id, "count": count, "from_file": bool(source)},
+                manuscript=manuscript, workspace=workspace)
 
 
 def pick_art(manuscript: dict, file: str, key: str, name: str) -> dict:
