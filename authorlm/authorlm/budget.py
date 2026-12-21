@@ -127,6 +127,13 @@ def reset() -> None:
     _DAY_BASE.clear()
 
 
+def forget_day_base() -> None:
+    """Drop the memoized on-disk totals, after a flush has written more
+    spend to disk: a long-lived process (the MCP server, the page server)
+    would otherwise check caps against the total it read first."""
+    _DAY_BASE.clear()
+
+
 def _today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 

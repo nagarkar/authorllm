@@ -582,6 +582,12 @@ def flush(invocation: str | None = None) -> None:
         led.flush(invocation)
     except Exception:
         pass
+    try:
+        from . import budget
+
+        budget.forget_day_base()
+    except Exception:
+        pass
 
 
 atexit.register(flush)

@@ -299,6 +299,10 @@ def exchange_to_export(root: Path) -> None:
         traced = [json.loads(x) for x in (ws / ".authorlm" / "logs" / "trace.jsonl")
                   .read_text(encoding="utf-8").splitlines()]
         line = next((x for x in reversed(traced) if x["verb"] == "comic.render"), {})
+        drafted = next((x for x in traced if x["verb"] == "comic.draft"), {})
+        check("a draft's trace line is in the strip's workspace, with its manuscript",
+              drafted.get("manuscript") == "Herdsman" and drafted.get("detail", {}).get("stem") == stem, drafted)
+        check("no comic job is left counted as running", comic_page._RUNNING[0] == 0, comic_page._RUNNING)
         check("every page job leaves a trace line with its duration and panel",
               line.get("surface") == "page" and line.get("ok") is True
               and "duration_ms" in line and line.get("manuscript") == "Herdsman"
@@ -878,6 +882,15 @@ def every_image_render_is_traced(root: Path) -> None:
           and line["detail"]["image_prompt"] == "a bold ink panel", line)
 
 
+def a_flush_refreshes_the_days_spend(root: Path) -> None:
+    from authorlm import budget, usage
+
+    budget._DAY_BASE[("somewhere", "2026-12-21")] = 1.0
+    usage.flush("test")
+    check("writing usage drops the remembered day total, so caps see it",
+          budget._DAY_BASE == {}, budget._DAY_BASE)
+
+
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="comic-"))
     for fn in (lines_parse_every_kind, series_defaults_and_cast,
@@ -886,7 +899,7 @@ def main() -> None:
                edits_keep_the_strip_whole, comment_targets_must_be_named,
                every_draft_is_reviewed, panels_move_and_go, sources_inform_the_writing,
                hidden_panels_stay_out_of_the_export,
-               alt_text_reads_like_a_description, every_image_render_is_traced,
+               alt_text_reads_like_a_description, every_image_render_is_traced, a_flush_refreshes_the_days_spend,
                server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)
