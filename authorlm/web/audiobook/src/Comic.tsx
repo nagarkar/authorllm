@@ -967,6 +967,17 @@ function PublishStatus({ t, stem, tick }: { t: Transport; stem: string; tick: nu
     catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }, [t, stem]);
   useEffect(() => { void check(); }, [check, tick]);
+  // After a publish, look again every 30 s for up to 15 minutes, until the
+  // site shows it: its build takes a few minutes.
+  useEffect(() => {
+    if (!tick) return;
+    const started = Date.now();
+    const timer = window.setInterval(() => {
+      if (Date.now() - started > 15 * 60_000) { window.clearInterval(timer); return; }
+      void check();
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [tick, check]);
   const mark = { done: "✓", waiting: "○", unknown: "?" };
   return (
     <section className="comic-pubstatus" aria-label="Publishing status">
@@ -990,7 +1001,15 @@ function PublishButton({ t, s, setNote, onPublished }: { t: Transport; s: Strip;
   const [busy, setBusy] = useState(false);
   const run = async (dryRun: boolean) => {
     setBusy(true);
-    try { const r = await t.request<{ branch: string; files: string[]; repo: string; pr?: string; updated?: boolean }>("publish", { stem: s.stem, dryRun }); setPlan(r); if (r.pr) { setNote(`Site PR ${r.updated ? "updated" : "opened"}: ${r.pr} (not merged; merging deploys the site).`); onPublished(); } }
+    try {
+      const r = await t.request<{ branch: string; files: string[]; repo: string; pr?: string; updated?: boolean; merged?: boolean; mergeError?: string; into?: string }>("publish", { stem: s.stem, dryRun });
+      setPlan(r);
+      if (r.pr) {
+        setNote(r.merged ? `Published: merged into ${r.into} (${r.pr}). The site shows it once its build finishes; the status below follows it.`
+          : `Sent to GitHub (${r.pr}), but the merge did not go through: ${r.mergeError}`);
+        onPublished();
+      }
+    }
     catch (e) { setNote(`Publish: ${(e as Error).message}`); } finally { setBusy(false); }
   };
   // A disabled button shows no tooltip in most browsers, so the reason sits
@@ -1003,9 +1022,9 @@ function PublishButton({ t, s, setNote, onPublished }: { t: Transport; s: Strip;
       {why && <span className="muted small"> {why}</span>}
     </span>
     {plan && !plan.pr && <div className="comic-pop" role="dialog" aria-label="Publish plan">
-      <p>Opens a PR on the site repo (<code>{plan.repo}</code>), branch <code>{plan.branch}</code>, with {plan.files.length} files. It is not merged: merging deploys the site.</p>
+      <p>Sends the strip to the site repo (<code>{plan.repo}</code>) and merges it, so it goes on the website: {plan.files.length} files.</p>
       <ul className="small">{plan.files.map(f => <li key={f}>{f}</li>)}</ul>
-      <div className="comic-row"><button className="btn take" disabled={busy} onClick={() => run(false)}>Open the site PR</button><button className="btn" onClick={() => setPlan(null)}>Cancel</button></div>
+      <div className="comic-row"><button className="btn take" disabled={busy} onClick={() => run(false)}>Publish to the website</button><button className="btn" onClick={() => setPlan(null)}>Cancel</button></div>
     </div>}
     {plan?.pr && <a className="btn" href={plan.pr} target="_blank" rel="noreferrer">Site PR</a>}
   </>;
