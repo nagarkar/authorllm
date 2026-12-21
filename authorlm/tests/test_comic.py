@@ -703,6 +703,28 @@ def hidden_panels_stay_out_of_the_export(root: Path) -> None:
         check("the alt text leaves the hidden panel out and numbers the rest as a reader sees them",
               "slurp" not in alt.lower() and "Panel 3." in alt and "Panel 4." not in alt, alt)
         check("a reviewer reads only the shown panels", "sips tea" not in comic.strip_script(data))
+        url = "data:image/png;base64," + base64.b64encode(png(8, 4)).decode()
+        try:
+            _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4})
+            check("export refuses a stale client that still drew a hidden panel", False)
+        except ValueError as e:
+            check("export refuses a stale client that still drew a hidden panel",
+                  "shows 3" in str(e) and "sent 4" in str(e), e)
+        # Art is still missing, so the final check holds the write — but the
+        # count must match first, or a stale composite would be accepted later.
+        held = _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 3})
+        check("a matching panel count reaches the final check instead of the stale-client refuse",
+              held["stopped"] and not held["written"], held)
+        for i in range(4):
+            _call(ws, "render", stem=stem, panel=i, count=1)
+            name = _call(ws, "strip", stem=stem)["panels"][i]["candidates"][0]["name"]
+            _call(ws, "pickArt", stem=stem, panel=i, name=name)
+        check("panels stay hidden through art picks",
+              _call(ws, "strip", stem=stem)["panels"][1]["hidden"])
+        out = _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 3})
+        check("export of the shown panels alone writes three panel images",
+              len([n for n in out["written"] if "panel-" in n]) == 3
+              and not (ms / "_illustrations" / f"{stem}-export-panel-4.png").exists(), out["written"])
         _call(ws, "saveLayout", stem=stem, layout={"panels": {}})
         check("saving balloon positions keeps the panel hidden",
               _call(ws, "strip", stem=stem)["panels"][1]["hidden"])

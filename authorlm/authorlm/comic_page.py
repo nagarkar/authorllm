@@ -929,6 +929,16 @@ def export(manuscript: dict, stem: str, images: dict) -> dict:
     root = _root(manuscript)
     data = _data(manuscript, stem)
     series = comic.load_series(root)
+    # The editor flattens only shown panels. A stale client that still draws a
+    # just-hidden panel must not write that composite: publish would then ship
+    # a row/stack that includes it while alt and panel-N follow shown(). Checked
+    # before the stop findings so a missing-art hold-back cannot mask it.
+    shown_n = len(comic.shown(data))
+    client_panels = list(images.get("panels") or [])
+    if len(client_panels) != shown_n:
+        raise ValueError(
+            f"export sent {len(client_panels)} panels; the strip shows {shown_n} "
+            f"(hide or show finished after the page last loaded — export again)")
     findings = comic.check_strip(root, data, series, final=True)
     stops = [f for f in findings if f["level"] == "stop"]
     if stops:
@@ -937,7 +947,7 @@ def export(manuscript: dict, stem: str, images: dict) -> dict:
     directory = root / illus.ILLUS_DIR
     alt = comic.alt_text(data)
     items = [("row", images.get("row")), ("stack", images.get("stack"))]
-    items += [(f"panel-{i + 1}", b) for i, b in enumerate(images.get("panels") or [])]
+    items += [(f"panel-{i + 1}", b) for i, b in enumerate(client_panels)]
     decoded = [(kind, _png(b64)) for kind, b64 in items if b64]
     # Every image is checked before anything on disk changes. Then a strip
     # re-picked with fewer panels must not leave the old extra panel
