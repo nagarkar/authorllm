@@ -189,6 +189,10 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
   const load = useCallback(() => t.request<Strip>("strip", { stem }).then(v => setS(v)).catch(e => setErr((e as Error).message)), [t, stem]);
   useEffect(() => { void load(); }, [load]);
   const [variants, setVariants] = useState<VariantSet | null>(null);
+  // Remount the canvas when a take is picked: its undo stack still holds
+  // delete/move steps for the previous pick, and undoing would splice those
+  // panels into (or reorder) the new strip.
+  const [canvasEpoch, setCanvasEpoch] = useState(0);
   const { add, running } = useJobs(t, j => {
     if (j.state !== "done") setErr(`${j.kind}: ${j.error}`);
     if (j.kind === "variants" && j.state === "done") setVariants(j.result as VariantSet);
@@ -221,9 +225,11 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
         {s.panels.length > 0 && <p className="small muted">Using a take replaces the strip below: its lettering and art start over.</p>}
         <button className="btn take" disabled={busy} onClick={async () => { const j = await call<Job>("draft", {}); if (j) add(j); }}>
           {running("draft") ? "Drafting and reviewing takes…" : s.takes.length ? "Draft new takes" : "Draft takes"}</button>
-        {s.takes.map((tk, i) => <TakeCard key={i} tk={tk} i={i} disabled={busy} onPick={async () => { await call("pickTake", { take: i + 1 }); await load(); }} />)}
+        {s.takes.map((tk, i) => <TakeCard key={i} tk={tk} i={i} disabled={busy} onPick={async () => {
+          await call("pickTake", { take: i + 1 }); setCanvasEpoch(n => n + 1); await load();
+        }} />)}
       </section>}
-      {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} setNote={setNote}
+      {s.panels.length > 0 && <StripCanvas key={canvasEpoch} t={t} s={s} call={call} reload={load} addJob={add} running={running} setNote={setNote}
         variants={variants} clearVariants={() => setVariants(null)} />}
     </div>
   );
@@ -411,7 +417,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, setNote, variants, c
         </div>
         <button className="btn" disabled={!undo.length || moving} onClick={doUndo} title={undo.length ? `Undo ${undo[undo.length - 1].label}` : ""}>Undo</button>
         <button className="btn" disabled={!redo.length || moving} onClick={doRedo} title={redo.length ? `Redo ${redo[redo.length - 1].label}` : ""}>Redo</button>
-        <ExportButton t={t} s={s} L={L} boxes={boxes} finalChecks={finalChecks} reload={reload} setNote={setNote} />
+        <ExportButton t={t} s={s} L={L} boxes={boxes} finalChecks={finalChecks} reload={reload} setNote={setNote} blocked={moving} />
         <PublishButton t={t} s={s} setNote={setNote} />
       </div>
       {s.checks.length > 0 && <ul className="comic-checks" aria-label="Checks">
@@ -812,7 +818,7 @@ export async function renderExports(s: Strip, L: { dialogue: string; sfx: string
   return { row: sheet(n, 1).toDataURL("image/png"), stack: sheet(1, n).toDataURL("image/png"), panels: panels.map(c => c.toDataURL("image/png")) };
 }
 
-function ExportButton({ t, s, L, boxes, finalChecks, reload, setNote }: { t: Transport; s: Strip; L: { dialogue: string; sfx: string; upper: boolean }; boxes: (p: Panel) => PanelLayout; finalChecks: () => Promise<Finding[]>; reload: () => Promise<void> | void; setNote: (n: string) => void }) {
+function ExportButton({ t, s, L, boxes, finalChecks, reload, setNote, blocked }: { t: Transport; s: Strip; L: { dialogue: string; sfx: string; upper: boolean }; boxes: (p: Panel) => PanelLayout; finalChecks: () => Promise<Finding[]>; reload: () => Promise<void> | void; setNote: (n: string) => void; blocked?: boolean }) {
   const [busy, setBusy] = useState(false);
   const go = async () => {
     setBusy(true);
@@ -826,7 +832,7 @@ function ExportButton({ t, s, L, boxes, finalChecks, reload, setNote }: { t: Tra
     } catch (e) { setNote(`Export failed: ${(e as Error).message}`); } finally { setBusy(false); }
   };
   return <>
-    <button className="btn take" disabled={busy} onClick={go}>{busy ? "Exporting…" : "Export"}</button>
+    <button className="btn take" disabled={busy || blocked} onClick={go} title={blocked ? "Wait for the panel change to finish" : ""}>{busy ? "Exporting…" : "Export"}</button>
     {s.exports.row && <a className="btn" href={s.exports.row} target="_blank" rel="noreferrer">Row PNG</a>}
     {s.exports.stack && <a className="btn" href={s.exports.stack} target="_blank" rel="noreferrer">Stack PNG</a>}
   </>;
