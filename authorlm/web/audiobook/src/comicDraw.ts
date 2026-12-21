@@ -91,28 +91,67 @@ export function tail(kind: Kind, b: Box): { wedge?: string; dots?: { x: number; 
   return { wedge: `M${cx + px},${cy + py}L${tx},${ty}L${cx - px},${cy - py}Z` };
 }
 
+/** Where a speaker stands in a panel, as fractions of the picture: the
+ *  middle of the figure (`x`), the top of the head, and the mouth. */
+export interface Spot { x: number; head: number; mx: number; my: number; }
+
+/** The cast id a speaker name stands for (comic.py speaker_cast): the
+ *  series' `[names]`, else the name lowercased with spaces as hyphens. */
+export function speakerId(speaker: string, names: Record<string, string> = {}): string {
+  const key = speaker.trim().toLowerCase();
+  const byLower = Object.fromEntries(Object.entries(names).map(([k, v]) => [k.toLowerCase(), v]));
+  return String(byLower[key] || key.replace(/ /g, "-"));
+}
+
+/** Where the figures stand before anyone has looked at the art: the cast
+ *  list runs left to right (the draft writes it so, and the render is told
+ *  so: comic_page.staging), spread evenly, heads about a third down. */
+export function stagingSpots(cast: string[]): Record<string, Spot> {
+  const out: Record<string, Spot> = {};
+  cast.forEach((c, i) => { const x = (i + 0.5) / cast.length; out[c] = { x, head: 0.3, mx: x, my: 0.4 }; });
+  return out;
+}
+
+/** Spots from a look at the finished art (comic_page.fit_art). */
+export function figureSpots(figures: { name: string; head_x: number; head_y: number; mouth_x: number; mouth_y: number }[]): Record<string, Spot> {
+  return Object.fromEntries(figures.map(f => [f.name, { x: f.head_x, head: f.head_y, mx: f.mouth_x, my: f.mouth_y }]));
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
 /** Where a line goes when the author has not placed it: captions across the
- *  top, balloons stacked down alternate sides, tails toward the lower middle,
- *  sound effects low on the right. */
-export function autoPlace(lines: Line[]): PanelLayout {
+ *  top, sound effects low on the right, and balloons stacked down in
+ *  reading order. A balloon whose speaker has a spot sits over that
+ *  speaker, its tail leaving from the side nearest them and ending just
+ *  short of the mouth; one without a spot takes alternate sides with its
+ *  tail toward the lower middle. */
+export function autoPlace(lines: Line[], spots: Record<string, Spot> = {}, names: Record<string, string> = {}): PanelLayout {
   const balloons: Box[] = [], sfx: Box[] = [];
   let y = 0.03, side = 0;
   for (const ln of lines) {
     if (ln.kind === "sfx") { sfx.push({ n: ln.n, x: 0.56, y: 0.62, w: 0.36, h: 0.18, rot: -8 }); continue; }
     if (ln.kind === "caption") { balloons.push({ n: ln.n, x: 0.02, y: 0.02, w: 0.96, h: 0.1 }); y = Math.max(y, 0.14); continue; }
     const words = ln.text.split(/\s+/).length;
-    const h = Math.min(0.3, 0.1 + words * 0.012), w = 0.46;
-    const x = side % 2 ? 0.51 : 0.03;
-    balloons.push({ n: ln.n, x, y, w, h, tx: x + w / 2 + (side % 2 ? 0.05 : -0.05), ty: Math.min(0.62, y + h + 0.14) });
+    const h = Math.min(0.3, 0.1 + words * 0.012);
+    const spot = spots[speakerId(ln.speaker, names)];
+    if (spot) {
+      const w = clamp(0.24 + words * 0.012, 0.32, 0.5);
+      const x = clamp(spot.x - w / 2, 0.02, 0.98 - w);
+      const ty = Math.max(y + h + 0.03, spot.my - 0.05);
+      balloons.push({ n: ln.n, x, y, w, h, tx: spot.mx, ty, tb: clamp((spot.mx - x) / w, 0.1, 0.9) });
+    } else {
+      const w = 0.46, x = side % 2 ? 0.51 : 0.03;
+      balloons.push({ n: ln.n, x, y, w, h, tx: x + w / 2 + (side % 2 ? 0.05 : -0.05), ty: Math.min(0.62, y + h + 0.14) });
+    }
     y += h * 0.82; side++;
   }
   return { balloons, sfx };
 }
 
 /** The panel's boxes: the stored ones for lines that still exist, auto-placed
- *  ones for the rest. */
-export function boxesFor(stored: PanelLayout | undefined, lines: Line[]): PanelLayout {
-  const auto = autoPlace(lines);
+ *  ones (by `spots`, when given) for the rest. */
+export function boxesFor(stored: PanelLayout | undefined, lines: Line[], spots: Record<string, Spot> = {}, names: Record<string, string> = {}): PanelLayout {
+  const auto = autoPlace(lines, spots, names);
   const pick = (list: Box[] | undefined, n: number) => list?.find(b => b.n === n);
   return {
     balloons: lines.filter(l => l.kind !== "sfx").map(l => pick(stored?.balloons, l.n) || pick(auto.balloons, l.n)!),

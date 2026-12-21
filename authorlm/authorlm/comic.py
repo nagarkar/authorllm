@@ -313,7 +313,8 @@ def parse_strip(text: str, prompts: dict[str, str] | None = None) -> dict:
 
 def parse_take(body: str) -> dict:
     """A take's casting, ending, post and panels (`Panel:` lines)."""
-    out = {"casting": "", "ending": "", "postText": "", "note": "", "panels": []}
+    out = {"casting": "", "ending": "", "postText": "", "note": "", "summary": "",
+           "inUse": False, "panels": []}
     current = None
     for row in body.split("\n"):
         s = row.strip()
@@ -326,6 +327,10 @@ def parse_take(body: str) -> dict:
             out["postText"] = s[5:].strip()
         elif low.startswith("note:") and current is None:
             out["note"] = s[5:].strip()
+        elif low.startswith("summary:") and current is None:
+            out["summary"] = s[8:].strip()
+        elif low.startswith("status:") and current is None:
+            out["inUse"] = s[7:].strip().lower() == IN_USE
         elif _PANEL_LINE.match(s):
             desc, opts = _strip_options(_PANEL_LINE.match(s).group("body"))
             cast = [c.strip().lower() for c in opts.get("cast", "").split(",") if c.strip()]
@@ -522,8 +527,13 @@ def omit_block(name: str, body: str) -> list[str]:
     return ["[Omit: all]", f"## {name}", *body.strip("\n").split("\n"), "[/Omit]"]
 
 
+# A take's `status:` line once it is the strip (pick_take); the others have none.
+IN_USE = "in use"
+
+
 def take_body(take: dict) -> str:
-    rows = [f"casting: {take.get('casting', '')}", f"ending: {take.get('ending', '')}",
+    rows = [f"summary: {' '.join(str(take['summary']).split())}"] if take.get("summary") else []
+    rows += [f"casting: {take.get('casting', '')}", f"ending: {take.get('ending', '')}",
             f"post: {' '.join(str(take.get('postText', '')).split())}"]
     if take.get("note"):
         rows.append(f"note: {' '.join(str(take['note']).split())}")
@@ -631,8 +641,11 @@ def strip_script(data: dict) -> str:
 
 def pick_take(path: Path, number: int) -> dict:
     """Make take `number` (1-based) the strip: it becomes the `[Strip]`
-    block and the `## Post` block, and every take is deleted (git keeps
-    them). A strip block already there is replaced."""
+    block and the `## Post` block, replacing any strip already there. The
+    takes and the review stay, so the takes say which one is in use: the
+    picked take gets `status: in use`, every other take loses its status.
+    The status is written in the same write as the strip, so it never
+    names a take the strip did not come from."""
     raw = path.read_text(encoding="utf-8")
     data = parse_strip(raw)
     takes = data["takes"]
@@ -640,16 +653,23 @@ def pick_take(path: Path, number: int) -> dict:
         raise LookupError(f"no take {number}; this strip has {len(takes)}")
     take = takes[number - 1]
     rows = raw.split("\n")
-    spans = [(t["start"], t["end"]) for t in takes]
-    if data["review"]:
-        spans.append((data["review"]["start"], data["review"]["end"]))
+    spans = []
     if data["strip"]:
-        spans.append((data["strip"]["start"], data["strip"]["end"]))
+        spans.append((data["strip"]["start"], data["strip"]["end"], []))
     if data["post"]:
-        spans.append((data["post"]["start"], data["post"]["end"]))
-    for start, end in sorted(spans, reverse=True):
-        del rows[start - 1:end]
-        # Close the gap the removed block leaves, and nothing else: blank
+        spans.append((data["post"]["start"], data["post"]["end"], []))
+    for i, t in enumerate(takes, start=1):
+        # The rows between its Omit markers (lines start and end): heading, then body.
+        inner = rows[t["start"]:t["end"] - 1]
+        body = [r for r in inner[1:] if not r.strip().lower().startswith("status:")]
+        if i == number:
+            body = [f"status: {IN_USE}", *body]
+        spans.append((t["start"] + 1, t["end"] - 1, [inner[0], *body]))
+    for start, end, new in sorted(spans, key=lambda x: -x[0]):
+        rows[start - 1:end] = new
+        if new:
+            continue
+        # Close the gap a removed block leaves, and nothing else: blank
         # lines the author left elsewhere (inside the exchange) stay.
         i = start - 1
         while 0 < i < len(rows) and rows[i - 1] == "" and rows[i] == "":
@@ -663,6 +683,32 @@ def pick_take(path: Path, number: int) -> dict:
              *strip_block(title, number_text, take["panels"]), ""]
     path.write_text("\n".join(rows), encoding="utf-8")
     return {"picked": number, "panels": len(take["panels"])}
+
+
+def set_title(path: Path, title: str) -> None:
+    """Rename the strip: the `# **#N · Title**` heading and the `[Strip:
+    Title | number: N]` block. The number stays as it is."""
+    title = " ".join(title.replace("|", "/").replace("]", ")").split())
+    if not title:
+        raise ValueError("a strip needs a title")
+    raw = path.read_text(encoding="utf-8")
+    data = parse_strip(raw)
+    rows = raw.split("\n")
+    for i, ln in enumerate(rows):
+        m = _TITLE.match(ln)
+        if m:
+            number = re.match(r"#\s*(\d+)", m.group("t").replace("**", "").strip())
+            rows[i] = f"# **#{number.group(1)} · {title}**" if number else f"# **{title}**"
+            break
+    else:
+        rows[0:0] = [f"# **{title}**", ""]
+        data = parse_strip("\n".join(rows))
+    if data["strip"]:
+        at = data["strip"]["start"] - 1
+        _, opts = _strip_options(_STRIP_OPEN.match(rows[at]).group("body"))
+        number = opts.get("number", "")
+        rows[at] = f"[Strip: {title}" + (f" | number: {number}" if str(number) else "") + "]"
+    _write(path, rows)
 
 
 def set_post(path: Path, text: str) -> None:

@@ -27,6 +27,9 @@ in wording:
 - Speakers are written as the character's display name in capitals
   (HERDSMAN, PADRE, MULLAH, MONK, …) and every speaker in a panel is in
   that panel's cast list (cast ids, lowercase).
+- A panel's cast list runs from left to right as the figures stand in the
+  picture, and its description agrees with it. The first speaker usually
+  stands on the left, so the balloons read in order.
 - Write each line's words in ordinary sentence case, never in capitals:
   the lettering puts them in capitals when it draws the balloon, and the
   sentence-case text is what the alt text and the site's description read.
@@ -34,7 +37,9 @@ in wording:
   Community tab and the site; no hashtags, no names.
 
 Your reply is ONE JSON object: {"takes": [ … ]}, each take an object with
-"title" (the strip's title, a few words), "casting" (one line, e.g.
+"title" (the strip's title, a few words), "summary" (one short sentence
+saying what this take does differently, for a reader choosing between
+takes), "casting" (one line, e.g.
 "A = mullah; B = herdsman; C = padre"), "ending" (one line: what the last
 panel lands on), "postText", and "panels": a list of
 {"description", "cast": [cast ids], "lines": [{"kind", "speaker", "text"}]}

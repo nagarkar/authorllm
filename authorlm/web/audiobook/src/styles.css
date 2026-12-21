@@ -836,3 +836,12 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-panel svg .handle.base { cursor: ew-resize; }
 .comic-publish { display: inline-flex; align-items: center; gap: .4rem; }
 .flash { outline: 3px solid var(--focus); outline-offset: 4px; transition: outline-color 1s; }
+
+/* Folded cards: the summary line under the heading. */
+.comic-fold-summary { margin: 0.25rem 0 0; }
+.comic-take-summary { list-style: none; padding: 0; }
+.comic-take-summary li { margin: 0.15rem 0; }
+.comic-take-summary li.on b { color: var(--accent, #2a6f3f); }
+.comic-badge { margin-left: 0.5rem; padding: 0 0.4rem; border-radius: 0.6rem; font-size: 0.75rem; font-weight: 600; background: var(--accent, #2a6f3f); color: #fff; vertical-align: middle; }
+.comic-title-edit { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+.comic-title-edit input { font: inherit; min-width: 16rem; }
