@@ -11,6 +11,7 @@ Methods:
     series {}                         -> settings, cast with picked sheets, strips
     strip {stem}                      -> the strip as the editor needs it
     newStrip {title, exchange}        -> a new strip file, attached to the series guide
+    setTitle {stem, title}            -> the strip renamed (heading and strip block; number kept)
     setExchange {stem, text}          -> the exchange block rewritten
     draft {stem}                      -> job: two or three takes written into the tab
     pickTake {stem, take}             -> that take becomes the strip
@@ -22,6 +23,7 @@ Methods:
     movePanel {stem, panel, to}       -> the strip's panels with `panel` now at `to`
     deletePanel {stem, panel}         -> {rows}: the panel's rows, for restorePanel
     restorePanel {stem, at, rows}     -> the panel back as panel `at` (undo)
+    fitArt {stem, panel}              -> job: where each head and mouth is in the panel's art
     variants {stem, panel, n}         -> job: other ways to say the line
     sources                           -> {chosen, manuscripts: [{name, tabs}]}
     setSources {sources: {manuscript: [file, ...]}}
@@ -42,7 +44,10 @@ Methods:
     publish {stem, dryRun?}           -> the site PR (or its plan)
     publishStatus {stem}              -> each publishing step checked now: GitHub, merged, site,
                                          the YouTube Short and the Community post
-    voices {}                         -> the characters and the voice each speaks in
+    voices {stem?}                    -> the characters and their voices, the sound setting,
+                                         the music beds and the one this strip gets
+    setSound {sound}                  -> the series' Short sound: voices+music | voices | music | silent
+    setStripMusic {stem, music}       -> this strip's bed: "" (its turn), "none" or a track
     findVoices {search, library?}     -> the account's voices, or the shared library's
     setVoice {key, voiceId, voiceName, publicOwnerId?, speed?} -> write the cast.md row
     hearLine {key, text}              -> the words in that voice (a few plan characters)
@@ -98,7 +103,8 @@ TAKES_SCHEMA: dict = {
     "properties": {"takes": {"type": "array", "items": {
         "type": "object",
         "properties": {
-            "title": {"type": "string"}, "casting": {"type": "string"},
+            "title": {"type": "string"}, "summary": {"type": "string"},
+            "casting": {"type": "string"},
             "ending": {"type": "string"}, "postText": {"type": "string"},
             "panels": {"type": "array", "items": {
                 "type": "object",
@@ -114,7 +120,7 @@ TAKES_SCHEMA: dict = {
                         "additionalProperties": False}}},
                 "required": ["description", "cast", "lines"],
                 "additionalProperties": False}}},
-        "required": ["title", "casting", "ending", "postText", "panels"],
+        "required": ["title", "summary", "casting", "ending", "postText", "panels"],
         "additionalProperties": False}}},
     "required": ["takes"],
     "additionalProperties": False,
@@ -125,6 +131,7 @@ TAKE_SCHEMA: dict = TAKES_SCHEMA["properties"]["takes"]["items"]
 REVIEW_SCHEMA: dict = {
     "type": "object",
     "properties": {
+        "summary": {"type": "string"},
         "verdict": {"type": "string"},
         "findings": {"type": "array", "items": {
             "type": "object",
@@ -137,7 +144,7 @@ REVIEW_SCHEMA: dict = {
                            "take": TAKE_SCHEMA},
             "required": ["name", "gives_up", "take"], "additionalProperties": False}},
     },
-    "required": ["verdict", "findings", "recommendation", "options"],
+    "required": ["summary", "verdict", "findings", "recommendation", "options"],
     "additionalProperties": False,
 }
 
@@ -169,6 +176,8 @@ COMMENT_SCHEMA: dict = {
 # Tests replace these: the engine maker and the render function.
 ENGINE_FACTORY = None
 RENDER = None
+# Tests set this to a fake `llmlm.vision.look`.
+LOOK = None
 
 
 # ------------------------------------------------------------------ helpers
@@ -265,7 +274,8 @@ def strip_model(manuscript: dict, stem: str) -> dict:
             "stripTitle": (data["strip"] or {}).get("title", ""),
             "number": (data["strip"] or {}).get("number", ""),
             "exchange": data["exchange"]["body"] if data["exchange"] else "",
-            "takes": [{k: t[k] for k in ("name", "casting", "ending", "postText", "note", "panels")}
+            "takes": [{k: t[k] for k in ("name", "summary", "inUse", "casting", "ending",
+                                         "postText", "note", "panels")}
                       for t in data["takes"]],
             "post": data["post"]["body"] if data["post"] else "",
             "review": data["review"]["body"] if data["review"] else "",
@@ -549,6 +559,55 @@ def variants(db, manuscript: dict, stem: str, panel: int, n: int, workspace: str
                 manuscript=manuscript, workspace=workspace)
 
 
+FIGURES_SCHEMA: dict = {
+    "type": "object",
+    "properties": {"figures": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"name": {"type": "string"},
+                       "head_x": {"type": "number"}, "head_y": {"type": "number"},
+                       "mouth_x": {"type": "number"}, "mouth_y": {"type": "number"}},
+        "required": ["name", "head_x", "head_y", "mouth_x", "mouth_y"],
+        "additionalProperties": False}}},
+    "required": ["figures"],
+    "additionalProperties": False,
+}
+
+
+def fit_art(manuscript: dict, stem: str, panel: int, workspace: str | None,
+            inline: bool = False) -> dict:
+    """Where each cast member's head and mouth are in a panel's picked art,
+    as fractions of the picture, by a look at the picture (`llmlm.vision`,
+    on the Codex plan). The page places the balloons from them ("Fit to
+    art", comicDraw.ts placeBySpeakers) and saves them with an undo; this
+    changes nothing on disk."""
+    data = _data(manuscript, stem)
+    p = comic._panel(data, panel)
+    if not p.embed:
+        raise ValueError(f"panel {panel + 1} has no picked art to fit the balloons to")
+    art = (_root(manuscript) / p.embed).read_bytes()
+    looks = {c["id"]: c.get("description", "") for c in _cast(manuscript)}
+    cast = p.slot.get("cast") or []
+    who = "\n".join(f"- {c}: {' '.join(str(looks.get(c, '')).split())[:300]}" for c in cast)
+    question = ("This is one comic panel. The characters who may be in it, by id and look:\n"
+                f"{who}\n\nFor each one you can see, give the top of the head and the mouth "
+                "as fractions of the picture: x from 0 at the left edge to 1 at the right, y "
+                "from 0 at the top to 1 at the bottom. Use the ids above as names; leave out "
+                "anyone not in the picture.")
+
+    def work():
+        look = LOOK
+        if look is None:
+            from llmlm.vision import look
+        reply = look(question, [art], FIGURES_SCHEMA)
+        clamp = lambda v: max(0.0, min(1.0, float(v)))  # noqa: E731
+        figures = [{"name": str(f.get("name", "")).strip().lower(),
+                    **{k: clamp(f.get(k, 0)) for k in ("head_x", "head_y", "mouth_x", "mouth_y")}}
+                   for f in reply.get("figures") or [] if str(f.get("name", "")).strip()]
+        return {"panel": panel, "figures": figures}
+    return _job("fit", work, inline=inline, detail={"stem": stem, "panel": panel + 1},
+                manuscript=manuscript, workspace=workspace)
+
+
 # ------------------------------------------------------- panel order and comments
 
 # One panel reorder at a time: each reads the strip, rewrites it and then
@@ -666,7 +725,8 @@ def review_text(reply: dict, added: list, failed: str = "") -> str:
     def one(v: object) -> str:   # one line; a quote the model escaped reads as a quote
         return " ".join(str(v or "").replace('\\"', '"').split())
 
-    rows = [f"verdict: {one(reply.get('verdict'))}", ""]
+    rows = [f"summary: {one(reply.get('summary'))}"] if reply.get("summary") else []
+    rows += [f"verdict: {one(reply.get('verdict'))}", ""]
     rows += [f"- {one(f.get('where'))}: {one(f.get('text'))}" for f in reply.get("findings") or []]
     rows += ["", f"recommendation: {one(reply.get('recommendation'))}"]
     for name, opt in added:
@@ -723,7 +783,8 @@ def _review_work(standing: list[str], manuscript: dict, path: Path, workspace: s
     if path.read_text(encoding="utf-8") != raw:
         raise RuntimeError("the strip changed while it was being reviewed; review it again")
     options = [o for o in reply.get("options") or [] if (o.get("take") or {}).get("panels")]
-    comic.drop_takes(path, lambda t: _is_rewrite(t))
+    # The take the strip came from stays, so the takes still say which one is in use.
+    comic.drop_takes(path, lambda t: _is_rewrite(t) and not t.get("inUse"))
     comic.set_review(path, review_text(reply, []))
     try:
         added = comic.append_takes(path, [{**o["take"], "note": o.get("gives_up", "")}
@@ -804,10 +865,21 @@ def _render(db, manuscript, slot, config, count, note, from_n=None, progress=Non
                              from_n=from_n, on_written=landed)
 
 
+def staging(cast: list[str]) -> str:
+    """Where the figures stand, from the panel's cast list, which the draft
+    writes from left to right (prompts/comic-draft.md). The page places each
+    balloon above its speaker by the same order (comicDraw.ts autoPlace), so
+    an unmoved balloon starts over the right head."""
+    if len(cast) < 2:
+        return ""
+    return "From left to right in the picture: " + ", ".join(f"the {c}" for c in cast) + "."
+
+
 def render(db_factory, manuscript: dict, stem: str, panel: int, note: str,
            count: int, workspace: str | None, inline: bool = False) -> dict:
     slot = _panel_slot(manuscript, stem, panel)
     progress = {"done": 0, "of": count, "written": []}
+    note = " ".join(filter(None, [staging(slot.get("cast") or []), (note or "").strip()]))
 
     def work():
         db = db_factory()
@@ -1284,21 +1356,32 @@ def _short_id(manuscript: dict, stem: str, shots: list) -> str:
     root = _root(manuscript)
     try:
         number = _site_target(manuscript, stem)["number"]
-        sound = comic_voices.sound_id(root, comic.load_series(root), _data(manuscript, stem), number)
+        sound = comic_voices.sound_id(root, comic.load_series(root), _data(manuscript, stem), number,
+                                      stem)
     except (ValueError, LookupError):
         sound = ""
     return comic_youtube.export_id(shots) + sound
 
 
-def voices(manuscript: dict) -> dict:
-    """The series' characters and the voice each speaks in."""
+def voices(manuscript: dict, stem: str = "") -> dict:
+    """The series' characters and the voice each speaks in, the Short's
+    sound setting, the music beds, and the one this strip's Short gets."""
     root = _root(manuscript)
     series = comic.load_series(root)
     chars = comic_voices.characters(root)
     for c in chars:
         c["plateUrl"] = _raw_url(manuscript, f"{illus.ILLUS_DIR}/{c['plate']}") if c["plate"] else ""
+    try:
+        number = _site_target(manuscript, stem)["number"] if stem else 1
+    except ValueError:
+        number = 1
+    use = comic_voices.music_track(root, series, number, stem)
     return {"characters": chars, "sound": comic_voices.sound_mode(series),
-            "music": [p.name for p in [comic_voices.music_track(root, series, 1)] if p]}
+            "modes": comic_voices.MODES,
+            "tracks": [{"name": p.name, "url": _raw_url(manuscript, str(p.relative_to(root)))
+                        if p.is_relative_to(root) else ""}
+                       for p in comic_voices.tracks(root, series)],
+            "stripMusic": comic_voices.strip_music(root, stem), "music": use.name if use else ""}
 
 
 def find_voices(search: str, library: bool) -> list[dict]:
@@ -1340,13 +1423,13 @@ def youtube_short(manuscript: dict, stem: str, again: bool, workspace: str | Non
     if len(words) != len(shots):
         raise ValueError("export the strip again: its Short frames do not match its panels")
     tgt = _site_target(manuscript, stem)
-    made_from = comic_youtube.export_id(shots) + comic_voices.sound_id(root, series, data, tgt["number"])
+    made_from = comic_youtube.export_id(shots) + comic_voices.sound_id(root, series, data, tgt["number"], stem)
     state = comic_youtube.load_state(root, stem)
     old = state.get("short") or {}
     if old.get("id") and old.get("export") == made_from and not again:
         return _job("youtube", lambda: {**old, "uploaded": False}, inline=True,
                     detail={"stem": stem}, manuscript=manuscript, workspace=workspace)
-    if comic_voices.sound_mode(series) == "voices+music":
+    if comic_voices.sound_mode(series) in ("voices+music", "voices"):
         missing = comic_voices.missing_voices(root, series, data)
         if missing:
             raise LookupError(f"pick a voice for {', '.join(missing)} in the Voices card first")
@@ -1359,7 +1442,7 @@ def youtube_short(manuscript: dict, stem: str, again: bool, workspace: str | Non
         with tempfile.TemporaryDirectory(prefix="comic-short-") as folder:
             video = Path(folder) / f"{stem}-short.mp4"
             sound, held, what = comic_voices.soundtrack(root, series, data, tgt["number"],
-                                                        seconds, Path(folder))
+                                                        seconds, Path(folder), stem)
             comic_youtube.make_video(shots, held, video, sound)
             vid = comic_youtube.upload(video, body, series.get("youtube") or {})
         rec = {"id": vid, "url": f"https://www.youtube.com/shorts/{vid}", "export": made_from,
@@ -1410,12 +1493,12 @@ def community_kit(manuscript: dict, stem: str) -> dict:
 
 # ------------------------------------------------------------------ dispatch
 
-METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "review", "pickTake", "setLine",
+METHODS = ("keyPanel", "series", "strip", "newStrip", "setTitle", "fitArt", "setExchange", "draft", "review", "pickTake", "setLine",
            "addLine", "deleteLine", "setPanel", "hidePanel", "movePanel", "deletePanel", "restorePanel",
            "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus",
-           "youtubeShort", "communityKit", "communityPosted", "voices", "findVoices",
+           "youtubeShort", "communityKit", "communityPosted", "voices", "setSound", "setStripMusic", "findVoices",
            "setVoice", "hearLine")
 
 
@@ -1443,6 +1526,9 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
     if method == "newStrip":
         return new_strip(db, manuscript, str(params.get("title") or ""),
                          str(params.get("exchange") or ""))
+    if method == "setTitle":
+        comic.set_title(_file(manuscript, stem), str(params.get("title") or ""))
+        return {"title": _data(manuscript, stem)["title"]}
     if method == "setExchange":
         return set_exchange(manuscript, stem, str(params.get("text") or ""))
     if method == "draft":
@@ -1492,6 +1578,8 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         return delete_panel(db, manuscript, stem, int(params["panel"]))
     if method == "restorePanel":
         return restore_panel(db, manuscript, stem, int(params["at"]), list(params.get("rows") or []))
+    if method == "fitArt":
+        return fit_art(manuscript, stem, int(params["panel"]), workspace, inline=inline)
     if method == "variants":
         return variants(db, manuscript, stem, int(params["panel"]), int(params["n"]), workspace,
                         inline=inline)
@@ -1546,7 +1634,13 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
     if method == "export":
         return export(manuscript, stem, params.get("images") or {})
     if method == "voices":
-        return voices(manuscript)
+        return voices(manuscript, stem)
+    if method == "setSound":
+        comic_voices.set_sound_mode(root, str(params["sound"]))
+        return voices(manuscript, stem)
+    if method == "setStripMusic":
+        comic_voices.set_strip_music(root, stem, str(params.get("music") or ""))
+        return voices(manuscript, stem)
     if method == "findVoices":
         return find_voices(str(params.get("search") or ""), bool(params.get("library")))
     if method == "setVoice":

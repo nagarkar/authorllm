@@ -15,8 +15,10 @@ first, because ElevenLabs reads only the account's own voices through its API.
 
 The Short's sound is `[youtube] sound` in series.toml: "voices+music" (the
 default: the balloons read in their characters' voices over a quiet bed of
-music) or "music" (the bed alone, louder). The music is a track from
-`[youtube] music_dir`, chosen by the strip's number, so strips take turns.
+music), "voices", "music" (the bed alone, louder) or "silent"; the page's
+Voices and music card sets it. The music is a track from `[youtube]
+music_dir`, chosen by the strip's number so strips take turns, unless the
+strip picked its own track or no music (kept in its publish record).
 
 Tests set CLIENT to a fake, so no test reaches ElevenLabs.
 """
@@ -163,21 +165,77 @@ def missing_voices(root: Path, series: dict, data: dict) -> list[str]:
     return sorted(k for k in need if not (rows.get(k) or {}).get("voice_id"))
 
 
-def music_track(root: Path, series: dict, number: int) -> Path | None:
+MODES = {"voices+music": "Voices and music", "voices": "Voices only",
+         "music": "Music only", "silent": "Silent"}
+
+
+def tracks(root: Path, series: dict) -> list[Path]:
+    """The music beds in `[youtube] music_dir`, in name order."""
     folder = str((series.get("youtube") or {}).get("music_dir") or "")
     if not folder:
-        return None
+        return []
     d = Path(folder).expanduser()
     d = d if d.is_absolute() else Path(root) / d
-    tracks = sorted(p for p in d.glob("*") if p.suffix.lower() in (".mp3", ".wav", ".m4a"))
-    return tracks[(max(number, 1) - 1) % len(tracks)] if tracks else None
+    return sorted(p for p in d.glob("*") if p.suffix.lower() in (".mp3", ".wav", ".m4a"))
+
+
+def strip_music(root: Path, stem: str) -> str:
+    """The strip's own music choice, kept in its publish record: "" (take its
+    turn in the folder), "none", or a track's file name."""
+    from . import comic_youtube
+    return str(comic_youtube.load_state(root, stem).get("music") or "") if stem else ""
+
+
+def set_strip_music(root: Path, stem: str, choice: str) -> None:
+    from . import comic_youtube
+    state = comic_youtube.load_state(root, stem)
+    if choice:
+        state["music"] = choice
+    else:
+        state.pop("music", None)
+    comic_youtube.save_state(root, stem, state)
+
+
+def music_track(root: Path, series: dict, number: int, stem: str = "") -> Path | None:
+    """The bed under this strip's Short, or None: none when the series' sound
+    has no music or the strip opted out; the strip's own pick; else the
+    strip's turn in the folder, by its number."""
+    if sound_mode(series) in ("voices", "silent"):
+        return None
+    found = tracks(root, series)
+    choice = strip_music(root, stem)
+    if choice == "none" or not found:
+        return None
+    if choice:
+        return next((p for p in found if p.name == choice), None)
+    return found[(max(number, 1) - 1) % len(found)]
 
 
 def sound_mode(series: dict) -> str:
     mode = str((series.get("youtube") or {}).get("sound") or "voices+music")
-    if mode not in ("voices+music", "music"):
-        raise ValueError(f"series.toml [youtube] sound = {mode!r}: say \"voices+music\" or \"music\"")
+    if mode not in MODES:
+        raise ValueError(f"series.toml [youtube] sound = {mode!r}: say one of {', '.join(MODES)}")
     return mode
+
+
+def set_sound_mode(root: Path, mode: str) -> None:
+    """Write `sound` in series.toml's [youtube] table, every other line as it was."""
+    if mode not in MODES:
+        raise ValueError(f"not a sound: {mode!r}")
+    path = Path(root) / comic.SERIES_FILE
+    rows = path.read_text(encoding="utf-8").split("\n")
+    start = next((i for i, r in enumerate(rows) if r.strip() == "[youtube]"), None)
+    line = f'sound = "{mode}"'
+    if start is None:
+        rows += ["", "[youtube]", line]
+    else:
+        end = next((i for i in range(start + 1, len(rows)) if rows[i].startswith("[")), len(rows))
+        at = next((i for i in range(start + 1, end) if rows[i].split("=")[0].strip() == "sound"), None)
+        if at is None:
+            rows.insert(start + 1, line)
+        else:
+            rows[at] = line + ("  " + rows[at][rows[at].index("#"):] if "#" in rows[at] else "")
+    path.write_text("\n".join(rows), encoding="utf-8")
 
 
 def panel_track(root: Path, series: dict, panel, floor: float, out: Path) -> float:
@@ -206,14 +264,14 @@ def panel_track(root: Path, series: dict, panel, floor: float, out: Path) -> flo
 
 
 def soundtrack(root: Path, series: dict, data: dict, number: int, floors: list[float],
-               folder: Path) -> tuple[Path | None, list[float], str]:
+               folder: Path, stem: str = "") -> tuple[Path | None, list[float], str]:
     """The Short's sound and how long each panel stays: (the audio file or
     None for silence, seconds per panel, what the sound is made of)."""
     mode = sound_mode(series)
-    music = music_track(root, series, number)
+    music = music_track(root, series, number, stem)
     seconds = list(floors)
     voice = None
-    if mode == "voices+music":
+    if mode in ("voices+music", "voices"):
         missing = missing_voices(root, series, data)
         if missing:
             raise LookupError(f"pick a voice for {', '.join(missing)} in the Voices card first")
@@ -254,13 +312,13 @@ def soundtrack(root: Path, series: dict, data: dict, number: int, floors: list[f
     return out, seconds, what
 
 
-def sound_id(root: Path, series: dict, data: dict, number: int) -> str:
+def sound_id(root: Path, series: dict, data: dict, number: int, stem: str = "") -> str:
     """What the Short's sound is made of, so a new voice or track makes a new Short."""
     mode = sound_mode(series)
-    music = music_track(root, series, number)
+    music = music_track(root, series, number, stem)
     rows = _rows(root)
     keys = sorted({k for p in comic.shown(data) for k, _ in spoken_lines(series, p)})
     parts = [mode, music.name if music else "",
              *(f"{k}={(rows.get(k) or {}).get('voice_id', '')}" for k in keys)]
-    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:10] if mode == "voices+music" or music else ""
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:10] if mode != "silent" else ""
 

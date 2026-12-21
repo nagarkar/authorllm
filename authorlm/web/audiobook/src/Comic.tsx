@@ -9,14 +9,14 @@
 // ("comic.view").
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Transport } from "./transport";
-import { S, boxesFor, drawPanel, fit, fontFor, outline, tail, tailBase, type Box, type Kind, type Line, type PanelLayout } from "./comicDraw";
+import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fontFor, outline, tail, tailBase, type Box, type Kind, type Line, type PanelLayout } from "./comicDraw";
 
 interface Cand { name: string; n: string; url: string; }
 interface Panel { index: number; key: string | null; hidden: boolean; description: string; cast: string[]; art: string | null; artUrl: string | null; candidates: Cand[]; lines: (Line & { lineno: number })[]; }
 interface TakePanel { description: string; cast: string[]; lines: { kind: Kind; speaker: string; text: string }[]; }
-interface Take { name: string; casting: string; ending: string; postText: string; note: string; panels: TakePanel[]; }
+interface Take { name: string; summary: string; inUse: boolean; casting: string; ending: string; postText: string; note: string; panels: TakePanel[]; }
 interface Finding { level: "stop" | "warn"; where: string; text: string; }
-interface Series { series: { title: string }; lettering: { dialogue_font: string; sfx_font: string; uppercase: boolean }; branding: { signature: string; site: string; title_bar: boolean }; export: { panel_px: number; gutter_px: number }; }
+interface Series { series: { title: string }; names?: Record<string, string>; lettering: { dialogue_font: string; sfx_font: string; uppercase: boolean }; branding: { signature: string; site: string; title_bar: boolean }; export: { panel_px: number; gutter_px: number }; }
 interface Strip { stem: string; title: string; stripTitle: string; number: string; exchange: string; takes: Take[]; post: string; panels: Panel[]; layout: { panels: Record<string, PanelLayout> }; series: Series; castIds: string[]; checks: Finding[]; exports: Record<string, string>; exportsStale: boolean; review: string; }
 interface CastMember { id: string; key: string | null; description: string; picked: string | null; pickedUrl: string | null; candidates: Cand[]; }
 interface SeriesInfo { name: string; series: Series; cast: CastMember[]; strips: { stem: string; title: string; state: string; panels: number; takes: number; exported: boolean }[]; }
@@ -62,11 +62,19 @@ function useJobs(t: Transport, onDone: (j: Job) => void, onLanded?: (j: Job) => 
   }, [pending.join(","), t]);
   // A job that finished (or failed) before its reply arrived is never
   // polled, so it reports here.
-  const add = (j: Job) => { setJobs(prev => ({ ...prev, [j.id]: j })); if (j.state !== "running") done.current(j); };
-  const running = (kind: string) => Object.values(jobs).some(j => j.kind === kind && j.state === "running");
+  // Which panel a job works on, when it works on one, so each panel's
+  // buttons wait only for their own panel's render or look.
+  const panelOf = useRef<Record<string, number>>({});
+  const add = (j: Job, panel?: number) => {
+    if (panel != null) panelOf.current[j.id] = panel;
+    setJobs(prev => ({ ...prev, [j.id]: j })); if (j.state !== "running") done.current(j);
+  };
+  const live = (kind: string, panel?: number) => Object.values(jobs).filter(j => j.kind === kind && j.state === "running"
+    && (panel == null || panelOf.current[j.id] === panel));
+  const running = (kind: string, panel?: number) => live(kind, panel).length > 0;
   // "Rendering 1/2…" while a job of this kind has said how far it is.
-  const label = (kind: string, verb: string) => {
-    const j = Object.values(jobs).find(x => x.kind === kind && x.state === "running");
+  const label = (kind: string, verb: string, panel?: number) => {
+    const j = live(kind, panel)[0];
     return j?.progress ? `${verb} ${j.progress.done}/${j.progress.of}…` : `${verb}…`;
   };
   return { jobs, add, running, label };
@@ -199,6 +207,17 @@ function CastCard({ t, c, busy, busyLabel, onJob, reload }: { t: Transport; c: C
   );
 }
 
+// Whether a card is open: a personal setting, so browser storage, one key
+// per card for every strip (comic.fold.<card>); folded unless opened.
+function useFold(card: string): [boolean, () => void] {
+  const key = `comic.fold.${card}`;
+  const [open, setOpen] = useState(() => localStorage.getItem(key) === "open");
+  const toggle = () => setOpen(o => { localStorage.setItem(key, o ? "folded" : "open"); return !o; });
+  return [open, toggle];
+}
+
+interface Fitted { panel: number; figures: { name: string; head_x: number; head_y: number; mouth_x: number; mouth_y: number }[]; }
+
 // ------------------------------------------------------------------ strip
 
 function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; info: SeriesInfo; onBack: () => void }) {
@@ -216,9 +235,12 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
   }, [t, stem]);
   useEffect(() => { void load(); }, [load]);
   const [variants, setVariants] = useState<VariantSet | null>(null);
+  // Looks that came back, oldest first: two can land in one poll.
+  const [fitted, setFitted] = useState<Fitted[]>([]);
   const { add, running, label } = useJobs(t, j => {
     if (j.state !== "done") setErr(`${j.kind}: ${j.error}`);
     if (j.kind === "variants" && j.state === "done") setVariants(j.result as VariantSet);
+    if (j.kind === "fit" && j.state === "done") setFitted(f => [...f, j.result as Fitted]);
     // A draft whose review failed is still a draft; say why the review is missing.
     const r = j.result as { review?: string } | null;
     if (j.kind === "draft" && j.state === "done" && r?.review && r.review !== "done") setErr(`The takes are in, but ${r.review}`);
@@ -236,23 +258,34 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
     <div className="comic">
       <div className="comic-head">
         <button className="linkish" onClick={onBack}>← {info.series.series.title || info.name}</button>
-        <h2 className="display">{s.title}</h2>
+        <TitleEdit s={s} call={call} reload={load} />
       </div>
       {err && <div className="status bad" role="alert">{err} <button className="linkish" onClick={() => setErr("")}>dismiss</button></div>}
       {note && <div className="status" role="status">{note} <button className="linkish" onClick={() => setNote("")}>dismiss</button></div>}
       <ExchangeBox s={s} call={call} reload={load} />
       {(s.review || s.panels.length > 0 || s.takes.length > 0) && <ReviewCard s={s} busy={busy}
         onReview={async () => { const j = await call<Job>("review", { target: s.panels.length ? "strip" : "takes" }); if (j) add(j); }} />}
-      {(!s.panels.length || s.takes.length > 0) && <section className="comic-card">
-        <h3>Takes</h3>
-        {s.panels.length > 0 && <p className="small muted">Using a take replaces the strip below: its lettering and art start over.</p>}
-        <button className="btn take" disabled={busy} onClick={async () => { const j = await call<Job>("draft", {}); if (j) add(j); }}>
-          {running("draft") ? "Drafting and reviewing takes…" : s.takes.length ? "Draft new takes" : "Draft takes"}</button>
-        {s.takes.map((tk, i) => <TakeCard key={i} tk={tk} i={i} disabled={busy} onPick={async () => { await call("pickTake", { take: i + 1 }); await load(); }} />)}
-      </section>}
-      {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={label("render", "Rendering")} setNote={setNote}
-        variants={variants} clearVariants={() => setVariants(null)} />}
+      {(!s.panels.length || s.takes.length > 0) && <TakesCard s={s} busy={busy} drafting={running("draft")}
+        onDraft={async () => { const j = await call<Job>("draft", {}); if (j) add(j); }}
+        onPick={async (i) => { await call("pickTake", { take: i + 1 }); await load(); }} />}
+      {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={(panel: number) => label("render", "Rendering", panel)} setNote={setNote}
+        variants={variants} clearVariants={() => setVariants(null)} fitted={fitted} clearFitted={() => setFitted([])} />}
     </div>
+  );
+}
+
+// The strip's title, renamed in place; the number in the series stays.
+function TitleEdit({ s, call, reload }: { s: Strip; call: <T>(m: string, p: Record<string, unknown>) => Promise<T | undefined>; reload: () => void }) {
+  const name = s.title.replace(/^#\s*\d+\s*·\s*/, "");
+  const [text, setText] = useState<string | null>(null);
+  if (text == null) return <h2 className="display">{s.title} <button className="linkish small" onClick={() => setText(name)}>Rename</button></h2>;
+  const save = async () => { if (text.trim() && text.trim() !== name) { await call("setTitle", { title: text.trim() }); reload(); } setText(null); };
+  return (
+    <h2 className="display comic-title-edit">{s.number ? `#${s.number} · ` : ""}
+      <input autoFocus value={text} onChange={e => setText(e.target.value)} aria-label="Strip title"
+        onKeyDown={e => { if (e.key === "Enter") void save(); if (e.key === "Escape") setText(null); }} />
+      <button className="btn" disabled={!text.trim()} onClick={save}>Save</button>
+      <button className="linkish small" onClick={() => setText(null)}>Cancel</button></h2>
   );
 }
 
@@ -260,9 +293,14 @@ function ExchangeBox({ s, call, reload }: { s: Strip; call: <T>(m: string, p: Re
   const [text, setText] = useState(s.exchange);
   const [open, setOpen] = useState(!s.panels.length);
   useEffect(() => setText(s.exchange), [s.exchange]);
+  const topic = (s.exchange.split("\n").find(r => r.toLowerCase().startsWith("topic:")) || "").slice(6).trim();
   return (
     <section className="comic-card">
-      <h3><button className="linkish" onClick={() => setOpen(o => !o)} aria-expanded={open}>{open ? "▾" : "▸"} Exchange</button></h3>
+      <div className="comic-take-head">
+        <h3><button className="linkish" onClick={() => setOpen(o => !o)} aria-expanded={open}>{open ? "▾" : "▸"} Exchange</button></h3>
+        {!open && <button className="btn" onClick={() => setOpen(true)}>Edit the exchange</button>}
+      </div>
+      {!open && topic && <p className="small muted comic-fold-summary">{topic}</p>}
       {open && <>
         <textarea rows={10} value={text} onChange={e => setText(e.target.value)} aria-label="Exchange" />
         <button className="btn" disabled={text === s.exchange} onClick={async () => { await call("setExchange", { text }); reload(); }}>Save the exchange</button>
@@ -274,21 +312,51 @@ function ExchangeBox({ s, call, reload }: { s: Strip; call: <T>(m: string, p: Re
 // The independent review (comic_page.review): it runs after every draft,
 // and on the picked strip when asked. Its rewrites are takes below.
 function ReviewCard({ s, busy, onReview }: { s: Strip; busy: boolean; onReview: () => void }) {
+  const [open, toggle] = useFold("review");
   const rows = s.review.split("\n").map(r => r.trim()).filter(Boolean);
   const field = (k: string) => rows.filter(r => r.startsWith(`${k}:`)).map(r => r.slice(k.length + 1).trim());
   const findings = rows.filter(r => r.startsWith("- ")).map(r => r.slice(2));
   const target = s.panels.length ? "strip" : "takes";
+  // The reviewer writes its summary in the same reply as the verdict; a
+  // review from before summaries were asked for shows its verdict's opening.
+  const summary = field("summary")[0] || (field("verdict")[0] || "").split(/(?<=[.!?])\s/)[0];
   return (
     <section className="comic-card comic-review" aria-label="Review">
-      <div className="comic-take-head"><h3>Review</h3>
+      <div className="comic-take-head"><h3><button className="linkish" onClick={toggle} aria-expanded={open}>{open ? "▾" : "▸"} Review</button></h3>
         <button className="btn" disabled={busy || (!s.takes.length && !s.panels.length)} onClick={onReview}>
           {busy ? "Reviewing…" : s.review ? `Review the ${target} again` : `Review the ${target}`}</button></div>
       {!s.review && <p className="small muted">An independent editor reads the {target} against the series brief and the exchange.</p>}
-      {field("verdict").map((v, i) => <p key={i}><b>{v}</b></p>)}
-      {findings.length > 0 && <ul className="small">{findings.map((f, i) => <li key={i}>{f}</li>)}</ul>}
-      {field("recommendation").map((v, i) => <p key={i} className="small"><b>Recommends:</b> {v}</p>)}
-      {field("note").map((v, i) => <p key={i} className="small warnish">{v}</p>)}
-      {field("option").length > 0 && <p className="small muted">Its rewrites are in the takes below, marked “review”.</p>}
+      {!open && summary && <p className="small comic-fold-summary">{summary}</p>}
+      {open && <>
+        {field("verdict").map((v, i) => <p key={i}><b>{v}</b></p>)}
+        {findings.length > 0 && <ul className="small">{findings.map((f, i) => <li key={i}>{f}</li>)}</ul>}
+        {field("recommendation").map((v, i) => <p key={i} className="small"><b>Recommends:</b> {v}</p>)}
+        {field("note").map((v, i) => <p key={i} className="small warnish">{v}</p>)}
+        {field("option").length > 0 && <p className="small muted">Its rewrites are in the takes below, marked “review”.</p>}
+      </>}
+    </section>
+  );
+}
+
+// The takes, folded to one line each: which is in use, which are not, and
+// the summary the drafter (or reviewer) wrote with each take.
+function TakesCard({ s, busy, drafting, onDraft, onPick }: { s: Strip; busy: boolean; drafting: boolean; onDraft: () => void; onPick: (i: number) => void }) {
+  const [open, toggle] = useFold("takes");
+  const short = (tk: Take, i: number) => (tk.name || `Take ${i + 1}`).replace(/ · review: /, " · ");
+  return (
+    <section className="comic-card" aria-label="Takes">
+      <div className="comic-take-head"><h3><button className="linkish" onClick={toggle} aria-expanded={open}>{open ? "▾" : "▸"} Takes</button></h3>
+        <button className="btn take" disabled={busy} onClick={onDraft}>
+          {drafting ? "Drafting and reviewing takes…" : s.takes.length ? "Draft new takes" : "Draft takes"}</button></div>
+      {s.takes.length > 0 && !open && <ul className="small comic-fold-summary comic-take-summary">
+        {s.takes.map((tk, i) => <li key={i} className={tk.inUse ? "on" : ""}>
+          <b>{tk.inUse ? "In use" : "Not used"}:</b> {short(tk, i)}{tk.summary ? ` — ${tk.summary}` : ""}</li>)}
+        {s.panels.length > 0 && !s.takes.some(tk => tk.inUse) && <li className="muted">The strip below did not come from any of these takes.</li>}
+      </ul>}
+      {open && <>
+        {s.panels.length > 0 && <p className="small muted">Using a take replaces the strip below: its lettering and art start over.</p>}
+        {s.takes.map((tk, i) => <TakeCard key={i} tk={tk} i={i} disabled={busy} onPick={() => onPick(i)} />)}
+      </>}
     </section>
   );
 }
@@ -296,7 +364,9 @@ function ReviewCard({ s, busy, onReview }: { s: Strip; busy: boolean; onReview: 
 function TakeCard({ tk, i, onPick, disabled }: { tk: Take; i: number; onPick: () => void; disabled: boolean }) {
   return (
     <div className="comic-take">
-      <div className="comic-take-head"><b>{tk.name || `Take ${i + 1}`}</b><button className="btn take" disabled={disabled} onClick={onPick}>Use this take</button></div>
+      <div className="comic-take-head"><b>{tk.name || `Take ${i + 1}`}{tk.inUse && <span className="comic-badge">in use</span>}</b>
+        <button className="btn take" disabled={disabled || tk.inUse} onClick={onPick}>{tk.inUse ? "In use" : "Use this take"}</button></div>
+      {tk.summary && <p className="small"><i>{tk.summary}</i></p>}
       <p className="small"><b>Casting:</b> {tk.casting}<br /><b>Ending:</b> {tk.ending}
         {tk.note && <><br /><b>Gives up:</b> {tk.note}</>}</p>
       <ol className="comic-take-panels">
@@ -310,10 +380,10 @@ function TakeCard({ tk, i, onPick, disabled }: { tk: Take; i: number; onPick: ()
 
 // ------------------------------------------------------------------ the canvas
 
-function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote, variants, clearVariants }: {
+function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote, variants, clearVariants, fitted, clearFitted }: {
   t: Transport; s: Strip; call: <T>(m: string, p: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void;
-  addJob: (j: Job) => void; running: (k: string) => boolean; renderLabel: string; setNote: (n: string) => void;
-  variants: VariantSet | null; clearVariants: () => void;
+  addJob: (j: Job, panel?: number) => void; running: (k: string, panel?: number) => boolean; renderLabel: (panel: number) => string; setNote: (n: string) => void;
+  variants: VariantSet | null; clearVariants: () => void; fitted: Fitted[]; clearFitted: () => void;
 }) {
   const [view, setView] = useState<"row" | "stack">(() => (localStorage.getItem(VIEW_KEY) as "row" | "stack") || "row");
   useEffect(() => localStorage.setItem(VIEW_KEY, view), [view]);
@@ -338,7 +408,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     return () => window.clearInterval(timer);
   }, [threads, loadComments]);
 
-  const boxes = (p: Panel) => boxesFor(p.key ? layout[p.key] : undefined, p.lines);
+  // Unplaced balloons start over their speakers by the cast order (option c's default).
+  const boxes = (p: Panel) => boxesFor(p.key ? layout[p.key] : undefined, p.lines, stagingSpots(p.cast), s.series.names);
   const record = (step: Step) => { setUndo(u => [...u, step]); setRedo([]); };
   // The layout as last set, for saves that finish after an await (a panel
   // getting its key): building on a render's stale copy dropped moves.
@@ -363,6 +434,22 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     void saveLayout(after);
     record({ label, undo: () => saveLayout(before), redo: () => saveLayout(after) });
   };
+  // A look at the art came back: every balloon goes over its speaker as
+  // found there; sound effects stay. One step, so Undo puts them back.
+  useEffect(() => {
+    if (!fitted.length) return;
+    clearFitted();
+    const said: string[] = [];
+    for (const f of fitted) {
+      const p = s.panels[f.panel];
+      if (!p?.key) continue;
+      const placed = autoPlace(p.lines, figureSpots(f.figures), s.series.names);
+      commitPanel(p.key, { balloons: placed.balloons, sfx: boxes(p).sfx }, `fit panel ${p.index + 1}'s balloons to art`);
+      said.push(`panel ${p.index + 1} (found ${f.figures.map(x => x.name).join(", ") || "nobody"})`);
+    }
+    if (said.length) setNote(`Balloons fitted to the art: ${said.join("; ")}. Undo puts them back.`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitted]);
   const setLine = async (panel: number, n: number, change: { text?: string; kind?: Kind; speaker?: string }) => {
     const ln = s.panels[panel].lines[n];
     const before = { text: ln.text, kind: ln.kind, speaker: ln.speaker };
@@ -563,7 +650,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         const r = await call<Job>("comment", { anchor: commentAt, text }); setCommentAt(null); if (r) void loadComments();
       }} />}
       {/* Keyed by the panel's name (every panel has one once a take is picked), so a card's drafts stay with its panel when panels move. */}
-      {s.panels.map(p => <PanelTools key={p.key || `at-${p.index}`} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render")} renderLabel={renderLabel}
+      {s.panels.map(p => <PanelTools key={p.key || `at-${p.index}`} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render", p.index)} renderLabel={renderLabel(p.index)} fitting={running("fit", p.index)}
         moving={moving} onMove={(to) => movePanel(p.index, to)} onDelete={() => deletePanel(p.index)}
         onComment={() => setCommentAt(`panel:${p.index}`)} onArea={() => setAreaMode(p.index)}
         onAdded={(ln, n) => record({ label: "add a line",
@@ -780,9 +867,9 @@ function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onA
   );
 }
 
-function PanelTools({ p, s, call, reload, addJob, rendering, renderLabel, onComment, onArea, onAdded, onMove, onDelete, moving }: {
-  p: Panel; s: Strip; call: <T>(m: string, q: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void; addJob: (j: Job) => void;
-  rendering: boolean; renderLabel: string; onComment: () => void; onArea: () => void; onAdded: (ln: { kind: Kind; speaker: string; text: string }, n: number) => void;
+function PanelTools({ p, s, call, reload, addJob, rendering, renderLabel, fitting, onComment, onArea, onAdded, onMove, onDelete, moving }: {
+  p: Panel; s: Strip; call: <T>(m: string, q: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void; addJob: (j: Job, panel?: number) => void;
+  rendering: boolean; renderLabel: string; fitting: boolean; onComment: () => void; onArea: () => void; onAdded: (ln: { kind: Kind; speaker: string; text: string }, n: number) => void;
   onMove: (to: number) => void; onDelete: () => void; moving: boolean;
 }) {
   const [note, setNote] = useState("");
@@ -810,7 +897,9 @@ function PanelTools({ p, s, call, reload, addJob, rendering, renderLabel, onComm
       </div>
       <div className="comic-row">
         <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note for this render only (optional)" aria-label={`Render note, panel ${p.index + 1}`} />
-        <button className="btn take" disabled={rendering} onClick={async () => { const j = await call<Job>("render", { panel: p.index, note, count: 2 }); if (j) addJob(j); }}>{rendering ? renderLabel : p.art ? "Render 2 more" : "Render 2"}</button>
+        <button className="btn take" disabled={rendering} onClick={async () => { const j = await call<Job>("render", { panel: p.index, note, count: 2 }); if (j) addJob(j, p.index); }}>{rendering ? renderLabel : p.art ? "Render 2 more" : "Render 2"}</button>
+        <span title={p.art ? "Look at the art and put each balloon over its speaker (about 10 s)" : "Pick art for this panel first"}>
+          <button className="btn" disabled={!p.art || fitting} onClick={async () => { const j = await call<Job>("fitArt", { panel: p.index }); if (j) addJob(j, p.index); }}>{fitting ? "Looking at the art…" : "Fit balloons to art"}</button></span>
       </div>
       {p.candidates.length > 0 && <div className="comic-cands">
         {p.candidates.map(c => <figure key={c.name} className={p.art?.endsWith(c.name) ? "on" : ""}>
@@ -988,7 +1077,7 @@ interface FoundVoice { voice_id: string; name: string; labels?: Record<string, s
 // or folded is a personal setting: localStorage "comic.fold.voices".
 function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
   const [open, setOpen] = useState(() => localStorage.getItem("comic.fold.voices") === "open");
-  const [got, setGot] = useState<{ characters: Character[]; sound: string; music: string[] } | null>(null);
+  const [got, setGot] = useState<{ characters: Character[]; sound: string; modes: Record<string, string>; tracks: { name: string; url: string }[]; stripMusic: string; music: string } | null>(null);
   const [picking, setPicking] = useState("");
   const [search, setSearch] = useState("");
   const [library, setLibrary] = useState(false);
@@ -996,7 +1085,12 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const load = useCallback(() => { t.request<typeof got>("voices", {}).then(setGot).catch(e => setErr((e as Error).message)); }, [t]);
+  const load = useCallback(() => { t.request<typeof got>("voices", { stem: s.stem }).then(setGot).catch(e => setErr((e as Error).message)); }, [t, s.stem]);
+  const save = async (method: string, params: Record<string, string>) => {
+    setErr("");
+    try { setGot(await t.request<typeof got>(method, { stem: s.stem, ...params })); } catch (e) { setErr((e as Error).message); }
+  };
+  const hasMusic = got ? got.sound === "voices+music" || got.sound === "music" : false;
   useEffect(load, [load]);
   const play = (url: string) => { audioRef.current?.pause(); audioRef.current = new Audio(url); void audioRef.current.play(); };
   const look = async () => {
@@ -1028,10 +1122,29 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
   return (
     <section className="comic-pubstatus" aria-label="Voices">
       <div className="comic-row">
-        <button className="linkish" onClick={toggle} aria-expanded={open}>{open ? "▾" : "▸"} <b>Voices</b></button>
-        <span className="muted small">{got ? `${voiced} of ${chars.length} characters have a voice · Short sound: ${got.sound}${got.music.length ? "" : " (no music folder yet)"}` : "…"}</span>
+        <button className="linkish" onClick={toggle} aria-expanded={open}>{open ? "▾" : "▸"} <b>Voices and music</b></button>
+        <span className="muted small">{got ? `${voiced} of ${chars.length} characters have a voice · this strip's Short: ${got.modes[got.sound] || got.sound}${hasMusic ? (got.music ? `, music "${got.music}"` : ", no music") : ""}` : "…"}</span>
       </div>
       {err && <div className="status small">{err}</div>}
+      {open && got && <div className="comic-music">
+        <div className="comic-row">
+          <label>Every Short in this series: <select value={got.sound} onChange={e => void save("setSound", { sound: e.target.value })}>
+            {Object.entries(got.modes).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+          </select></label>
+          {hasMusic && <label>This strip's music: <select value={got.stripMusic} onChange={e => void save("setStripMusic", { music: e.target.value })}>
+            <option value="">Its turn{got.stripMusic === "" && got.music ? ` (${got.music})` : ""}</option>
+            {got.tracks.map(tr => <option key={tr.name} value={tr.name}>{tr.name}</option>)}
+            <option value="none">No music</option>
+          </select></label>}
+        </div>
+        {hasMusic && <ul className="comic-tracks">{got.tracks.map(tr => <li key={tr.name} className="comic-row">
+          <button className="btn" disabled={!tr.url} onClick={() => play(tr.url)}>▶</button>
+          <span className={tr.name === got.music ? "on" : ""}>{tr.name}{tr.name === got.music ? " · this strip" : ""}</span>
+        </li>)}
+          {!got.tracks.length && <li className="muted small">No music beds yet: series.toml [youtube] music_dir names their folder.</li>}
+        </ul>}
+        <div className="muted small">Changing the voices or the music makes this strip's Short count as new; the status box then offers "Upload a new Short".</div>
+      </div>}
       {open && <ul className="comic-voices">
         {chars.map(c => <li key={c.key}>
           <div className="comic-row">

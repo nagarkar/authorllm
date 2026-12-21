@@ -253,8 +253,21 @@ def exchange_to_export(root: Path) -> None:
         check("the picked take is the strip: four panels",
               len(model["panels"]) == 4 and model["stripTitle"] == "Christ Is Risen"
               and model["number"] == "1", model)
-        check("the takes are gone and the post is set",
-              model["takes"] == [] and model["post"] == "Who prays for whom?", model["post"])
+        check("the takes stay, the picked one in use, and the post is set",
+              [t["inUse"] for t in model["takes"]] == [True, False]
+              and model["post"] == "Who prays for whom?", model["takes"])
+        _call(ws, "pickTake", stem=stem, take=2)
+        _call(ws, "pickTake", stem=stem, take=1)
+        model = _call(ws, "strip", stem=stem)
+        check("picking again moves the mark, never adds a second one",
+              [t["inUse"] for t in model["takes"]] == [True, False] and len(model["panels"]) == 4,
+              model["takes"])
+        _call(ws, "setTitle", stem=stem, title="Read On")
+        model = _call(ws, "strip", stem=stem)
+        check("renaming changes the heading and the strip, not the number",
+              model["title"] == "#1 · Read On" and model["stripTitle"] == "Read On"
+              and model["number"] == "1", model["title"])
+        _call(ws, "setTitle", stem=stem, title="Christ Is Risen")
         kinds = [ln["kind"] for p in model["panels"] for ln in p["lines"]]
         check("every line kind survives the pick", kinds == ["speech", "speech", "sfx", "thought", "caption", "shout"], kinds)
 
@@ -291,7 +304,26 @@ def exchange_to_export(root: Path) -> None:
         # Render: the note goes to this render only, the first candidate is embedded.
         job = _call(ws, "render", stem=stem, panel=0, note="the Padre looks surprised", count=2)
         check("a render job writes candidates", job["state"] == "done" and len(job["result"]["written"]) == 2, job)
-        check("the one-off note reaches the renderer", fake_render.notes[-1] == "the Padre looks surprised")
+        check("the renderer gets the staging from the cast order, then the one-off note",
+              fake_render.notes[-1].endswith("the Padre looks surprised")
+              and fake_render.notes[-1].startswith("From left to right in the picture: the "),
+              fake_render.notes[-1])
+        asked = []
+
+        def fake_look(question, images, schema):
+            asked.append((question, images, schema))
+            return {"figures": [{"name": "Padre", "head_x": 0.3, "head_y": 0.2, "mouth_x": 0.31,
+                                 "mouth_y": 1.4}]}
+        comic_page.LOOK = fake_look
+        try:
+            fit = _call(ws, "fitArt", stem=stem, panel=0)
+        finally:
+            comic_page.LOOK = None
+        check("Fit to art looks at the panel's art and returns each figure's head and mouth",
+              fit["state"] == "done" and fit["result"]["figures"]
+              == [{"name": "padre", "head_x": 0.3, "head_y": 0.2, "mouth_x": 0.31, "mouth_y": 1.0}]
+              and len(asked) == 1 and asked[0][1][0][:4] == b"\x89PNG"
+              and asked[0][2] is comic_page.FIGURES_SCHEMA and "padre" in asked[0][0], fit)
         check("the render job reports each image as it lands",
               job["progress"] == {"done": 2, "of": 2, "written": job["result"]["written"]}, job)
         polled = _call(ws, "jobs", ids=[job["id"]])[job["id"]]
@@ -376,7 +408,7 @@ def exchange_to_export(root: Path) -> None:
         _call(ws, "commentApply", id=r2["comment"])
         check("applying a rerender proposal renders the panel again with the note",
               len(_call(ws, "strip", stem=stem)["panels"][0]["candidates"]) == before + 2
-              and fake_render.notes[-1] == "wide shot, the stall in view")
+              and fake_render.notes[-1].endswith("wide shot, the stall in view"))
         r3 = _call(ws, "comment", stem=stem, anchor="panel:3", text="Does the ending land?",
                    thread=None)
         _call(ws, "comment", stem=stem, anchor="panel:3", text="And the shout?", thread=r3["comment"]) if engine.replies else None
@@ -619,7 +651,17 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                 check("the Voices card lists each cast character and the narrator, none voiced yet",
                       [c["key"] for c in v["characters"]] == ["herdsman", "mullah", "padre", "narrator"]
                       and not any(c["voiceId"] for c in v["characters"])
-                      and v["sound"] == "voices+music" and v["music"] == ["bed.mp3"], v)
+                      and v["sound"] == "voices+music" and v["music"] == "bed.mp3"
+                      and [t["name"] for t in v["tracks"]] == ["bed.mp3"], v)
+                off = _call(ws, "setStripMusic", stem=stem, music="none")
+                check("a strip can opt out of music, and back into its turn",
+                      off["music"] == "" and off["stripMusic"] == "none"
+                      and _call(ws, "setStripMusic", stem=stem, music="")["music"] == "bed.mp3", off)
+                only = _call(ws, "setSound", sound="voices")
+                check("the series' sound is written to series.toml; voices only has no music",
+                      only["sound"] == "voices" and only["music"] == ""
+                      and 'sound = "voices"' in (ms / "series.toml").read_text(), only)
+                _call(ws, "setSound", sound="voices+music")
                 check("finding voices searches the account by name and labels",
                       [x["voice_id"] for x in _call(ws, "findVoices", search="old")] == ["v-warm"])
                 try:
@@ -720,8 +762,9 @@ def every_draft_is_reviewed(root: Path) -> None:
               model["takes"])
         _call(ws, "pickTake", stem=stem, take=3)
         model = _call(ws, "strip", stem=stem)
-        check("a review rewrite can be picked like any take; the takes' review goes with them",
-              model["panels"][0]["lines"][0]["speaker"] == "MULLAH" and model["review"] == ""
+        check("a review rewrite can be picked like any take; the review that chose it stays",
+              model["panels"][0]["lines"][0]["speaker"] == "MULLAH"
+              and model["review"].startswith("verdict:") and model["takes"][2]["inUse"]
               and model["post"] == "Whose book?", model)
         job = _call(ws, "review", stem=stem)
         ctx, msg = engine.sent[-1]
@@ -734,7 +777,9 @@ def every_draft_is_reviewed(root: Path) -> None:
         _call(ws, "review", stem=stem)
         model = _call(ws, "strip", stem=stem)
         check("reviewing again replaces the last review's rewrites instead of stacking them",
-              [t["name"] for t in model["takes"]] == ["Take 1 · review: Spine"], model["takes"])
+              [(t["name"], t["inUse"]) for t in model["takes"]]
+              == [("Take 1", False), ("Take 2", False), ("Take 3 · review: Spine", True),
+                  ("Take 4 · review: Spine", False)], model["takes"])
         job = _call(ws, "review", stem=stem)
         check("with rewrites waiting, a review still reads the picked strip, not them",
               job["state"] == "done" and job["result"]["target"] == "strip"
@@ -746,7 +791,7 @@ def every_draft_is_reviewed(root: Path) -> None:
         _call(ws, "review", stem=stem)
         model = _call(ws, "strip", stem=stem)
         check("a rewrite with no panels is left out, and each kept rewrite keeps its own note",
-              len(model["takes"]) == 1 and model["takes"][0]["note"] == "only a little"
+              len(model["takes"]) == 4 and model["takes"][3]["note"] == "only a little"
               and "(gives up: only a little)" in model["review"], (model["takes"], model["review"]))
         path = ms / f"{stem}.md"
 
@@ -1009,6 +1054,21 @@ def every_image_render_is_traced(root: Path) -> None:
           and line["detail"]["image_prompt"] == "a bold ink panel", line)
 
 
+def summaries_are_written_with_their_content(root: Path) -> None:
+    text = comic_page.review_text({"summary": "Use Spine.", "verdict": "Fine.", "findings": [],
+                                   "recommendation": "Spine."}, [])
+    check("a review's summary is written in the same block as its verdict",
+          text.split("\n")[:2] == ["summary: Use Spine.", "verdict: Fine."], text)
+    take = {"summary": "The mullah stays silent.", "casting": "c", "ending": "e", "postText": "p",
+            "panels": [{"description": "d", "cast": ["herdsman"], "lines": []}]}
+    back = comic.parse_take(comic.take_body(take))
+    check("a take's summary is written with the take and read back",
+          back["summary"] == "The mullah stays silent." and back["inUse"] is False, back)
+    check("both replies ask for the summary, so it is never written later",
+          "summary" in comic_page.TAKES_SCHEMA["properties"]["takes"]["items"]["required"]
+          and "summary" in comic_page.REVIEW_SCHEMA["required"])
+
+
 def a_new_line_keeps_its_box_on_an_unplaced_panel(root: Path) -> None:
     ms = root / "unplaced"
     ms.mkdir()
@@ -1038,6 +1098,7 @@ def main() -> None:
                hidden_panels_stay_out_of_the_export,
                alt_text_reads_like_a_description, every_image_render_is_traced, a_flush_refreshes_the_days_spend,
                a_new_line_keeps_its_box_on_an_unplaced_panel,
+               summaries_are_written_with_their_content,
                server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)

@@ -42,6 +42,8 @@ each gives up. Say which you recommend and why. When the strip is already
 right, say so, propose at most one rewrite, and do not pad.
 
 Your reply is ONE JSON object:
+- "summary": one short sentence: your verdict and which take you recommend,
+  shown when the review is folded.
 - "verdict": two or three plain sentences.
 - "findings": a list of {"where", "text"}: "where" names the take and panel
   ("Take 2, panel 3", "panel 4", "all takes"), "text" is the finding in one
@@ -49,7 +51,7 @@ Your reply is ONE JSON object:
 - "recommendation": which take (or which of your rewrites) to use, and why,
   in two or three sentences.
 - "options": your rewrites, each {"name", "gives_up", "take"}; "take" has
-  the same shape as a drafted take ("title", "casting", "ending",
+  the same shape as a drafted take ("title", "summary", "casting", "ending",
   "postText", "panels", each panel {"description", "cast", "lines"}, each
   line {"kind", "speaker", "text"}), lines in ordinary sentence case,
   speakers in capitals, cast as lowercase ids.
