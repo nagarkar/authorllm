@@ -216,6 +216,12 @@ The strip editor's server side: `/api/comic` on the audiobook page.
 
 Never imports: gdocs.
 
+## `authorlm.comic_youtube`
+
+`authorlm/authorlm/comic_youtube.py`
+
+A published strip on YouTube: a Short made from the export, and a kit for the channel's Community post (YouTube's API cannot create those, so the author posts them by hand from the page).
+
 ## `authorlm.completion`
 
 `authorlm/authorlm/completion.py`

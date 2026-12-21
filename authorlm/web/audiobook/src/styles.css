@@ -846,3 +846,6 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-pubsteps li.waiting .mark { color: #b07a12; }
 .comic-pubsteps li.unknown .mark { color: #b23b3b; }
 .comic-pubsteps a { color: #8ab4ff; }
+.comic-kit-images { display: flex; gap: .5rem; margin: .5rem 0; flex-wrap: wrap; }
+.comic-kit-images img { width: 120px; height: 120px; object-fit: cover; border: 1px solid #ccc; border-radius: .25rem; background: #fff; }
+.comic-pubstatus textarea { width: 100%; }

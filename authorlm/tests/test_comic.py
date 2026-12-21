@@ -542,7 +542,8 @@ def edits_keep_the_strip_whole(root: Path) -> None:
         st = _call(ws, "publishStatus", stem=stem)
         check("before anything is sent, only the export is done and the site cannot be checked",
               states(st) == {"Exported": "done", "On GitHub": "waiting", "Merged": "waiting",
-                             "On the website": "unknown"}, st)
+                             "On the website": "unknown", "YouTube Short": "waiting",
+                             "Community post": "waiting"}, st)
         git = lambda *a: subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa: E731
                                         cwd=site, check=True, capture_output=True)
         dest = site / "public/comics/the-herdsman/001/row.png"
@@ -561,6 +562,46 @@ def edits_keep_the_strip_whole(root: Path) -> None:
         check("a branch holding another image says GitHub has an older version",
               states(st)["On GitHub"] == "waiting"
               and "older version" in next(x["text"] for x in st["steps"] if x["step"] == "On GitHub"), st)
+
+        # YouTube: the export's Short frames become a video, uploaded once per export.
+        import shutil as _sh
+        tall = "data:image/png;base64," + base64.b64encode(png(10, 18)).decode()
+        _call(ws, "export", stem=stem, images={"row": url, "stack": url, "panels": [url] * 4,
+                                               "short": [tall] * 4, "post": [url] * 4})
+        check("the export writes the Short frames and the post images",
+              len(list((ms / "_illustrations").glob(f"{stem}-export-short-*.png"))) == 4
+              and len(list((ms / "_illustrations").glob(f"{stem}-export-post-*.png"))) == 4)
+        kit = _call(ws, "communityKit", stem=stem)
+        check("the Community kit has the post images and the post text",
+              len(kit["images"]) == 4 and kit["posted"] is False and kit["text"], kit)
+        _call(ws, "communityPosted", stem=stem, posted=True)
+        check("marking the Community post records it for this export",
+              _call(ws, "communityKit", stem=stem)["current"] is True)
+        if _sh.which("ffmpeg"):
+            sent = []
+
+            def fake_upload(path, body, settings):
+                sent.append((Path(path).stat().st_size, body))
+                return f"vid{len(sent)}"
+            from authorlm import comic_youtube
+            comic_youtube.UPLOAD = fake_upload
+            try:
+                job = _call(ws, "youtubeShort", stem=stem)
+                again = _call(ws, "youtubeShort", stem=stem)
+                st = _call(ws, "publishStatus", stem=stem)
+            finally:
+                comic_youtube.UPLOAD = None
+            check("the Short is made and uploaded once, with the strip's title and #Shorts",
+                  job["state"] == "done" and job["result"]["id"] == "vid1" and len(sent) == 1
+                  and sent[0][0] > 1000 and "#Shorts" in sent[0][1]["snippet"]["description"]
+                  and sent[0][1]["status"]["privacyStatus"] == "public", (job, sent))
+            check("publishing the same export again does not upload a second Short",
+                  again["result"]["id"] == "vid1" and again["result"]["uploaded"] is False, again)
+            check("the status shows the Short and the Community post",
+                  {x["step"]: x["state"] for x in st["steps"]}.get("YouTube Short") == "done"
+                  and {x["step"]: x["state"] for x in st["steps"]}.get("Community post") == "done", st)
+        else:
+            print("  [skip] the Short needs ffmpeg")
     finally:
         comic_page.ENGINE_FACTORY = None
         comic_page.RENDER = None

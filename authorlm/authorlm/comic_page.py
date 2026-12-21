@@ -40,7 +40,11 @@ Methods:
     check {stem, final?}              -> findings
     export {stem, images}             -> the exported PNGs written, after the final check
     publish {stem, dryRun?}           -> the site PR (or its plan)
-    publishStatus {stem}              -> each publishing step checked now: GitHub, merged, site
+    publishStatus {stem}              -> each publishing step checked now: GitHub, merged, site,
+                                         the YouTube Short and the Community post
+    youtubeShort {stem, again?}       -> job: make the Short from the export and upload it
+    communityKit {stem}               -> the Community post's images, text and link
+    communityPosted {stem, posted}    -> mark the Community post as posted by hand (or not)
 
 The model turns (draft, comment) go through the engines layer with the
 comment engine (`para_comments.engine_choice`, default the claude
@@ -65,7 +69,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import api, comic, illus
+from . import api, comic, comic_youtube, illus
 from .db import ko_fields, now_iso
 
 ACTOR = "comic-page"
@@ -1008,13 +1012,17 @@ def export(manuscript: dict, stem: str, images: dict) -> dict:
     alt = comic.alt_text(data)
     items = [("row", images.get("row")), ("stack", images.get("stack"))]
     items += [(f"panel-{i + 1}", b) for i, b in enumerate(images.get("panels") or [])]
+    # The YouTube Short's tall frames and the Community post's images (comic_youtube).
+    items += [(f"short-{i + 1}", b) for i, b in enumerate(images.get("short") or [])]
+    items += [(f"post-{i + 1}", b) for i, b in enumerate(images.get("post") or [])]
     decoded = [(kind, _png(b64)) for kind, b64 in items if b64]
     # Every image is checked before anything on disk changes. Then a strip
     # re-picked with fewer panels must not leave the old extra panel
     # images behind for publish to pick up.
-    if any(k.startswith("panel-") for k, _ in decoded):
-        for old in directory.glob(f"{stem}-export-panel-*.png"):
-            old.unlink()
+    for numbered in ("panel", "short", "post"):
+        if any(k.startswith(f"{numbered}-") for k, _ in decoded):
+            for old in directory.glob(f"{stem}-export-{numbered}-*.png"):
+                old.unlink()
     for kind, png_bytes in decoded:
         blob = illus.image_with_metadata(png_bytes, {
             "authorlm:kind": f"comic-{kind.split('-')[0]}", "authorlm:strip": stem,
@@ -1248,7 +1256,106 @@ def publish_status(manuscript: dict, stem: str) -> dict:
                 step("On the website", "done", "Live, showing this export.", tgt["page"])
             else:
                 step("On the website", "waiting", "Live, but showing an older version.", tgt["page"])
+    state = comic_youtube.load_state(root, stem)
+    shots = comic_youtube.frames(root, stem, "short")
+    short = state.get("short") or {}
+    if not short.get("id"):
+        step("YouTube Short", "waiting", "Not uploaded yet: Publish uploads it.")
+    elif shots and short.get("export") != comic_youtube.export_id(shots):
+        step("YouTube Short", "waiting", "Uploaded, but from an older export.", short["url"])
+    else:
+        step("YouTube Short", "done", f"Uploaded ({short.get('seconds', '?')} s).", short["url"])
+    kit = community_kit(manuscript, stem)
+    if not kit["posted"]:
+        step("Community post", "waiting", "Post it by hand: the images and text are below.",
+             kit["postUrl"])
+    else:
+        step("Community post", "done" if kit["current"] else "waiting",
+             "Posted." if kit["current"] else "Posted, but from an older export.", kit["postUrl"])
     return {"checked": now_iso(), "steps": steps, **{k: tgt[k] for k in ("branch", "page")}}
+
+
+def _words_per_panel(data: dict) -> list[int]:
+    return [sum(len(ln.text.split()) for ln in p.lines) for p in comic.shown(data)]
+
+
+def youtube_short(manuscript: dict, stem: str, again: bool, workspace: str | None,
+                  inline: bool = False) -> dict:
+    """Make the strip's Short from its export and upload it (comic_youtube).
+    Once per export: a Short already made from this export is reported, not
+    uploaded again, unless `again`."""
+    root = _root(manuscript)
+    series = comic.load_series(root)
+    shots = comic_youtube.frames(root, stem, "short")
+    if not shots:
+        raise LookupError("export the strip again: it has no Short frames yet")
+    if exports_stale(root, stem):
+        raise ValueError("the strip changed after its export; export again, then publish")
+    data = _data(manuscript, stem)
+    words = _words_per_panel(data)
+    if len(words) != len(shots):
+        raise ValueError("export the strip again: its Short frames do not match its panels")
+    made_from = comic_youtube.export_id(shots)
+    state = comic_youtube.load_state(root, stem)
+    old = state.get("short") or {}
+    if old.get("id") and old.get("export") == made_from and not again:
+        return _job("youtube", lambda: {**old, "uploaded": False}, inline=True,
+                    detail={"stem": stem}, manuscript=manuscript, workspace=workspace)
+    tgt = _site_target(manuscript, stem)
+    title = (data["strip"] or {}).get("title") or data["title"]
+    post = data["post"]["body"] if data["post"] else ""
+    body = comic_youtube.short_body(series, title, tgt["number"], post, tgt["page"])
+    seconds = [comic_youtube.seconds_for(w) for w in words]
+
+    def work():
+        with tempfile.TemporaryDirectory(prefix="comic-short-") as folder:
+            video = Path(folder) / f"{stem}-short.mp4"
+            comic_youtube.make_video(shots, seconds, video)
+            vid = comic_youtube.upload(video, body, series.get("youtube") or {})
+        rec = {"id": vid, "url": f"https://www.youtube.com/shorts/{vid}", "export": made_from,
+               "uploaded_at": comic_youtube._now(), "seconds": round(sum(seconds), 1)}
+        fresh = comic_youtube.load_state(root, stem)
+        if old.get("id") and old.get("id") != vid:
+            fresh.setdefault("earlier_shorts", []).append(old)
+        fresh["short"] = rec
+        comic_youtube.save_state(root, stem, fresh)
+        return {**rec, "uploaded": True}
+    return _job("youtube", work, inline=inline, detail={"stem": stem, "again": again},
+                manuscript=manuscript, workspace=workspace)
+
+
+def community_posted(manuscript: dict, stem: str, posted: bool) -> dict:
+    """Mark the Community post as posted by hand (or not), for this export."""
+    root = _root(manuscript)
+    state = comic_youtube.load_state(root, stem)
+    imgs = comic_youtube.frames(root, stem, "post")
+    if posted:
+        state["community"] = {"posted_at": comic_youtube._now(),
+                              "export": comic_youtube.export_id(imgs) if imgs else ""}
+    else:
+        state.pop("community", None)
+    comic_youtube.save_state(root, stem, state)
+    return state.get("community") or {}
+
+
+def community_kit(manuscript: dict, stem: str) -> dict:
+    """What the author needs to post the strip on the channel's Community tab."""
+    root = _root(manuscript)
+    series = comic.load_series(root)
+    data = _data(manuscript, stem)
+    imgs = comic_youtube.frames(root, stem, "post")
+    try:
+        page = _site_target(manuscript, stem)["page"]
+    except ValueError:
+        page = ""
+    channel = str((series.get("youtube") or {}).get("channel_id") or "")
+    posted = comic_youtube.load_state(root, stem).get("community") or {}
+    return {"images": [_raw_url(manuscript, f"{illus.ILLUS_DIR}/{p.name}") for p in imgs],
+            "names": [p.name for p in imgs],
+            "text": comic_youtube.community_text(data["post"]["body"] if data["post"] else "", page),
+            "postUrl": f"https://www.youtube.com/channel/{channel}/posts" if channel else "",
+            "posted": bool(posted),
+            "current": bool(posted) and posted.get("export") == (comic_youtube.export_id(imgs) if imgs else "")}
 
 
 # ------------------------------------------------------------------ dispatch
@@ -1257,7 +1364,8 @@ METHODS = ("keyPanel", "series", "strip", "newStrip", "setExchange", "draft", "r
            "addLine", "deleteLine", "setPanel", "hidePanel", "movePanel", "deletePanel", "restorePanel",
            "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
-           "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus")
+           "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus",
+           "youtubeShort", "communityKit", "communityPosted")
 
 
 def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
@@ -1386,6 +1494,12 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
                                  final=bool(params.get("final")))
     if method == "export":
         return export(manuscript, stem, params.get("images") or {})
+    if method == "youtubeShort":
+        return youtube_short(manuscript, stem, bool(params.get("again")), workspace, inline=inline)
+    if method == "communityKit":
+        return community_kit(manuscript, stem)
+    if method == "communityPosted":
+        return community_posted(manuscript, stem, params.get("posted", True) is not False)
     if method == "publishStatus":
         return publish_status(manuscript, stem)
     if method == "publish":

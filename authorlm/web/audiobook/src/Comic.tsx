@@ -494,9 +494,10 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         <button className="btn" disabled={!undo.length || moving} onClick={doUndo} title={undo.length ? `Undo ${undo[undo.length - 1].label}` : ""}>Undo</button>
         <button className="btn" disabled={!redo.length || moving} onClick={doRedo} title={redo.length ? `Redo ${redo[redo.length - 1].label}` : ""}>Redo</button>
         <ExportButton t={t} s={s} L={L} boxes={boxes} finalChecks={finalChecks} reload={reload} setNote={setNote} />
-        <PublishButton t={t} s={s} setNote={setNote} onPublished={() => setPubTick(n => n + 1)} />
+        <PublishButton t={t} s={s} setNote={setNote} onPublished={() => setPubTick(n => n + 1)} addJob={addJob} />
       </div>
-      <PublishStatus t={t} stem={s.stem} tick={pubTick} />
+      <PublishStatus t={t} stem={s.stem} tick={pubTick} addJob={addJob} uploading={running("youtube")} />
+      <CommunityKit t={t} stem={s.stem} tick={pubTick} />
       {s.checks.length > 0 && <ul className="comic-checks" aria-label="Checks">
         {s.checks.map((f, i) => <li key={i} className={f.level}><b>{f.level === "stop" ? "Stops export" : "Check"}</b> · {f.where}: {f.text}</li>)}
       </ul>}
@@ -929,7 +930,33 @@ export async function renderExports(s: Strip, L: { dialogue: string; sfx: string
     return c;
   };
   const n = panels.length;
-  return { row: sheet(n, 1).toDataURL("image/png"), stack: sheet(1, n).toDataURL("image/png"), panels: panels.map(c => c.toDataURL("image/png")) };
+  const site = s.series.branding.site || "";
+  // The YouTube Short's frames (comic_youtube): 1080x1920, the series and
+  // strip title above, one panel in the middle, the site below.
+  const short = panels.map((pc, i) => {
+    const c = document.createElement("canvas"); c.width = 1080; c.height = 1920;
+    const x = c.getContext("2d")!; x.fillStyle = "#fff"; x.fillRect(0, 0, 1080, 1920);
+    x.fillStyle = "#000"; x.textAlign = "center"; x.textBaseline = "middle";
+    x.font = `64px "${L.sfx}", sans-serif`; x.fillText(s.series.series.title, 540, 190);
+    x.font = `700 46px "${L.dialogue}", sans-serif`;
+    x.fillText([s.number ? `#${s.number}` : "", s.stripTitle].filter(Boolean).join(" · "), 540, 280, 1000);
+    x.drawImage(pc, 0, 420, 1080, 1080);
+    x.font = `700 34px "${L.dialogue}", sans-serif`; x.fillStyle = "#555";
+    x.fillText(`${i + 1} / ${n}`, 540, 1570);
+    if (site) { x.fillStyle = "#000"; x.font = `700 40px "${L.dialogue}", sans-serif`; x.fillText(site, 540, 1680); }
+    return c;
+  });
+  // The Community post's images: square, a band on top naming the strip.
+  const post = panels.map((pc, i) => {
+    const c = document.createElement("canvas"); c.width = 1080; c.height = 1080;
+    const x = c.getContext("2d")!; x.fillStyle = "#fff"; x.fillRect(0, 0, 1080, 1080);
+    x.fillStyle = "#000"; x.textAlign = "left"; x.textBaseline = "middle"; x.font = `700 38px "${L.dialogue}", sans-serif`;
+    x.fillText(i === 0 ? title : `${s.series.series.title}${s.number ? ` #${s.number}` : ""} · ${i + 1}/${n}`, 42, 42, 996);
+    x.drawImage(pc, 42, 84, 996, 996);
+    return c;
+  });
+  const png = (c: HTMLCanvasElement) => c.toDataURL("image/png");
+  return { row: png(sheet(n, 1)), stack: png(sheet(1, n)), panels: panels.map(png), short: short.map(png), post: post.map(png) };
 }
 
 function ExportButton({ t, s, L, boxes, finalChecks, reload, setNote }: { t: Transport; s: Strip; L: { dialogue: string; sfx: string; upper: boolean }; boxes: (p: Panel) => PanelLayout; finalChecks: () => Promise<Finding[]>; reload: () => Promise<void> | void; setNote: (n: string) => void }) {
@@ -952,12 +979,38 @@ function ExportButton({ t, s, L, boxes, finalChecks, reload, setNote }: { t: Tra
   </>;
 }
 
+// The Community post, posted by hand: YouTube's API cannot create one.
+function CommunityKit({ t, stem, tick }: { t: Transport; stem: string; tick: number }) {
+  const [kit, setKit] = useState<{ images: string[]; names: string[]; text: string; postUrl: string; posted: boolean; current: boolean } | null>(null);
+  const [copied, setCopied] = useState(false);
+  const load = useCallback(() => { t.request<typeof kit>("communityKit", { stem }).then(setKit).catch(() => setKit(null)); }, [t, stem]);
+  useEffect(load, [load, tick]);
+  if (!kit || !kit.images.length) return null;
+  return (
+    <section className="comic-pubstatus" aria-label="Community post">
+      <div className="comic-row">
+        <b>YouTube Community post</b>
+        <span className="muted small">YouTube does not let programs post these, so this one is yours: save the images, copy the text, then post.</span>
+      </div>
+      <div className="comic-kit-images">{kit.images.map((u, i) => <a key={u} href={u} download={kit.names[i]} title="Save this image"><img src={u} alt={`post image ${i + 1}`} /></a>)}</div>
+      <textarea readOnly rows={4} value={kit.text} aria-label="Post text" />
+      <div className="comic-row">
+        <button className="btn" onClick={async () => { await navigator.clipboard.writeText(kit.text); setCopied(true); window.setTimeout(() => setCopied(false), 2000); }}>{copied ? "Copied" : "Copy the text"}</button>
+        {kit.images.map((u, i) => <a key={u} className="btn" href={u} download={kit.names[i]}>Image {i + 1}</a>)}
+        {kit.postUrl && <a className="btn take" href={kit.postUrl} target="_blank" rel="noreferrer">Open YouTube Posts</a>}
+        <button className="btn" onClick={async () => { await t.request("communityPosted", { stem, posted: !kit.posted }); load(); }}>
+          {kit.posted ? (kit.current ? "Posted ✓ (undo)" : "Posted an older version (undo)") : "I posted it"}</button>
+      </div>
+    </section>
+  );
+}
+
 interface PubStep { step: string; state: "done" | "waiting" | "unknown"; text: string; url: string; }
 
 // Where the published strip has got to (comic_page.publish_status), checked
 // when the strip opens, after each publish, and on Refresh. Nothing here is
 // kept: each look asks GitHub and the site again.
-function PublishStatus({ t, stem, tick }: { t: Transport; stem: string; tick: number }) {
+function PublishStatus({ t, stem, tick, addJob, uploading }: { t: Transport; stem: string; tick: number; addJob: (j: Job) => void; uploading: boolean }) {
   const [got, setGot] = useState<{ checked: string; steps: PubStep[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -966,7 +1019,8 @@ function PublishStatus({ t, stem, tick }: { t: Transport; stem: string; tick: nu
     try { setGot(await t.request<{ checked: string; steps: PubStep[] }>("publishStatus", { stem })); }
     catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }, [t, stem]);
-  useEffect(() => { void check(); }, [check, tick]);
+  // Again when a Short upload starts or ends.
+  useEffect(() => { void check(); }, [check, tick, uploading]);
   // After a publish, look again every 30 s for up to 15 minutes, until the
   // site shows it: its build takes a few minutes.
   useEffect(() => {
@@ -990,13 +1044,16 @@ function PublishStatus({ t, stem, tick }: { t: Transport; stem: string; tick: nu
       {got && <ol className="comic-pubsteps">
         {got.steps.map(st => <li key={st.step} className={st.state}>
           <span className="mark" aria-hidden>{mark[st.state]}</span> <b>{st.step}</b>: {st.text}
-          {st.url && <> <a href={st.url} target="_blank" rel="noreferrer">open</a></>}</li>)}
+          {st.url && <> <a href={st.url} target="_blank" rel="noreferrer">open</a></>}
+          {st.step === "YouTube Short" && st.state !== "done" && <> <button className="linkish small" disabled={uploading}
+            onClick={async () => { const j = await t.request<Job>("youtubeShort", { stem, again: st.text.includes("older") }).catch(e => { setErr((e as Error).message); return null; }); if (j) addJob(j); }}>
+            {uploading ? "uploading…" : st.text.includes("older") ? "Upload a new Short" : "Upload the Short"}</button></>}</li>)}
       </ol>}
     </section>
   );
 }
 
-function PublishButton({ t, s, setNote, onPublished }: { t: Transport; s: Strip; setNote: (n: string) => void; onPublished: () => void }) {
+function PublishButton({ t, s, setNote, onPublished, addJob }: { t: Transport; s: Strip; setNote: (n: string) => void; onPublished: () => void; addJob: (j: Job) => void }) {
   const [plan, setPlan] = useState<{ branch: string; files: string[]; repo: string; pr?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const run = async (dryRun: boolean) => {
@@ -1005,9 +1062,12 @@ function PublishButton({ t, s, setNote, onPublished }: { t: Transport; s: Strip;
       const r = await t.request<{ branch: string; files: string[]; repo: string; pr?: string; updated?: boolean; merged?: boolean; mergeError?: string; into?: string }>("publish", { stem: s.stem, dryRun });
       setPlan(r);
       if (r.pr) {
-        setNote(r.merged ? `Published: merged into ${r.into} (${r.pr}). The site shows it once its build finishes; the status below follows it.`
+        setNote(r.merged ? `Published: merged into ${r.into} (${r.pr}). The site shows it once its build finishes; the YouTube Short is being made and uploaded. The status below follows both.`
           : `Sent to GitHub (${r.pr}), but the merge did not go through: ${r.mergeError}`);
         onPublished();
+        // The Short goes out in the same step (comic_youtube); once per export.
+        const j = await t.request<{ id: string; state: string }>("youtubeShort", { stem: s.stem }).catch(e => { setNote(`The YouTube Short did not go: ${(e as Error).message}`); return null; });
+        if (j) addJob(j as unknown as Job);
       }
     }
     catch (e) { setNote(`Publish: ${(e as Error).message}`); } finally { setBusy(false); }
