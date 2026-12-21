@@ -42,6 +42,18 @@ Methods:
     check {stem, final?}              -> findings
     export {stem, images}             -> the exported PNGs written, after the final check
     publish {stem, dryRun?}           -> the site PR (or its plan)
+    publishStatus {stem}              -> each publishing step checked now: GitHub, merged, site,
+                                         the YouTube Short and the Community post
+    voices {stem?}                    -> the characters and their voices, the sound setting,
+                                         the music beds and the one this strip gets
+    setSound {sound}                  -> the series' Short sound: voices+music | voices | music | silent
+    setStripMusic {stem, music}       -> this strip's bed: "" (its turn), "none" or a track
+    findVoices {search, library?}     -> the account's voices, or the shared library's
+    setVoice {key, voiceId, voiceName, publicOwnerId?, speed?} -> write the cast.md row
+    hearLine {key, text}              -> the words in that voice (a few plan characters)
+    youtubeShort {stem, again?}       -> job: make the Short from the export and upload it
+    communityKit {stem}               -> the Community post's images, text and link
+    communityPosted {stem, posted}    -> mark the Community post as posted by hand (or not)
 
 The model turns (draft, comment) go through the engines layer with the
 comment engine (`para_comments.engine_choice`, default the claude
@@ -66,7 +78,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import api, comic, illus
+from . import api, comic, comic_voices, comic_youtube, illus
 from .db import ko_fields, now_iso
 
 ACTOR = "comic-page"
@@ -1076,13 +1088,17 @@ def export(manuscript: dict, stem: str, images: dict) -> dict:
     alt = comic.alt_text(data)
     items = [("row", images.get("row")), ("stack", images.get("stack"))]
     items += [(f"panel-{i + 1}", b) for i, b in enumerate(images.get("panels") or [])]
+    # The YouTube Short's tall frames and the Community post's images (comic_youtube).
+    items += [(f"short-{i + 1}", b) for i, b in enumerate(images.get("short") or [])]
+    items += [(f"post-{i + 1}", b) for i, b in enumerate(images.get("post") or [])]
     decoded = [(kind, _png(b64)) for kind, b64 in items if b64]
     # Every image is checked before anything on disk changes. Then a strip
     # re-picked with fewer panels must not leave the old extra panel
     # images behind for publish to pick up.
-    if any(k.startswith("panel-") for k, _ in decoded):
-        for old in directory.glob(f"{stem}-export-panel-*.png"):
-            old.unlink()
+    for numbered in ("panel", "short", "post"):
+        if any(k.startswith(f"{numbered}-") for k, _ in decoded):
+            for old in directory.glob(f"{stem}-export-{numbered}-*.png"):
+                old.unlink()
     for kind, png_bytes in decoded:
         blob = illus.image_with_metadata(png_bytes, {
             "authorlm:kind": f"comic-{kind.split('-')[0]}", "authorlm:strip": stem,
@@ -1113,7 +1129,15 @@ def exports_stale(root: Path, stem: str) -> bool:
 
 def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
     """Copy the exported strip into the site repo's comics collection on a
-    branch and open a PR. Never merges: merging deploys the public site."""
+    branch, open a PR and merge it, so the strip goes out in one step.
+    Pressing Publish is the approval (owner: "we've already approved the
+    actual sort of image ... or the full comic strip. So that's the main
+    part of the approval"): the strip itself was approved in the editor, and
+    sending it to the site is mechanical. Publish only runs on a fresh
+    export that passes the final checks, so what merges is what was
+    approved. The site deploys from `[publish] deploy_branch`; when `base`
+    is another branch, the merge lands there and the status says what is
+    left."""
     root = _root(manuscript)
     series = comic.load_series(root)
     pub = series.get("publish") or {}
@@ -1175,10 +1199,296 @@ def publish(manuscript: dict, stem: str, dry_run: bool = True) -> dict:
             ["gh", "pr", "create", "--head", branch, "--base", base_branch,
              "--title", f"{fm['series']} #{number}: {title}", "--body", body],
             cwd=work, check=True, capture_output=True, text=True).stdout.strip()
-        return {"dryRun": False, **plan, "pr": url, "updated": existing.returncode == 0}
+        merge = subprocess.run(["gh", "pr", "merge", url, "--merge", "--delete-branch"],
+                               cwd=repo, capture_output=True, text=True)
+        merge_error = "" if merge.returncode == 0 else \
+            " ".join((merge.stderr or merge.stdout).split())[-300:]
+        return {"dryRun": False, **plan, "pr": url, "updated": existing.returncode == 0,
+                "merged": not merge_error, "mergeError": merge_error, "into": base_branch}
     finally:
         subprocess.run(["git", "worktree", "remove", "--force", str(work)], cwd=repo,
                        capture_output=True)
+
+
+def _site_target(manuscript: dict, stem: str) -> dict:
+    """Where a strip goes on the site: the checkout, the PR branch, the
+    branch it merges into, the branch the site deploys from, and the paths
+    and public addresses of its page and row image."""
+    root = _root(manuscript)
+    pub = comic.load_series(root).get("publish") or {}
+    repo = Path(str(pub.get("site_repo") or "")).expanduser()
+    slug = str(pub.get("site_slug") or "").strip()
+    if not slug or not (repo / ".git").exists():
+        raise ValueError("series.toml [publish] needs site_repo (a git checkout) and site_slug")
+    data = _data(manuscript, stem)
+    number = int((data["strip"] or {}).get("number") or re.match(r"(\d+)", stem).group(1))
+    nnn = f"{number:03d}"
+    # [publish] page_url: the strip's public page, with {slug}, {nnn} and
+    # {number} filled in; without it the website step says it cannot check.
+    page = str(pub.get("page_url") or "").format(slug=slug, nnn=nnn, number=number)
+    origin = re.match(r"https?://[^/]+", page).group(0) if page.startswith("http") else ""
+    return {"repo": repo, "slug": slug, "nnn": nnn, "number": number,
+            "branch": f"comic/{slug}-{nnn}", "base": str(pub.get("base") or "main"),
+            # [publish] deploy_branch: the branch the site is built from (default main).
+            "deploy": str(pub.get("deploy_branch") or "main"),
+            "row_path": f"public/comics/{slug}/{nnn}/row.png",
+            "page": page, "image": f"{origin}/comics/{slug}/{nnn}/row.png" if origin else ""}
+
+
+def _blob(repo: Path, ref: str, path: str) -> str:
+    """The git object id of `path` at `ref`, '' when it is not there."""
+    got = subprocess.run(["git", "rev-parse", "--verify", "-q", f"{ref}:{path}"], cwd=repo,
+                         capture_output=True, text=True)
+    return got.stdout.strip() if got.returncode == 0 else ""
+
+
+def _fetch_url(url: str) -> tuple[int, bytes]:
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "authorlm"}),
+                                    timeout=15) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, b""
+
+
+def publish_status(manuscript: dict, stem: str) -> dict:
+    """Where a published strip has got to, checked now, step by step:
+    exported here; on GitHub (the PR branch, and whether it holds this
+    export); merged; in the branch the site deploys from; on the website.
+    Each step is "done", "waiting" (not yet), or "unknown" (the check
+    itself failed, with the reason). Reads only: it never merges or
+    pushes."""
+    root = _root(manuscript)
+    tgt = _site_target(manuscript, stem)
+    repo = tgt["repo"]
+    row = root / illus.ILLUS_DIR / f"{stem}-export-row.png"
+    steps: list[dict] = []
+
+    def step(name: str, state: str, text: str, url: str = "") -> None:
+        steps.append({"step": name, "state": state, "text": text, "url": url})
+
+    if not row.exists():
+        step("Exported", "waiting", "Not exported yet.")
+    elif exports_stale(root, stem):
+        step("Exported", "waiting", "The strip changed after its last export.")
+    else:
+        step("Exported", "done", "The exported images match the strip.")
+    mine = _git(repo, "hash-object", str(row)) if row.exists() else ""
+    try:
+        _git(repo, "fetch", "-q", "--prune", "origin")
+    except subprocess.CalledProcessError as e:
+        step("On GitHub", "unknown", f"Could not reach GitHub: {(e.stderr or '').strip()[:200]}")
+        return {"checked": now_iso(), "steps": steps, **{k: tgt[k] for k in ("branch", "page")}}
+    pr = subprocess.run(["gh", "pr", "view", tgt["branch"], "--json",
+                         "url,state,mergedAt,baseRefName"],
+                        cwd=repo, capture_output=True, text=True)
+    info = json.loads(pr.stdout) if pr.returncode == 0 and pr.stdout.strip() else {}
+    url = info.get("url", "")
+    on_branch = _blob(repo, f"origin/{tgt['branch']}", tgt["row_path"])
+    if not info and not on_branch:
+        step("On GitHub", "waiting", "Not sent yet: press Publish.")
+    elif on_branch and on_branch != mine:
+        step("On GitHub", "waiting", "GitHub has an older version: press Publish to send this one.", url)
+    else:
+        step("On GitHub", "done", f"Sent, in pull request {url.rsplit('/', 1)[-1]}." if url
+             else "Sent.", url)
+    state = info.get("state", "")
+    if state == "MERGED":
+        step("Merged", "done", f"Merged into {info.get('baseRefName') or tgt['base']}.", url)
+    elif state == "CLOSED":
+        step("Merged", "waiting", "The pull request was closed without merging.", url)
+    else:
+        step("Merged", "waiting", "Not merged yet: press Publish to send and merge it.", url)
+    if tgt["base"] != tgt["deploy"]:
+        live = _blob(repo, f"origin/{tgt['deploy']}", tgt["row_path"])
+        # The pull request that carries the base branch into the deploy branch, if one is open.
+        carry = subprocess.run(["gh", "pr", "list", "--head", tgt["base"], "--base", tgt["deploy"],
+                                "--state", "all", "--json", "url", "-q", ".[0].url"],
+                               cwd=repo, capture_output=True, text=True)
+        step(f"In {tgt['deploy']}", "done" if live and live == mine else "waiting",
+             f"In {tgt['deploy']}, which the site is built from." if live == mine and live else
+             (f"{tgt['deploy']} has an older version." if live else
+              f"Not in {tgt['deploy']} yet: the site is built from {tgt['deploy']}, and "
+              f"{tgt['base']} has to be merged into it as well."),
+             carry.stdout.strip() if carry.returncode == 0 else "")
+    if not tgt["page"]:
+        step("On the website", "unknown", "Set [publish] page_url in series.toml to check the site.")
+    else:
+        try:
+            code, _ = _fetch_url(tgt["page"])
+            img_code, img = _fetch_url(tgt["image"]) if code == 200 else (0, b"")
+        except Exception as e:  # noqa: BLE001 - the step says why
+            step("On the website", "unknown", f"Could not reach the site: {e}", tgt["page"])
+        else:
+            import hashlib
+            same = img_code == 200 and row.exists() and \
+                hashlib.sha1(b"blob %d\0" % len(img) + img).hexdigest() == mine
+            if code != 200:
+                step("On the website", "waiting", f"Not on the site yet (the page answers {code}).",
+                     tgt["page"])
+            elif same:
+                step("On the website", "done", "Live, showing this export.", tgt["page"])
+            else:
+                step("On the website", "waiting", "Live, but showing an older version.", tgt["page"])
+    state = comic_youtube.load_state(root, stem)
+    shots = comic_youtube.frames(root, stem, "short")
+    short = state.get("short") or {}
+    if not short.get("id"):
+        step("YouTube Short", "waiting", "Not uploaded yet: Publish uploads it.")
+    elif shots and short.get("export") != _short_id(manuscript, stem, shots):
+        step("YouTube Short", "waiting", "Uploaded, but from an older export or other voices.",
+             short["url"])
+    else:
+        step("YouTube Short", "done", f"Uploaded ({short.get('seconds', '?')} s).", short["url"])
+    kit = community_kit(manuscript, stem)
+    if not kit["posted"]:
+        step("Community post", "waiting", "Post it by hand: the images and text are below.",
+             kit["postUrl"])
+    else:
+        step("Community post", "done" if kit["current"] else "waiting",
+             "Posted." if kit["current"] else "Posted, but from an older export.", kit["postUrl"])
+    return {"checked": now_iso(), "steps": steps, **{k: tgt[k] for k in ("branch", "page")}}
+
+
+def _short_id(manuscript: dict, stem: str, shots: list) -> str:
+    root = _root(manuscript)
+    try:
+        number = _site_target(manuscript, stem)["number"]
+        sound = comic_voices.sound_id(root, comic.load_series(root), _data(manuscript, stem), number,
+                                      stem)
+    except (ValueError, LookupError):
+        sound = ""
+    return comic_youtube.export_id(shots) + sound
+
+
+def voices(manuscript: dict, stem: str = "") -> dict:
+    """The series' characters and the voice each speaks in, the Short's
+    sound setting, the music beds, and the one this strip's Short gets."""
+    root = _root(manuscript)
+    series = comic.load_series(root)
+    chars = comic_voices.characters(root)
+    for c in chars:
+        c["plateUrl"] = _raw_url(manuscript, f"{illus.ILLUS_DIR}/{c['plate']}") if c["plate"] else ""
+    try:
+        number = _site_target(manuscript, stem)["number"] if stem else 1
+    except ValueError:
+        number = 1
+    use = comic_voices.music_track(root, series, number, stem)
+    return {"characters": chars, "sound": comic_voices.sound_mode(series),
+            "modes": comic_voices.MODES,
+            "tracks": [{"name": p.name, "url": _raw_url(manuscript, str(p.relative_to(root)))
+                        if p.is_relative_to(root) else ""}
+                       for p in comic_voices.tracks(root, series)],
+            "stripMusic": comic_voices.strip_music(root, stem), "music": use.name if use else ""}
+
+
+def find_voices(search: str, library: bool) -> list[dict]:
+    return comic_voices.find_voices(search, library)
+
+
+def set_voice(manuscript: dict, params: dict) -> dict:
+    return comic_voices.set_voice(_root(manuscript), str(params["key"]), str(params["voiceId"]),
+                                  str(params.get("voiceName") or ""),
+                                  str(params.get("publicOwnerId") or ""),
+                                  float(params.get("speed") or 1.0))
+
+
+def hear_line(manuscript: dict, key: str, text: str) -> dict:
+    """The words in the character's voice: a URL the page plays."""
+    root = _root(manuscript)
+    path = comic_voices.speak(root, key, text.strip()[:400])
+    return {"url": _raw_url(manuscript, str(path.relative_to(root)))}
+
+
+def _words_per_panel(data: dict) -> list[int]:
+    return [sum(len(ln.text.split()) for ln in p.lines) for p in comic.shown(data)]
+
+
+def youtube_short(manuscript: dict, stem: str, again: bool, workspace: str | None,
+                  inline: bool = False) -> dict:
+    """Make the strip's Short from its export and upload it (comic_youtube).
+    Once per export: a Short already made from this export is reported, not
+    uploaded again, unless `again`."""
+    root = _root(manuscript)
+    series = comic.load_series(root)
+    shots = comic_youtube.frames(root, stem, "short")
+    if not shots:
+        raise LookupError("export the strip again: it has no Short frames yet")
+    if exports_stale(root, stem):
+        raise ValueError("the strip changed after its export; export again, then publish")
+    data = _data(manuscript, stem)
+    words = _words_per_panel(data)
+    if len(words) != len(shots):
+        raise ValueError("export the strip again: its Short frames do not match its panels")
+    tgt = _site_target(manuscript, stem)
+    made_from = comic_youtube.export_id(shots) + comic_voices.sound_id(root, series, data, tgt["number"], stem)
+    state = comic_youtube.load_state(root, stem)
+    old = state.get("short") or {}
+    if old.get("id") and old.get("export") == made_from and not again:
+        return _job("youtube", lambda: {**old, "uploaded": False}, inline=True,
+                    detail={"stem": stem}, manuscript=manuscript, workspace=workspace)
+    if comic_voices.sound_mode(series) in ("voices+music", "voices"):
+        missing = comic_voices.missing_voices(root, series, data)
+        if missing:
+            raise LookupError(f"pick a voice for {', '.join(missing)} in the Voices card first")
+    title = (data["strip"] or {}).get("title") or data["title"]
+    post = data["post"]["body"] if data["post"] else ""
+    body = comic_youtube.short_body(series, title, tgt["number"], post, tgt["page"])
+    seconds = [comic_youtube.seconds_for(w) for w in words]
+
+    def work():
+        with tempfile.TemporaryDirectory(prefix="comic-short-") as folder:
+            video = Path(folder) / f"{stem}-short.mp4"
+            sound, held, what = comic_voices.soundtrack(root, series, data, tgt["number"],
+                                                        seconds, Path(folder), stem)
+            comic_youtube.make_video(shots, held, video, sound)
+            vid = comic_youtube.upload(video, body, series.get("youtube") or {})
+        rec = {"id": vid, "url": f"https://www.youtube.com/shorts/{vid}", "export": made_from,
+               "uploaded_at": comic_youtube._now(), "seconds": round(sum(held), 1), "sound": what}
+        fresh = comic_youtube.load_state(root, stem)
+        if old.get("id") and old.get("id") != vid:
+            fresh.setdefault("earlier_shorts", []).append(old)
+        fresh["short"] = rec
+        comic_youtube.save_state(root, stem, fresh)
+        return {**rec, "uploaded": True}
+    return _job("youtube", work, inline=inline, detail={"stem": stem, "again": again},
+                manuscript=manuscript, workspace=workspace)
+
+
+def community_posted(manuscript: dict, stem: str, posted: bool) -> dict:
+    """Mark the Community post as posted by hand (or not), for this export."""
+    root = _root(manuscript)
+    state = comic_youtube.load_state(root, stem)
+    imgs = comic_youtube.frames(root, stem, "post")
+    if posted:
+        state["community"] = {"posted_at": comic_youtube._now(),
+                              "export": comic_youtube.export_id(imgs) if imgs else ""}
+    else:
+        state.pop("community", None)
+    comic_youtube.save_state(root, stem, state)
+    return state.get("community") or {}
+
+
+def community_kit(manuscript: dict, stem: str) -> dict:
+    """What the author needs to post the strip on the channel's Community tab."""
+    root = _root(manuscript)
+    series = comic.load_series(root)
+    data = _data(manuscript, stem)
+    imgs = comic_youtube.frames(root, stem, "post")
+    try:
+        page = _site_target(manuscript, stem)["page"]
+    except ValueError:
+        page = ""
+    channel = str((series.get("youtube") or {}).get("channel_id") or "")
+    posted = comic_youtube.load_state(root, stem).get("community") or {}
+    return {"images": [_raw_url(manuscript, f"{illus.ILLUS_DIR}/{p.name}") for p in imgs],
+            "names": [p.name for p in imgs],
+            "text": comic_youtube.community_text(data["post"]["body"] if data["post"] else "", page),
+            "postUrl": f"https://www.youtube.com/channel/{channel}/posts" if channel else "",
+            "posted": bool(posted),
+            "current": bool(posted) and posted.get("export") == (comic_youtube.export_id(imgs) if imgs else "")}
 
 
 # ------------------------------------------------------------------ dispatch
@@ -1187,7 +1497,9 @@ METHODS = ("keyPanel", "series", "strip", "newStrip", "setTitle", "fitArt", "set
            "addLine", "deleteLine", "setPanel", "hidePanel", "movePanel", "deletePanel", "restorePanel",
            "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
-           "commentApply", "commentDismiss", "check", "export", "publish")
+           "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus",
+           "youtubeShort", "communityKit", "communityPosted", "voices", "setSound", "setStripMusic", "findVoices",
+           "setVoice", "hearLine")
 
 
 def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
@@ -1321,6 +1633,28 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
                                  final=bool(params.get("final")))
     if method == "export":
         return export(manuscript, stem, params.get("images") or {})
+    if method == "voices":
+        return voices(manuscript, stem)
+    if method == "setSound":
+        comic_voices.set_sound_mode(root, str(params["sound"]))
+        return voices(manuscript, stem)
+    if method == "setStripMusic":
+        comic_voices.set_strip_music(root, stem, str(params.get("music") or ""))
+        return voices(manuscript, stem)
+    if method == "findVoices":
+        return find_voices(str(params.get("search") or ""), bool(params.get("library")))
+    if method == "setVoice":
+        return set_voice(manuscript, params)
+    if method == "hearLine":
+        return hear_line(manuscript, str(params["key"]), str(params["text"]))
+    if method == "youtubeShort":
+        return youtube_short(manuscript, stem, bool(params.get("again")), workspace, inline=inline)
+    if method == "communityKit":
+        return community_kit(manuscript, stem)
+    if method == "communityPosted":
+        return community_posted(manuscript, stem, params.get("posted", True) is not False)
+    if method == "publishStatus":
+        return publish_status(manuscript, stem)
     if method == "publish":
         return publish(manuscript, stem, dry_run=params.get("dryRun", True) is not False)
     raise ValueError(method)

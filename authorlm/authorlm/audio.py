@@ -1717,6 +1717,14 @@ class ElevenLabs:
         except (urllib.error.URLError, TimeoutError) as err:
             raise AudioError(f"the voice's sample did not download: {err}") from None
 
+    def add_library_voice(self, public_owner_id: str, voice_id: str, name: str) -> str:
+        """Add a shared-library voice to the account (free) and return the
+        id the account knows it by: the API reads only the account's voices."""
+        data, _h = self._request(
+            "POST", "/voices/add/" + urllib.parse.quote(public_owner_id, safe="") + "/"
+                    + urllib.parse.quote(voice_id, safe=""), {"new_name": name})
+        return str(data.get("voice_id") or voice_id)
+
     def library_voices(self, search: str, page_size: int = 20) -> list[dict]:
         q = urllib.parse.urlencode({"search": search, "page_size": page_size})
         data, _h = self._request("GET", f"/shared-voices?{q}")
