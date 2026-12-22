@@ -53,6 +53,7 @@ Methods:
     setVoice {key, voiceId, voiceName, publicOwnerId?, speed?} -> write the cast.md row
     hearLine {key, text}              -> the words in that voice (a few plan characters)
     shortPreview {stem}               -> job: the Short as it would be uploaded, nothing sent
+    previewNow {stem}                 -> the preview made from the strip as it is, if there is one
     voiceSample {url}                 -> ElevenLabs' free sample of a voice, served from here
     youtubeShort {stem, again?}       -> job: make the Short from the export and upload it
     communityKit {stem}               -> the Community post's images, text and link
@@ -1459,6 +1460,22 @@ def _make_short(k: dict, stem: str) -> tuple[Path, dict]:
     return out, json.loads(info.read_text(encoding="utf-8"))
 
 
+def preview_now(manuscript: dict, stem: str) -> dict:
+    """The strip's preview if one is made from the strip as it is now
+    ({"current": true, url, seconds, sound}), else {"current": false, "why"}.
+    Nothing is made or paid for."""
+    try:
+        k = _short_parts(manuscript, stem)
+    except (LookupError, ValueError) as err:
+        return {"current": False, "why": str(err)}
+    path = _preview_path(k["root"], stem, k["made_from"])
+    info = path.with_suffix(".json")
+    if not (path.exists() and info.exists()):
+        return {"current": False, "why": ""}
+    return {"current": True, "url": _raw_url(manuscript, str(path.relative_to(k["root"]))),
+            **json.loads(info.read_text(encoding="utf-8"))}
+
+
 def short_preview(manuscript: dict, stem: str, workspace: str | None, inline: bool = False) -> dict:
     """Job: the Short as it would be uploaded, to watch on the page first.
     Nothing goes to YouTube; the voices are paid for here, once."""
@@ -1543,7 +1560,7 @@ METHODS = ("keyPanel", "series", "strip", "newStrip", "setTitle", "fitArt", "set
            "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus",
-           "youtubeShort", "shortPreview", "communityKit", "communityPosted", "voices", "setSound", "setStripMusic", "findVoices",
+           "youtubeShort", "shortPreview", "previewNow", "communityKit", "communityPosted", "voices", "setSound", "setStripMusic", "findVoices",
            "setVoice", "hearLine", "voiceSample")
 
 
@@ -1702,6 +1719,8 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         return {"url": _raw_url(manuscript, str(path.relative_to(root)))}
     if method == "hearLine":
         return hear_line(manuscript, str(params["key"]), str(params["text"]))
+    if method == "previewNow":
+        return preview_now(manuscript, stem)
     if method == "shortPreview":
         return short_preview(manuscript, stem, workspace, inline=inline)
     if method == "youtubeShort":

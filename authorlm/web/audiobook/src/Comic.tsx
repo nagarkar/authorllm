@@ -1278,7 +1278,7 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
           </div>}
         </li>)}
       </ul>
-      <ShortPreview t={t} s={s} />
+      <ShortPreview t={t} s={s} change={got ? `${got.sound}|${got.music}|${chars.map(c => c.voiceId).join(",")}` : ""} />
       {/* Last in the card, pinned to the screen's bottom while the card scrolls by. */}
       {player.el}
     </section>
@@ -1288,12 +1288,21 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
 // The Short exactly as Upload would send it (shortPreview): the strip's
 // conversation in its voices, the music, the frames. Nothing goes to YouTube;
 // the video is kept, and Upload sends this same file while nothing changed.
-function ShortPreview({ t, s }: { t: Transport; s: Strip }) {
+function ShortPreview({ t, s, change }: { t: Transport; s: Strip; change: string }) {
   const audioEpoch = useAudioEpoch();
   const [got, setGot] = useState<{ url: string; seconds: number; sound: string } | null>(null);
   const [err, setErr] = useState("");
+  // Whether the preview shown is made from the strip as it is now: asked
+  // when the tab opens, so a made preview shows at once and the button
+  // waits until a line, voice or the music changes.
+  const [current, setCurrent] = useState(false);
+  useEffect(() => {
+    t.request<{ current: boolean; url?: string; seconds?: number; sound?: string }>("previewNow", { stem: s.stem })
+      .then(r => { setCurrent(r.current); setGot(r.current ? { url: r.url!, seconds: r.seconds!, sound: r.sound! } : null); })
+      .catch(() => setCurrent(false));
+  }, [t, s.stem, s.exportsStale, change]);
   const { add, running } = useJobs(t, j => {
-    if (j.state === "done") setGot(j.result as typeof got); else setErr(`The preview did not come: ${j.error}`);
+    if (j.state === "done") { setGot(j.result as typeof got); setCurrent(true); } else setErr(`The preview did not come: ${j.error}`);
   });
   const make = async () => {
     setErr(""); setGot(null);
@@ -1306,9 +1315,9 @@ function ShortPreview({ t, s }: { t: Transport; s: Strip }) {
     <div className="comic-preview">
       <div className="comic-row">
         <b>The Short, before it goes out</b>
-        <button className="btn take" disabled={busy || !!why} onClick={make}>{busy ? "Making it… (the voices take a moment)" : got ? "Make it again" : "Make the Short to watch"}</button>
+        <button className="btn take" disabled={busy || !!why || current} onClick={make}>{busy ? "Making it… (the voices take a moment)" : current ? "Up to date" : got ? "Make it again" : "Make the Short to watch"}</button>
       </div>
-      <div className="muted small">{why || "The whole conversation in these voices, with the music and the pictures, as Upload would send it. Nothing goes to YouTube. A changed line or voice is voiced again (a few hundred ElevenLabs characters); otherwise it is ready at once."}</div>
+      <div className="muted small">{why || (current ? "This is the Short as the strip is now; Upload sends this video. Change a line, a voice or the music and it can be made again." : null) || "The whole conversation in these voices, with the music and the pictures, as Upload would send it. Nothing goes to YouTube. A changed line or voice is voiced again (a few hundred ElevenLabs characters); otherwise it is ready at once."}</div>
       {err && <div className="status small">{err}</div>}
       {got && <>
         <video key={audioEpoch} className="comic-preview-video" src={got.url} controls playsInline />
