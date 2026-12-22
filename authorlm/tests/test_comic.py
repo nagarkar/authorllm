@@ -512,6 +512,20 @@ def edits_keep_the_strip_whole(root: Path) -> None:
         check("undoing the delete puts the line back where it was, with its box",
               model["panels"][0]["lines"][0]["text"] == "May God soften your heart, friend."
               and [b["x"] for b in lay] == [0.1, 0.6], (model["panels"][0]["lines"], lay))
+        before = [ln["text"] for ln in _call(ws, "strip", stem=stem)["panels"][0]["lines"]]
+        _call(ws, "moveLine", stem=stem, panel=0, n=1, to=0)
+        model = _call(ws, "strip", stem=stem)
+        lay = {b["n"]: b["x"] for b in model["layout"]["panels"][key]["balloons"]}
+        check("saying a line earlier moves it up the script, and its balloon keeps its box",
+              [ln["text"] for ln in model["panels"][0]["lines"]] == [before[1], before[0]]
+              and lay == {0: 0.6, 1: 0.1}, (model["panels"][0]["lines"], lay))
+        from authorlm import comic_voices as _voices
+        panel = next(p for p in comic.shown(comic.parse_strip((ms / f"{stem}.md").read_text(encoding="utf-8"))))
+        check("the voices follow the new order",
+              [w for _, w in _voices.spoken_lines({}, panel)] == [before[1], before[0]])
+        _call(ws, "moveLine", stem=stem, panel=0, n=0, to=1)
+        lay = {b["n"]: b["x"] for b in _call(ws, "strip", stem=stem)["layout"]["panels"][key]["balloons"]}
+        check("saying it later again puts both back", lay == {0: 0.1, 1: 0.6}, lay)
         _call(ws, "setLine", stem=stem, panel=0, n=1, kind="sfx")
         lay = _call(ws, "strip", stem=stem)["layout"]["panels"][key]
         check("a line that becomes a sound effect keeps its place",
