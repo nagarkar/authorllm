@@ -628,6 +628,7 @@ def edits_keep_the_strip_whole(root: Path) -> None:
 
             def fake_upload(path, body, settings):
                 sent.append((Path(path).stat().st_size, body))
+                uploaded_paths.append(str(path))
                 return f"vid{len(sent)}"
             from authorlm import comic_voices, comic_youtube
             import subprocess as _sp
@@ -641,6 +642,7 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                 fh.write('\n[youtube]\nmusic_dir = "music"\n')
             spoken = []
             talks = []
+            uploaded_paths = []
             fetched = []
 
             class FakeEleven:
@@ -721,7 +723,13 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                     check("a sample from anywhere but ElevenLabs is not fetched", False)
                 except ValueError:
                     check("a sample from anywhere but ElevenLabs is not fetched", fetched == [url])
+                pv = _call(ws, "shortPreview", stem=stem)
+                talks_after_preview = len(talks)
                 job = _call(ws, "youtubeShort", stem=stem)
+                check("the preview is the video that is uploaded, its voices paid for once",
+                      pv["state"] == "done" and pv["result"]["url"].startswith("/raw/")
+                      and Path(uploaded_paths[0]).name == Path(pv["result"]["url"]).name
+                      and len(talks) == talks_after_preview, (pv, uploaded_paths, talks))
                 again = _call(ws, "youtubeShort", stem=stem)
                 st = _call(ws, "publishStatus", stem=stem)
                 model = _call(ws, "strip", stem=stem)
