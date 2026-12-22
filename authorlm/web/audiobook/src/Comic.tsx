@@ -92,7 +92,12 @@ export function Comic({ transport: t, manuscript, stem, onStem }: { transport: T
   useEffect(() => { void loadInfo(); }, [loadInfo, manuscript]);
   if (error) return <div className="status bad">{error}</div>;
   if (!info) return <div className="boot">Opening the series…</div>;
-  if (stem) return <StripEditor key={stem} t={t} stem={stem} info={info} onBack={() => { onStem(""); void loadInfo(); }} />;
+  // The open strip and its tab live in the URL (#<ms>/comic:<stem>[/<tab>]):
+  // they name what is being looked at, so a reload or a shared link opens there.
+  const [open, tabName = "strip"] = stem.split("/");
+  const tab = (STRIP_TABS.some(x => x[0] === tabName) ? tabName : "strip") as StripTab;
+  if (open) return <StripEditor key={open} t={t} stem={open} tab={tab} onTab={x => onStem(x === "strip" ? open : `${open}/${x}`)}
+    info={info} onBack={() => { onStem(""); void loadInfo(); }} />;
   return <SeriesHome t={t} info={info} onOpen={onStem} reload={loadInfo} />;
 }
 
@@ -220,7 +225,11 @@ interface Fitted { panel: number; figures: { name: string; head_x: number; head_
 
 // ------------------------------------------------------------------ strip
 
-function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; info: SeriesInfo; onBack: () => void }) {
+type StripTab = "strip" | "voices" | "publish";
+// One tab per job on a strip: making it, its sound for the Short, publishing it.
+const STRIP_TABS: [StripTab, string][] = [["strip", "Strip"], ["voices", "Voices and music"], ["publish", "Publish"]];
+
+function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem: string; tab: StripTab; onTab: (x: StripTab) => void; info: SeriesInfo; onBack: () => void }) {
   const [s, setS] = useState<Strip | null>(null);
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
@@ -262,6 +271,13 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
       </div>
       {err && <div className="status bad" role="alert">{err} <button className="linkish" onClick={() => setErr("")}>dismiss</button></div>}
       {note && <div className="status" role="status">{note} <button className="linkish" onClick={() => setNote("")}>dismiss</button></div>}
+      <div className="nar-tabs comic-tabs" role="tablist" aria-label="Strip">
+        {STRIP_TABS.map(([k, name]) => <button key={k} role="tab" aria-selected={tab === k} className={`pill${tab === k ? " on" : ""}`} onClick={() => onTab(k)}>{name}</button>)}
+      </div>
+      {tab === "voices" && <VoicesCard t={t} s={s} />}
+      {tab === "publish" && <PublishTab t={t} s={s} setNote={setNote} addJob={add} uploading={running("youtube")} goStrip={() => onTab("strip")} />}
+      {/* Kept mounted while another tab shows: its undo history lives here. */}
+      <div hidden={tab !== "strip"}>
       <ExchangeBox s={s} call={call} reload={load} />
       {(s.review || s.panels.length > 0 || s.takes.length > 0) && <ReviewCard s={s} busy={busy}
         onReview={async () => { const j = await call<Job>("review", { target: s.panels.length ? "strip" : "takes" }); if (j) add(j); }} />}
@@ -270,8 +286,23 @@ function StripEditor({ t, stem, info, onBack }: { t: Transport; stem: string; in
         onPick={async (i) => { await call("pickTake", { take: i + 1 }); await load(); }} />}
       {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={(panel: number) => label("render", "Rendering", panel)} setNote={setNote}
         variants={variants} clearVariants={() => setVariants(null)} fitted={fitted} clearFitted={() => setFitted([])} />}
+      </div>
     </div>
   );
+}
+
+// Publishing in one place: the button, where it has got to, and the
+// Community post kit. The export itself stays on the Strip tab, beside the art.
+function PublishTab({ t, s, setNote, addJob, uploading, goStrip }: { t: Transport; s: Strip; setNote: (n: string) => void; addJob: (j: Job) => void; uploading: boolean; goStrip: () => void }) {
+  const [tick, setTick] = useState(0);
+  return <>
+    <div className="comic-toolbar" role="toolbar" aria-label="Publish">
+      <PublishButton t={t} s={s} setNote={setNote} onPublished={() => setTick(n => n + 1)} addJob={addJob} />
+      {(!s.exports.row || s.exportsStale) && <button className="linkish small" onClick={goStrip}>Go to the Strip tab to export</button>}
+    </div>
+    <PublishStatus t={t} stem={s.stem} tick={tick} addJob={addJob} uploading={uploading} />
+    <CommunityKit t={t} stem={s.stem} tick={tick} />
+  </>;
 }
 
 // The strip's title, renamed in place; the number in the series stays.
@@ -570,7 +601,6 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
   const selectedLine = sel ? s.panels[sel.panel]?.lines[sel.n] : null;
   const finalChecks = async () => { const f = await call<Finding[]>("check", { final: true }); return f || []; };
 
-  const [pubTick, setPubTick] = useState(0);
   return (
     <>
       <div className="comic-toolbar" role="toolbar" aria-label="Strip tools">
@@ -581,11 +611,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         <button className="btn" disabled={!undo.length || moving} onClick={doUndo} title={undo.length ? `Undo ${undo[undo.length - 1].label}` : ""}>Undo</button>
         <button className="btn" disabled={!redo.length || moving} onClick={doRedo} title={redo.length ? `Redo ${redo[redo.length - 1].label}` : ""}>Redo</button>
         <ExportButton t={t} s={s} L={L} boxes={boxes} finalChecks={finalChecks} reload={reload} setNote={setNote} />
-        <PublishButton t={t} s={s} setNote={setNote} onPublished={() => setPubTick(n => n + 1)} addJob={addJob} />
       </div>
-      <PublishStatus t={t} stem={s.stem} tick={pubTick} addJob={addJob} uploading={running("youtube")} />
-      <CommunityKit t={t} stem={s.stem} tick={pubTick} />
-      <VoicesCard t={t} s={s} />
       {s.checks.length > 0 && <ul className="comic-checks" aria-label="Checks">
         {s.checks.map((f, i) => <li key={i} className={f.level}><b>{f.level === "stop" ? "Stops export" : "Check"}</b> · {f.where}: {f.text}</li>)}
       </ul>}
@@ -1075,8 +1101,49 @@ interface FoundVoice { voice_id: string; name: string; labels?: Record<string, s
 // Which voice speaks for each character (comic_voices; the series'
 // _audio/cast.md, the same table every manuscript's audiobook uses). Open
 // or folded is a personal setting: localStorage "comic.fold.voices".
+// A silent WAV: played on the tap itself, it lets a phone (iOS Safari) play
+// the same element again once a voice sample has come back from the server.
+const SILENCE = (() => {
+  const b = new Uint8Array(44 + 800), v = new DataView(b.buffer);
+  const str = (o: number, x: string) => [...x].forEach((c, i) => b[o + i] = c.charCodeAt(0));
+  str(0, "RIFF"); v.setUint32(4, 36 + 800, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true);
+  v.setUint16(32, 1, true); v.setUint16(34, 8, true); str(36, "data"); v.setUint32(40, 800, true); b.fill(128, 44);
+  return `data:audio/wav;base64,${btoa(String.fromCharCode(...b))}`;
+})();
+
+// One visible player for everything this tab plays: the music beds, voice
+// previews, a character's line. A play the browser holds back says so, and
+// the player's own controls are there to start it by hand.
+function usePlayer() {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  const [now, setNow] = useState<{ url: string; label: string } | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [msg, setMsg] = useState("");
+  const start = (url: string, label: string) => {
+    const a = ref.current; if (!a) return;
+    setNow({ url, label }); setMsg("");
+    a.src = url;
+    a.play().catch(e => setMsg(`${label} did not start (${(e as Error).name}): press ▶ on the player.`));
+  };
+  // Tap ▶ on what is playing to stop it.
+  const play = (url: string, label: string) => {
+    if (now?.url === url && playing) { ref.current?.pause(); return; }
+    start(url, label);
+  };
+  // For a sound that first has to be fetched: unlock the element now, on the tap.
+  const prime = () => { const a = ref.current; if (a) { a.src = SILENCE; void a.play().catch(() => undefined); } };
+  const isOn = (url: string) => playing && now?.url === url;
+  const el = <div className="comic-player">
+    <audio ref={ref} controls preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+      onError={() => { if (ref.current?.src && !ref.current.src.startsWith("data:")) setMsg(`Could not load ${now?.label || "the sound"}.`); }} />
+    <span className="muted small">{now ? (playing ? "Playing: " : "Loaded: ") + now.label : "Press ▶ beside a track or a voice."}</span>
+    {msg && <span className="small warnish">{msg}</span>}
+  </div>;
+  return { el, play, start, prime, isOn };
+}
+
 function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
-  const [open, setOpen] = useState(() => localStorage.getItem("comic.fold.voices") === "open");
   const [got, setGot] = useState<{ characters: Character[]; sound: string; modes: Record<string, string>; tracks: { name: string; url: string }[]; stripMusic: string; music: string } | null>(null);
   const [picking, setPicking] = useState("");
   const [search, setSearch] = useState("");
@@ -1084,7 +1151,7 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
   const [found, setFound] = useState<FoundVoice[]>([]);
   const [busy, setBusy] = useState("");
   const [err, setErr] = useState("");
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const player = usePlayer();
   const load = useCallback(() => { t.request<typeof got>("voices", { stem: s.stem }).then(setGot).catch(e => setErr((e as Error).message)); }, [t, s.stem]);
   const save = async (method: string, params: Record<string, string>) => {
     setErr("");
@@ -1092,7 +1159,6 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
   };
   const hasMusic = got ? got.sound === "voices+music" || got.sound === "music" : false;
   useEffect(load, [load]);
-  const play = (url: string) => { audioRef.current?.pause(); audioRef.current = new Audio(url); void audioRef.current.play(); };
   const look = async () => {
     setBusy("search"); setErr("");
     try { setFound(await t.request<FoundVoice[]>("findVoices", { search, library })); }
@@ -1107,8 +1173,8 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
     return "Every claim to perfect knowledge is a man admiring his own map.";
   };
   const hear = async (key: string) => {
-    setBusy(`hear-${key}`); setErr("");
-    try { play((await t.request<{ url: string }>("hearLine", { key, text: sample(key) })).url); }
+    setBusy(`hear-${key}`); setErr(""); player.prime();
+    try { player.start((await t.request<{ url: string }>("hearLine", { key, text: sample(key) })).url, `a line by ${chars.find(c => c.key === key)?.name || key}`); }
     catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
   };
   const choose = async (key: string, v: FoundVoice) => {
@@ -1118,15 +1184,14 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
   };
   const chars = got?.characters || [];
   const voiced = chars.filter(c => c.voiceId).length;
-  const toggle = () => { const o = !open; setOpen(o); localStorage.setItem("comic.fold.voices", o ? "open" : "folded"); };
   return (
     <section className="comic-pubstatus" aria-label="Voices">
       <div className="comic-row">
-        <button className="linkish" onClick={toggle} aria-expanded={open}>{open ? "▾" : "▸"} <b>Voices and music</b></button>
+        <b>Voices and music</b>
         <span className="muted small">{got ? `${voiced} of ${chars.length} characters have a voice · this strip's Short: ${got.modes[got.sound] || got.sound}${hasMusic ? (got.music ? `, music "${got.music}"` : ", no music") : ""}` : "…"}</span>
       </div>
       {err && <div className="status small">{err}</div>}
-      {open && got && <div className="comic-music">
+      {got && <div className="comic-music">
         <div className="comic-row">
           <label>Every Short in this series: <select value={got.sound} onChange={e => void save("setSound", { sound: e.target.value })}>
             {Object.entries(got.modes).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -1138,14 +1203,14 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
           </select></label>}
         </div>
         {hasMusic && <ul className="comic-tracks">{got.tracks.map(tr => <li key={tr.name} className="comic-row">
-          <button className="btn" disabled={!tr.url} onClick={() => play(tr.url)}>▶</button>
+          <button className="btn" disabled={!tr.url} aria-label={`${player.isOn(tr.url) ? "Stop" : "Play"} ${tr.name}`} onClick={() => player.play(tr.url, tr.name)}>{player.isOn(tr.url) ? "■" : "▶"}</button>
           <span className={tr.name === got.music ? "on" : ""}>{tr.name}{tr.name === got.music ? " · this strip" : ""}</span>
         </li>)}
           {!got.tracks.length && <li className="muted small">No music beds yet: series.toml [youtube] music_dir names their folder.</li>}
         </ul>}
         <div className="muted small">Changing the voices or the music makes this strip's Short count as new; the status box then offers "Upload a new Short".</div>
       </div>}
-      {open && <ul className="comic-voices">
+      <ul className="comic-voices">
         {chars.map(c => <li key={c.key}>
           <div className="comic-row">
             {c.plateUrl ? <img src={c.plateUrl} alt="" className="comic-voice-plate" /> : <span className="comic-voice-plate" />}
@@ -1162,13 +1227,15 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
               <button className="btn" disabled={busy === "search"} onClick={look}>{busy === "search" ? "Looking…" : "Find"}</button>
             </div>
             <ul>{found.map(v => <li key={v.voice_id} className="comic-row">
-              <button className="btn" disabled={!v.preview_url} onClick={() => play(v.preview_url)}>▶</button>
+              <button className="btn" disabled={!v.preview_url} aria-label={`Play ${v.name}`} onClick={() => player.play(v.preview_url, v.name)}>{player.isOn(v.preview_url) ? "■" : "▶"}</button>
               <span><b>{v.name}</b> <span className="muted small">{Object.values(v.labels || {}).filter(Boolean).join(" · ")}</span></span>
               <button className="btn take" disabled={!!busy} onClick={() => choose(c.key, v)}>{busy === `set-${c.key}` ? "Saving…" : "Use"}</button>
             </li>)}</ul>
           </div>}
         </li>)}
-      </ul>}
+      </ul>
+      {/* Last in the card, pinned to the screen's bottom while the card scrolls by. */}
+      {player.el}
     </section>
   );
 }

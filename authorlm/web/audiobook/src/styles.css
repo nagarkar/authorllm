@@ -866,3 +866,7 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-music label { display: inline-flex; gap: .4rem; align-items: center; margin-right: 1rem; }
 .comic-tracks { list-style: none; padding: 0; margin: 0; display: grid; gap: .2rem; }
 .comic-tracks .on { font-weight: 700; }
+.comic-tabs { margin: .5rem 0; }
+/* Pinned to the bottom, so what plays stays in sight while you scroll the characters. */
+.comic-player { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; position: sticky; bottom: 0; z-index: 2; padding: .4rem 0; background: var(--ground); }
+.comic-player audio { width: min(100%, 22rem); }
