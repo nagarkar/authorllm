@@ -886,6 +886,12 @@ API-layer tests + CLI/MCP parity checklist (P11).
 
 `staging.apply_accepted` is the local-road compose that turns accepted filter/critique threads into finished essay bytes.
 
+## `tests.test_as_of_helpers`
+
+`authorlm/tests/test_as_of_helpers.py`
+
+Pure edges of `as_of.py` that `test_export_as_of` does not pin.
+
 ## `tests.test_audio`
 
 `authorlm/tests/test_audio.py`
@@ -1251,6 +1257,12 @@ Filter evals: how well a model applies a filter to a frozen text.
 `authorlm/tests/test_filter_library.py`
 
 The shared filter library: `authorlm/library/filters/` is read in place by every manuscript, and a manuscript's own `_filters/<name>.md` overrides a library filter of the same name.
+
+## `tests.test_filter_order_helpers`
+
+`authorlm/tests/test_filter_order_helpers.py`
+
+`workflow.context` manuscript-filter helpers (#647).
 
 ## `tests.test_filter_reply_json`
 
@@ -1828,6 +1840,12 @@ The Filters and lenses page (`runs_page.dispatch`, `/api/runs`): browse the filt
 
 Summary hierarchy, step 3 (docs/summary-hierarchy-design.md §3.3, §3.5, §4.5, §11.3): the section-summary pass. One call per section with the text as authority and the paragraph records as skeleton, conditioned on the earlier sections' POINT lines; MOVES coverage as set equality on the body paragraphs, misses reported; heading-only sections stored with no call; `ensure(level="section")` rebuilds the paragraph level first and prints one cost line per level. Fake LLMs throughout; the live recording is tests/test_live_llm.py's `section-summary` section.
 
+## `tests.test_sections_not_prose`
+
+`authorlm/tests/test_sections_not_prose.py`
+
+`workflow_page.sections` / `not_prose` edges (#648, #653).
+
 ## `tests.test_select_chapters`
 
 `authorlm/tests/test_select_chapters.py`
@@ -2001,6 +2019,12 @@ Phone typing (`web/audiobook/src/typingFocus.ts`), run under node with a fake br
 `authorlm/tests/test_unchanged_since_push.py`
 
 `gdocs.unchanged_since_push` is the audiobook page's Push skip door.
+
+## `tests.test_unpaired_forms`
+
+`authorlm/tests/test_unpaired_forms.py`
+
+`gdocs.unpaired_forms`: a form and its open record are one thing (#639).
 
 ## `tests.test_usage_four`
 
