@@ -534,6 +534,19 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     await del();
     if (rows.length) { record({ label: "delete a panel", undo: back, redo: del }); setNote(`Panel ${panel + 1} deleted. Undo puts it back.`); }
   };
+  // Say a line earlier or later in its panel: the script order, which is
+  // the order the voices speak and the Short shows the balloons. The
+  // balloon keeps its place and tail (moveLine moves its box with it), and
+  // stays selected. With undo.
+  const moveLine = async (panel: number, n: number, to: number) => {
+    const kind = sel?.kind || "balloon";
+    const go = async (a: number, b: number) => {
+      await call("moveLine", { panel, n: a, to: b }); await reload(); await adoptLayout();
+      setSel({ panel, kind, n: b });
+    };
+    setEditing(null); await go(n, to);
+    record({ label: to < n ? "say a line earlier" : "say a line later", undo: () => go(to, n), redo: () => go(n, to) });
+  };
   // Delete a line (its balloon goes with it) with undo: from the balloon's
   // tools, its × on the picture, or the Delete key.
   const deleteLine = async (panel: number, n: number) => {
@@ -664,6 +677,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         variants={variants && variants.panel === sel.panel && variants.n === sel.n && variants.line === selectedLine.text ? variants.variants : null}
         onAsk={async () => { clearVariants(); const j = await call<Job>("variants", { panel: sel.panel, n: sel.n }); if (j) addJob(j); }}
         onDelete={() => void deleteLine(sel.panel, sel.n)}
+        onOrder={(to) => void moveLine(sel.panel, sel.n, to)}
         tailBase={sel.kind === "balloon" ? (boxes(s.panels[sel.panel]).balloons.find(b => b.n === sel.n)?.tb ?? 0.5) : null}
         onTailBase={(tb) => void setTailBase(sel.panel, sel.n, tb)}
         onComment={() => setCommentAt(`line:${sel.panel}:${sel.n}`)}
@@ -809,6 +823,16 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
             </>}
           </g>;
         })}
+        {/* The order lines are spoken in, on the page only (never exported):
+            a panel with two or more balloons numbers them. */}
+        {shown.balloons.filter(b => byN.has(b.n)).length > 1 && shown.balloons.map(b => {
+          const ln = byN.get(b.n); if (!ln) return null;
+          const order = p.lines.filter(l => l.kind !== "sfx").findIndex(l => l.n === b.n) + 1;
+          return <g key={`o${b.n}`} className="comic-order" pointerEvents="none" aria-label={`said ${order}`}>
+            <circle cx={b.x * S + 22} cy={b.y * S + 22} r={22} fill="var(--focus)" stroke="#fff" strokeWidth={4} />
+            <text x={b.x * S + 22} y={b.y * S + 23} textAnchor="middle" dominantBaseline="middle" fill="#fff" fontSize={28} fontWeight={700}>{order}</text>
+          </g>;
+        })}
         {pins.map((th, i) => {
           const a = th.anchor.split(":");
           if (a[0] === "area") { const [x, y, w, h] = a[2].split(",").map(Number); return <rect key={th.thread} x={x * S} y={y * S} width={w * S} height={h * S} fill="rgba(244,196,48,.18)" stroke="#f4c430" strokeWidth={4} pointerEvents="none" />; }
@@ -855,15 +879,20 @@ function InlineEditor({ box, text, onDone }: { box: Box; text: string; onDone: (
     onKeyDown={e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); finish(v); } if (e.key === "Escape") finish(null); }} />;
 }
 
-function BalloonTools({ line, panel, onChange, onDelete, onComment, onReset, onAsk, asking, variants, tailBase, onTailBase }: {
-  line: Line; panel: Panel; onChange: (c: { text?: string; kind?: Kind; speaker?: string }) => void; onDelete: () => void; onComment: () => void; onReset: () => void;
+function BalloonTools({ line, panel, onChange, onDelete, onOrder, onComment, onReset, onAsk, asking, variants, tailBase, onTailBase }: {
+  line: Line; panel: Panel; onChange: (c: { text?: string; kind?: Kind; speaker?: string }) => void; onDelete: () => void; onOrder: (to: number) => void; onComment: () => void; onReset: () => void;
   onAsk: () => void; asking: boolean; variants: Variant[] | null; tailBase: number | null; onTailBase: (tb: number) => void;
 }) {
   const [text, setText] = useState(line.text);
   const [speaker, setSpeaker] = useState(line.speaker);
   return (
     <section className="comic-card comic-balloon-tools" aria-label="Selected balloon">
-      <h3>Panel {panel.index + 1}, line {line.n + 1}</h3>
+      <h3>Panel {panel.index + 1}, line {line.n + 1} of {panel.lines.length}</h3>
+      {panel.lines.length > 1 && <div className="comic-row" role="group" aria-label="Order">
+        <button className="btn" disabled={line.n === 0} onClick={() => onOrder(line.n - 1)}>↑ Say earlier</button>
+        <button className="btn" disabled={line.n === panel.lines.length - 1} onClick={() => onOrder(line.n + 1)}>↓ Say later</button>
+        <span className="muted small">The order the voices speak the lines and the Short shows them; the numbers on the balloons show it. The balloon stays where it is.</span>
+      </div>}
       <div className="comic-row">
         <label>Kind <select value={line.kind} onChange={e => onChange({ kind: e.target.value as Kind })}>{KINDS.map(k => <option key={k}>{k}</option>)}</select></label>
         {tailBase != null && line.kind !== "caption" && line.kind !== "sfx" && <div className="seg" role="group" aria-label="Where the tail leaves the balloon">

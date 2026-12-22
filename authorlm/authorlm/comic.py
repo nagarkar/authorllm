@@ -398,6 +398,28 @@ def add_line(path: Path, panel_index: int, kind: str, speaker: str, text: str,
     return {"n": n}
 
 
+def move_line(path: Path, panel_index: int, n: int, to: int,
+              prompts: dict | None = None) -> list[int]:
+    """Move line `n` of a panel to place `to` (0-based): the order its
+    balloons are spoken in, and the order the Short shows them. Returns
+    `order`, the old line number now at each place, for move_layout_line."""
+    raw = path.read_text(encoding="utf-8")
+    panel = _panel(parse_strip(raw, prompts), panel_index)
+    _line(panel, n)
+    if not 0 <= to < len(panel.lines):
+        raise ValueError(f"panel {panel.index + 1} has lines 1 to {len(panel.lines)}")
+    order = list(range(len(panel.lines)))
+    order.insert(to, order.pop(n))
+    rows = raw.split("\n")
+    texts = [rows[ln.lineno - 1] for ln in panel.lines]
+    # The lines keep their rows (anything between them stays put); only
+    # which line sits in each row changes.
+    for slot, old in enumerate(order):
+        rows[panel.lines[slot].lineno - 1] = texts[old]
+    _write(path, rows)
+    return order
+
+
 def _panel(data: dict, index: int):
     if not 0 <= index < len(data["panels"]):
         raise ValueError(f"the strip has panels 1 to {len(data['panels'])}")
@@ -775,6 +797,22 @@ def load_layout(root: Path, stem: str) -> dict:
 
 
 @_layout_locked
+def move_layout_line(root: Path, stem: str, key: str | None, order: list[int]) -> None:
+    """After move_line: each saved box follows its line to its new number,
+    so a balloon keeps its place and its tail when its line is said earlier
+    or later."""
+    if not key:
+        return
+    layout = load_layout(root, stem)
+    panel = layout["panels"].get(key)
+    if not panel:
+        return
+    new_n = {old: slot for slot, old in enumerate(order)}
+    for kind in ("balloons", "sfx"):
+        panel[kind] = [{**b, "n": new_n.get(b.get("n", -1), b.get("n"))} for b in panel.get(kind) or []]
+    layout_path(root, stem).write_text(json.dumps(layout, indent=2), encoding="utf-8")
+
+
 def renumber_layout(root: Path, stem: str, key: str | None, *, removed: int | None = None,
                     inserted: int | None = None, boxes: dict | None = None,
                     kind_from: str | None = None, kind_to: str | None = None,

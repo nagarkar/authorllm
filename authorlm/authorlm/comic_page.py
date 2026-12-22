@@ -18,6 +18,7 @@ Methods:
     setLine {stem, panel, n, text?, kind?, speaker?}
     addLine {stem, panel, kind, speaker, text}
     deleteLine {stem, panel, n}
+    moveLine {stem, panel, n, to}     -> line `n` said at place `to`; its balloon keeps its box
     setPanel {stem, panel, description}
     hidePanel {stem, panel, hidden}   -> keep a panel out of the export (dimmed in the editor)
     movePanel {stem, panel, to}       -> the strip's panels with `panel` now at `to`
@@ -1494,7 +1495,7 @@ def community_kit(manuscript: dict, stem: str) -> dict:
 # ------------------------------------------------------------------ dispatch
 
 METHODS = ("keyPanel", "series", "strip", "newStrip", "setTitle", "fitArt", "setExchange", "draft", "review", "pickTake", "setLine",
-           "addLine", "deleteLine", "setPanel", "hidePanel", "movePanel", "deletePanel", "restorePanel",
+           "addLine", "deleteLine", "moveLine", "setPanel", "hidePanel", "movePanel", "deletePanel", "restorePanel",
            "variants", "sources", "setSources", "setPost", "saveLayout", "render",
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus",
@@ -1568,6 +1569,12 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         out = comic.delete_line(path, i, n, prompts=_prompts(manuscript))
         out["boxes"] = comic.renumber_layout(root, stem, key, removed=n)
         return out
+    if method == "moveLine":
+        i, n, to = int(params["panel"]), int(params["n"]), int(params["to"])
+        key = comic._panel(_data(manuscript, stem), i).key
+        order = comic.move_line(path, i, n, to, prompts=_prompts(manuscript))
+        comic.move_layout_line(root, stem, key, order)
+        return {"order": order}
     if method == "hidePanel":
         key_panels(manuscript, stem)
         p = comic._panel(_data(manuscript, stem), int(params["panel"]))
