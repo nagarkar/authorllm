@@ -640,6 +640,7 @@ def edits_keep_the_strip_whole(root: Path) -> None:
             with (ms / "series.toml").open("a", encoding="utf-8") as fh:
                 fh.write('\n[youtube]\nmusic_dir = "music"\n')
             spoken = []
+            talks = []
 
             class FakeEleven:
                 def voices(self):
@@ -658,6 +659,16 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                 def tts(self, text, voice, fmt, **_kw):
                     spoken.append((voice["voice_id"], text))
                     return tone.read_bytes(), "req"
+
+                def dialogue(self, inputs, fmt, model=""):
+                    # One conversation: each line 1.2 s of tone, a beat apart.
+                    talks.append([(i["voice_id"], i["text"]) for i in inputs])
+                    spoken.extend((i["voice_id"], i["text"]) for i in inputs)
+                    n = len(inputs)
+                    _sp.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                             f"sine=frequency=440:duration={1.5 * n:.1f}", str(ms / "talk.mp3")], check=True)
+                    return ((ms / "talk.mp3").read_bytes(),
+                            [{"input": i, "start": 1.5 * i, "end": 1.5 * i + 1.2} for i in range(n)])
             comic_voices.CLIENT = FakeEleven()
             comic_youtube.UPLOAD = fake_upload
             try:
@@ -710,6 +721,13 @@ def edits_keep_the_strip_whole(root: Path) -> None:
             check("the Short has the balloons read and music under them",
                   job["result"].get("sound") == "voices + music (bed.mp3)"
                   and any(t for _v, t in spoken if t != "One book."), job)
+            whole = [t for t in talks if len(t) > 1]
+            check("the Short's lines are voiced in one conversation, in script order",
+                  len(whole) == 1 and [w for _v, w in whole[0]] == [
+                      w for p in comic.shown(comic.parse_strip((ms / f"{stem}.md").read_text(encoding="utf-8")))
+                      for k, w in comic_voices.spoken_lines(comic.load_series(ms), p) if k != "narrator"], whole)
+            check("each panel stays at least as long as its share of the conversation",
+                  job["result"]["seconds"] >= 1.5 * len(whole[0]), job["result"])
             check("the Short is made and uploaded once, with the strip's title and #Shorts",
                   job["state"] == "done" and job["result"]["id"] == "vid1" and len(sent) == 1
                   and sent[0][0] > 1000 and "#Shorts" in sent[0][1]["snippet"]["description"]

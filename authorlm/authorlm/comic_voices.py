@@ -20,11 +20,25 @@ Voices and music card sets it. The music is a track from `[youtube]
 music_dir`, chosen by the strip's number so strips take turns, unless the
 strip picked its own track or no music (kept in its publish record).
 
+The Short's voices are one conversation (ElevenLabs Text to Dialogue): every
+spoken line of the strip goes in one request, in script order, so each line
+is voiced as a reply to the one before it; the owner chose this over lines
+voiced one by one, on hearing both. The answer gives each line's start and
+end, and the conversation is cut between panels at the middle of the pause,
+so each panel stays on screen while its own lines are heard. "Hear a line"
+voices the line the same way, so what is auditioned is what the Short has.
+A conversation is kept under _audio/comic/ by its voices and words in
+order: the same strip is paid for once, and changing any line or the order
+voices the whole conversation again (a few hundred characters a strip).
+`[youtube] dialogue_model` in series.toml picks the model; unset, ElevenLabs'
+default.
+
 Tests set CLIENT to a fake, so no test reaches ElevenLabs.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 import time
 from pathlib import Path
@@ -127,18 +141,31 @@ def _voice(root: Path, key: str) -> dict:
     return v
 
 
-def speak(root: Path, key: str, text: str) -> Path:
-    """The line in the character's voice, kept under _audio/comic/ by what
-    it is (voice, settings and words), so the same line is paid for once."""
-    v = _voice(root, key)
-    ident = hashlib.sha1(f"{v['voice_id']}|{v['model']}|{v['stability']}|{v['similarity']}|"
-                         f"{v['speed']}|{text}".encode()).hexdigest()[:16]
-    out = Path(root) / audio.AUDIO_DIR / "comic" / f"{key}-{ident}.mp3"
-    if not out.exists():
-        out.parent.mkdir(parents=True, exist_ok=True)
-        data, _rid = client().tts(text, v, "mp3_44100_128")
+def converse(root: Path, lines: list[tuple[str, str]], model: str = "") -> tuple[Path, list[dict]]:
+    """(cast key, words) lines voiced as one conversation: the audio and, per
+    line, {"input", "start", "end"}. Kept by voices, words, order and model."""
+    inputs = [{"text": t, "voice_id": _voice(root, k)["voice_id"]} for k, t in lines]
+    if sum(len(i["text"]) for i in inputs) > 2000:
+        raise ValueError("the strip's lines run past 2,000 characters, more than one "
+                         "ElevenLabs conversation holds: shorten them")
+    ident = hashlib.sha1(json.dumps([model, inputs]).encode()).hexdigest()[:16]
+    folder = Path(root) / audio.AUDIO_DIR / "comic"
+    out, times = folder / f"talk-{ident}.mp3", folder / f"talk-{ident}.json"
+    if not (out.exists() and times.exists()):
+        folder.mkdir(parents=True, exist_ok=True)
+        data, spans = client().dialogue(inputs, "mp3_44100_128", model)
         out.write_bytes(data)
-    return out
+        times.write_text(json.dumps(spans), encoding="utf-8")
+    return out, json.loads(times.read_text(encoding="utf-8"))
+
+
+def dialogue_model(series: dict) -> str:
+    return str((series.get("youtube") or {}).get("dialogue_model") or "")
+
+
+def speak(root: Path, key: str, text: str, series: dict | None = None) -> Path:
+    """One line in the character's voice, voiced as the Short voices it."""
+    return converse(root, [(key, text)], dialogue_model(series or {}))[0]
 
 
 def duration(path: Path) -> float:
@@ -238,29 +265,43 @@ def set_sound_mode(root: Path, mode: str) -> None:
     path.write_text("\n".join(rows), encoding="utf-8")
 
 
-def panel_track(root: Path, series: dict, panel, floor: float, out: Path) -> float:
-    """The panel's balloons read in turn into `out` (a WAV); returns its
-    length, which the panel is held for (at least `floor` seconds)."""
-    parts = [speak(root, k, t) for k, t in spoken_lines(series, panel)
-             if not (k == "narrator" and "narrator" not in _rows(root))]
-    if not parts:
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
-                        "anullsrc=channel_layout=stereo:sample_rate=44100", "-t", f"{floor:.2f}",
-                        str(out)], check=True)
-        return floor
-    cmd = ["ffmpeg", "-y", "-loglevel", "error"]
-    for p in parts:
-        cmd += ["-i", str(p)]
-    chains, labels = [], []
-    for i in range(len(parts)):
-        pad = LINE_GAP if i < len(parts) - 1 else PANEL_PAD
-        chains.append(f"[{i}:a]aresample=44100,aformat=channel_layouts=stereo,apad=pad_dur={pad}[a{i}]")
-        labels.append(f"[a{i}]")
-    chains.append(f"{''.join(labels)}concat=n={len(parts)}:v=0:a=1[cat]")
-    chains.append(f"[cat]apad=whole_dur={floor:.2f}[out]")
-    cmd += ["-filter_complex", ";".join(chains), "-map", "[out]", str(out)]
-    subprocess.run(cmd, check=True, capture_output=True)
-    return max(floor, duration(out))
+def conversation_tracks(root: Path, series: dict, data: dict, folder: Path) -> list[float]:
+    """The strip's lines as one conversation, cut into `panel-N.wav` in
+    `folder`; returns how long each panel stays (2.5 s at least, and a
+    moment after its last line). A panel without a spoken line is quiet."""
+    voiced = "narrator" in _rows(root)
+    panels = [[(k, t) for k, t in spoken_lines(series, p) if voiced or k != "narrator"]
+              for p in comic.shown(data)]
+    flat = [ln for lines in panels for ln in lines]
+    talk, spans = converse(root, flat, dialogue_model(series)) if flat else (None, [])
+    at = {s["input"]: s for s in spans}
+    whole = duration(talk) if talk else 0.0
+    ranges: list[tuple[float, float] | None] = []
+    n = 0
+    for lines in panels:
+        idx = [i for i in range(n, n + len(lines)) if i in at]
+        ranges.append((min(at[i]["start"] for i in idx), max(at[i]["end"] for i in idx)) if idx else None)
+        n += len(lines)
+    said = [i for i, r in enumerate(ranges) if r]
+    out = []
+    for i, r in enumerate(ranges):
+        wav = folder / f"panel-{i + 1}.wav"
+        if r is None:
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i",
+                            "anullsrc=channel_layout=stereo:sample_rate=44100", "-t", "2.50",
+                            str(wav)], check=True)
+            out.append(2.5)
+            continue
+        k = said.index(i)
+        a = 0.0 if k == 0 else (ranges[said[k - 1]][1] + r[0]) / 2
+        b = whole if k == len(said) - 1 else (r[1] + ranges[said[k + 1]][0]) / 2
+        hold = max(2.5, b - a + LINE_GAP)
+        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(talk), "-af",
+                        f"atrim={a:.3f}:{b:.3f},asetpts=PTS-STARTPTS,aresample=44100,"
+                        f"aformat=channel_layouts=stereo,apad=whole_dur={hold:.3f}",
+                        str(wav)], check=True, capture_output=True)
+        out.append(round(max(hold, duration(wav)), 2))
+    return out
 
 
 def soundtrack(root: Path, series: dict, data: dict, number: int, floors: list[float],
@@ -276,11 +317,9 @@ def soundtrack(root: Path, series: dict, data: dict, number: int, floors: list[f
         if missing:
             raise LookupError(f"pick a voice for {', '.join(missing)} in the Voices card first")
         pieces = []
-        for i, panel in enumerate(comic.shown(data)):
-            wav = folder / f"panel-{i + 1}.wav"
-            # With voices a panel stays while its balloons are read (2.5 s at least).
-            seconds[i] = round(panel_track(root, series, panel, 2.5, wav), 2)
-            pieces.append(wav)
+        for i, sec in enumerate(conversation_tracks(root, series, data, folder)):
+            seconds[i] = sec
+            pieces.append(folder / f"panel-{i + 1}.wav")
         voice = folder / "voices.wav"
         cmd = ["ffmpeg", "-y", "-loglevel", "error"]
         for p in pieces:
@@ -321,7 +360,7 @@ def sound_id(root: Path, series: dict, data: dict, number: int, stem: str = "") 
     rows = _rows(root)
     keys = sorted({k for p in comic.shown(data) for k, _ in spoken_lines(series, p)})
     said = [f"{k}:{w}" for p in comic.shown(data) for k, w in spoken_lines(series, p)]
-    parts = [mode, music.name if music else "",
+    parts = [mode, music.name if music else "", "dialogue", dialogue_model(series),
              *(f"{k}={(rows.get(k) or {}).get('voice_id', '')}" for k in keys), *said]
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:10] if mode != "silent" else ""
 
