@@ -1588,6 +1588,12 @@ The menu of views on a phone (`web/audiobook/src/styles.css`).
 
 `summarize rebuild --model --effort` reaches the API layer.
 
+## `tests.test_morph_settle_emptied`
+
+`authorlm/tests/test_morph_settle_emptied.py`
+
+Morph Doc settle: an emptied green half is a decline, not a delete.
+
 ## `tests.test_morph_targets`
 
 `authorlm/tests/test_morph_targets.py`
