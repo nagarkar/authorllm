@@ -699,6 +699,11 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                 job = _call(ws, "youtubeShort", stem=stem)
                 again = _call(ws, "youtubeShort", stem=stem)
                 st = _call(ws, "publishStatus", stem=stem)
+                model = _call(ws, "strip", stem=stem)
+                two = next(p["index"] for p in model["panels"] if len([x for x in p["lines"][:2] if x["kind"] != "sfx" and (x["speaker"] or x["kind"] == "caption")]) == 2)
+                _call(ws, "moveLine", stem=stem, panel=two, n=1, to=0)
+                reordered = _call(ws, "publishStatus", stem=stem)
+                _call(ws, "moveLine", stem=stem, panel=two, n=0, to=1)
             finally:
                 comic_youtube.UPLOAD = None
                 comic_voices.CLIENT = None
@@ -711,6 +716,9 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                   and sent[0][1]["status"]["privacyStatus"] == "public", (job, sent))
             check("publishing the same export again does not upload a second Short",
                   again["result"]["id"] == "vid1" and again["result"]["uploaded"] is False, again)
+            short_state = {x["step"]: x for x in reordered["steps"]}["YouTube Short"]
+            check("saying two lines in another order makes the Short count as older",
+                  short_state["state"] != "done" and "older" in short_state["text"], short_state)
             check("the status shows the Short and the Community post",
                   {x["step"]: x["state"] for x in st["steps"]}.get("YouTube Short") == "done"
                   and {x["step"]: x["state"] for x in st["steps"]}.get("Community post") == "done", st)
