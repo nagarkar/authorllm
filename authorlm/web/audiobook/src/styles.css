@@ -870,3 +870,5 @@ header:has(.sheet-backdrop){z-index:45}
 /* Pinned to the bottom, so what plays stays in sight while you scroll the characters. */
 .comic-player { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; position: sticky; bottom: 0; z-index: 2; padding: .4rem 0; background: var(--ground); }
 .comic-player audio { width: min(100%, 22rem); }
+.comic-preview { margin: 1rem 0 .5rem; padding-top: .75rem; border-top: 1px solid var(--line); display: grid; gap: .4rem; }
+.comic-preview-video { width: min(100%, 20rem); aspect-ratio: 9 / 16; background: #000; border-radius: .5rem; }

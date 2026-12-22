@@ -1278,9 +1278,43 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
           </div>}
         </li>)}
       </ul>
+      <ShortPreview t={t} s={s} />
       {/* Last in the card, pinned to the screen's bottom while the card scrolls by. */}
       {player.el}
     </section>
+  );
+}
+
+// The Short exactly as Upload would send it (shortPreview): the strip's
+// conversation in its voices, the music, the frames. Nothing goes to YouTube;
+// the video is kept, and Upload sends this same file while nothing changed.
+function ShortPreview({ t, s }: { t: Transport; s: Strip }) {
+  const audioEpoch = useAudioEpoch();
+  const [got, setGot] = useState<{ url: string; seconds: number; sound: string } | null>(null);
+  const [err, setErr] = useState("");
+  const { add, running } = useJobs(t, j => {
+    if (j.state === "done") setGot(j.result as typeof got); else setErr(`The preview did not come: ${j.error}`);
+  });
+  const make = async () => {
+    setErr(""); setGot(null);
+    try { add(await t.request<Job>("shortPreview", { stem: s.stem })); } catch (e) { setErr((e as Error).message); }
+  };
+  const busy = running("preview");
+  const why = !s.exports.row ? "Export the strip first (Strip tab): the Short is made from the export."
+    : s.exportsStale ? "The strip changed after its export: export again on the Strip tab first." : "";
+  return (
+    <div className="comic-preview">
+      <div className="comic-row">
+        <b>The Short, before it goes out</b>
+        <button className="btn take" disabled={busy || !!why} onClick={make}>{busy ? "Making it… (the voices take a moment)" : got ? "Make it again" : "Make the Short to watch"}</button>
+      </div>
+      <div className="muted small">{why || "The whole conversation in these voices, with the music and the pictures, as Upload would send it. Nothing goes to YouTube. A changed line or voice is voiced again (a few hundred ElevenLabs characters); otherwise it is ready at once."}</div>
+      {err && <div className="status small">{err}</div>}
+      {got && <>
+        <video key={audioEpoch} className="comic-preview-video" src={got.url} controls playsInline />
+        <div className="muted small">{got.seconds} s · {got.sound}</div>
+      </>}
+    </div>
   );
 }
 
