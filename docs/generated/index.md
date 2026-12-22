@@ -952,6 +952,12 @@ Beat-by-beat repetition: the drafter is shown what earlier essays already say ab
 
 Merge boards (`boards.py`, `/api/boards`): an essay beside one or two past versions of it, coloured by the topics the versions share.
 
+## `tests.test_boards_helpers`
+
+`authorlm/tests/test_boards_helpers.py`
+
+Boards helpers that the page suite leaves open (`boards.py`).
+
 ## `tests.test_book_changes`
 
 `authorlm/tests/test_book_changes.py`
@@ -1941,6 +1947,12 @@ Summary hierarchy, step 1 (docs/summary-hierarchy-design.md §4, §7, §11.1): p
 `authorlm/tests/test_sweeps_narrowing.py`
 
 `sweeps._changed_files` / `_claims_for` are the deterministic narrowing step before the ontology sweep spends tokens.
+
+## `tests.test_tab_format_helpers`
+
+`authorlm/tests/test_tab_format_helpers.py`
+
+Google Doc tab format request edges (`tab_format.py`).
 
 ## `tests.test_tab_is_empty`
 
