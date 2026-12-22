@@ -641,6 +641,7 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                 fh.write('\n[youtube]\nmusic_dir = "music"\n')
             spoken = []
             talks = []
+            fetched = []
 
             class FakeEleven:
                 def voices(self):
@@ -655,6 +656,10 @@ def edits_keep_the_strip_whole(root: Path) -> None:
 
                 def add_library_voice(self, owner, vid, name):
                     return "added-" + vid
+
+                def voice_sample(self, url):
+                    fetched.append(url)
+                    return tone.read_bytes()
 
                 def tts(self, text, voice, fmt, **_kw):
                     spoken.append((voice["voice_id"], text))
@@ -707,6 +712,15 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                 check("hearing a line plays it in the character's voice, paid for once",
                       heard["url"].startswith("/raw/") and heard == again_heard
                       and spoken.count(("v-warm", "One book.")) == 1, (heard, spoken))
+                url = "https://storage.googleapis.com/eleven-public-prod/voices/x/sample.mp3"
+                one, two = _call(ws, "voiceSample", url=url), _call(ws, "voiceSample", url=url)
+                check("a voice's sample is served from this server, fetched once",
+                      one["url"].startswith("/raw/") and one == two and fetched == [url], (one, fetched))
+                try:
+                    _call(ws, "voiceSample", url="https://example.com/x.mp3")
+                    check("a sample from anywhere but ElevenLabs is not fetched", False)
+                except ValueError:
+                    check("a sample from anywhere but ElevenLabs is not fetched", fetched == [url])
                 job = _call(ws, "youtubeShort", stem=stem)
                 again = _call(ws, "youtubeShort", stem=stem)
                 st = _call(ws, "publishStatus", stem=stem)
