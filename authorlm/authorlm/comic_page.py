@@ -52,6 +52,7 @@ Methods:
     findVoices {search, library?}     -> the account's voices, or the shared library's
     setVoice {key, voiceId, voiceName, publicOwnerId?, speed?} -> write the cast.md row
     hearLine {key, text}              -> the words in that voice (a few plan characters)
+    voiceSample {url}                 -> ElevenLabs' free sample of a voice, served from here
     youtubeShort {stem, again?}       -> job: make the Short from the export and upload it
     communityKit {stem}               -> the Community post's images, text and link
     communityPosted {stem, posted}    -> mark the Community post as posted by hand (or not)
@@ -1500,7 +1501,7 @@ METHODS = ("keyPanel", "series", "strip", "newStrip", "setTitle", "fitArt", "set
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus",
            "youtubeShort", "communityKit", "communityPosted", "voices", "setSound", "setStripMusic", "findVoices",
-           "setVoice", "hearLine")
+           "setVoice", "hearLine", "voiceSample")
 
 
 def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
@@ -1652,6 +1653,10 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         return find_voices(str(params.get("search") or ""), bool(params.get("library")))
     if method == "setVoice":
         return set_voice(manuscript, params)
+    if method == "voiceSample":
+        root = _root(manuscript)
+        path = comic_voices.sample(root, str(params.get("url") or ""))
+        return {"url": _raw_url(manuscript, str(path.relative_to(root)))}
     if method == "hearLine":
         return hear_line(manuscript, str(params["key"]), str(params["text"]))
     if method == "youtubeShort":

@@ -1208,6 +1208,19 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
     try { player.start((await t.request<{ url: string }>("hearLine", { key, text: sample(key) })).url, `a line by ${chars.find(c => c.key === key)?.name || key}`); }
     catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
   };
+  // A voice's sample comes through this server (voiceSample): played from
+  // ElevenLabs' own address it would go through the page's volume control
+  // as silence. Fetched once per sample, then played from here.
+  const [samples, setSamples] = useState<Record<string, string>>({});
+  const sampleOf = async (v: FoundVoice) => {
+    const have = samples[v.preview_url];
+    if (have) { player.play(have, v.name); return; }
+    setBusy(`sample-${v.voice_id}`); setErr(""); player.prime();
+    try {
+      const { url } = await t.request<{ url: string }>("voiceSample", { url: v.preview_url });
+      setSamples(m => ({ ...m, [v.preview_url]: url })); player.start(url, v.name);
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  };
   const choose = async (key: string, v: FoundVoice) => {
     setBusy(`set-${key}`); setErr("");
     try { await t.request("setVoice", { key, voiceId: v.voice_id, voiceName: v.name, publicOwnerId: v.public_owner_id || "" }); setPicking(""); load(); }
@@ -1258,7 +1271,7 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
               <button className="btn" disabled={busy === "search"} onClick={look}>{busy === "search" ? "Looking…" : "Find"}</button>
             </div>
             <ul>{found.map(v => <li key={v.voice_id} className="comic-row">
-              <button className="btn" disabled={!v.preview_url} aria-label={`Play ${v.name}`} onClick={() => player.play(v.preview_url, v.name)}>{player.isOn(v.preview_url) ? "■" : "▶"}</button>
+              <button className="btn" disabled={!v.preview_url} aria-label={`Play ${v.name}`} onClick={() => void sampleOf(v)}>{player.isOn(samples[v.preview_url] || "-") ? "■" : busy === `sample-${v.voice_id}` ? "…" : "▶"}</button>
               <span><b>{v.name}</b> <span className="muted small">{Object.values(v.labels || {}).filter(Boolean).join(" · ")}</span></span>
               <button className="btn take" disabled={!!busy} onClick={() => choose(c.key, v)}>{busy === `set-${c.key}` ? "Saving…" : "Use"}</button>
             </li>)}</ul>

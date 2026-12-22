@@ -159,6 +159,25 @@ def converse(root: Path, lines: list[tuple[str, str]], model: str = "") -> tuple
     return out, json.loads(times.read_text(encoding="utf-8"))
 
 
+SAMPLE_HOSTS = ("storage.googleapis.com", "elevenlabs.io")
+
+
+def sample(root: Path, url: str) -> Path:
+    """ElevenLabs' own free recording of a library voice, kept on this Mac
+    so the page plays it from its own address: the page sends every sound
+    through its volume control (audioGain.tsx), and a browser plays a file
+    from another site there as silence. Only ElevenLabs' hosts are fetched."""
+    from urllib.parse import urlparse
+    host = urlparse(url).hostname or ""
+    if urlparse(url).scheme != "https" or not any(host == h or host.endswith("." + h) for h in SAMPLE_HOSTS):
+        raise ValueError("not an ElevenLabs voice sample")
+    out = Path(root) / audio.AUDIO_DIR / "comic" / "samples" / f"{hashlib.sha1(url.encode()).hexdigest()[:16]}.mp3"
+    if not out.exists():
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(client().voice_sample(url))
+    return out
+
+
 def dialogue_model(series: dict) -> str:
     return str((series.get("youtube") or {}).get("dialogue_model") or "")
 
