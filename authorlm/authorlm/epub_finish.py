@@ -96,13 +96,17 @@ def paper_to_white(image):
     from PIL import Image, ImageDraw
     white = Image.merge("RGB", bands)
     # Whatever grain is left must not draw the picture's rectangle: the
-    # outermost strip fades to pure white.
+    # outermost strip fades to pure white. A plate smaller than twice
+    # the fade width has no inner rectangle to keep — leave it alone.
     edge = max(8, round(min(white.size) * EDGE_FADE))
-    mask = Image.new("L", white.size, 0)
-    ImageDraw.Draw(mask).rectangle(
-        (edge, edge, white.width - edge - 1, white.height - edge - 1), fill=255)
-    mask = mask.filter(ImageFilter.GaussianBlur(edge / 2.5))
-    white = Image.composite(white, Image.new("RGB", white.size, "white"), mask)
+    if white.width > 2 * edge and white.height > 2 * edge:
+        mask = Image.new("L", white.size, 0)
+        ImageDraw.Draw(mask).rectangle(
+            (edge, edge, white.width - edge - 1, white.height - edge - 1),
+            fill=255)
+        mask = mask.filter(ImageFilter.GaussianBlur(edge / 2.5))
+        white = Image.composite(
+            white, Image.new("RGB", white.size, "white"), mask)
     # Empty paper around a small drawing is now empty page: cut it away,
     # leaving a margin, so an emblem does not sit in a tall blank block.
     drawn = white.convert("L").point(lambda v: 255 if v < TRIM_INK else 0).getbbox()
