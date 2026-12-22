@@ -723,7 +723,12 @@ def edits_keep_the_strip_whole(root: Path) -> None:
                     check("a sample from anywhere but ElevenLabs is not fetched", False)
                 except ValueError:
                     check("a sample from anywhere but ElevenLabs is not fetched", fetched == [url])
+                before_pv = _call(ws, "previewNow", stem=stem)
                 pv = _call(ws, "shortPreview", stem=stem)
+                after_pv = _call(ws, "previewNow", stem=stem)
+                check("a made preview is found as current; none before it is made",
+                      before_pv["current"] is False and after_pv["current"] is True
+                      and after_pv["url"] == pv["result"]["url"], (before_pv, after_pv))
                 talks_after_preview = len(talks)
                 job = _call(ws, "youtubeShort", stem=stem)
                 check("the preview is the video that is uploaded, its voices paid for once",
