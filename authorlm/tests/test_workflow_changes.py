@@ -277,6 +277,42 @@ def test_insert_anchored_to_a_paragraph_its_ruling_rewrites() -> None:
               (text, out))
 
 
+def test_re_anchor_picks_the_paragraph_the_quote_opens() -> None:
+    """Two rewritten paragraphs share a phrase; a lowercase quote matches
+    the first as a substring (case-sensitive `find`) but opens the second.
+    re_anchor must follow the second, not the first."""
+    text = ("Because the house stood for years, they stayed.\n\n"
+            "The house stood alone on the ridge.\n\n"
+            "They left at dawn.\n")
+    out, _pairs, _p = edits.apply_all(text, [
+        change("replace",
+               original="Because the house stood for years, they stayed.",
+               text="Because the cottage stood for years, they stayed."),
+        change("replace",
+               original="The house stood alone on the ridge.",
+               text="The cottage stood alone on the ridge."),
+        change("insert", where="after", quote="the house stood",
+               text="NEW PARAGRAPH ABOUT THE RIDGE.")])
+    check("the insert follows the paragraph the quote opens, not a "
+          "substring hold earlier in the ruling",
+          out == ("Because the cottage stood for years, they stayed.\n\n"
+                  "The cottage stood alone on the ridge.\n\n"
+                  "NEW PARAGRAPH ABOUT THE RIDGE.\n\n"
+                  "They left at dawn.\n"), out)
+    # Ambiguous hold only: refuse rather than guess.
+    ambiguous = edits.re_anchor(
+        "Given this rule, they waited.\n\n"
+        "The reason was clear to everyone.\n",
+        change("insert", where="after", quote="cause",
+               text="Inserted."),
+        [{"original": "Because of this rule, they waited.",
+          "new": "Given this rule, they waited."},
+         {"original": "The cause was clear to everyone.",
+          "new": "The reason was clear to everyone."}])
+    check("an ambiguous hold leaves the quote alone (needs-owner later)",
+          ambiguous["quote"] == "cause", ambiguous)
+
+
 def test_an_insert_that_cannot_land_is_shown_as_added() -> None:
     """The owner, 2026-12-11, on the not-landed card of an insert: "add
     after in green instead of a crossed out swap with all the red
