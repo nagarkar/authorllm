@@ -1767,6 +1767,29 @@ class ElevenLabs:
             "request-id", "")
         return payload, request_id
 
+    def dialogue(self, inputs: list[dict], output_format: str = "mp3_44100_128",
+                 model: str = "") -> tuple[bytes, list[dict]]:
+        """Several voices in one conversation (Text to Dialogue): each input
+        is {"text", "voice_id"}; one request, so each line is voiced as a
+        reply to the one before it. Returns the audio and, per input, where
+        it falls: [{"input", "start", "end"}] in seconds. With no `model`
+        ElevenLabs uses its own default dialogue model."""
+        import base64
+        for i in inputs:
+            require_paid_voice(i["voice_id"], "dialogue line")
+        body: dict = {"inputs": [{"text": i["text"], "voice_id": i["voice_id"]} for i in inputs]}
+        if model:
+            body["model_id"] = model
+        data, _h = self._request(
+            "POST", f"/text-to-dialogue/with-timestamps?output_format={output_format}", body)
+        spans: dict[int, list[float]] = {}
+        for seg in data.get("voice_segments") or []:
+            k = int(seg["dialogue_input_index"])
+            a, b = float(seg["start_time_seconds"]), float(seg["end_time_seconds"])
+            spans[k] = [min(spans[k][0], a), max(spans[k][1], b)] if k in spans else [a, b]
+        return (base64.b64decode(data.get("audio_base64") or ""),
+                [{"input": k, "start": v[0], "end": v[1]} for k, v in sorted(spans.items())])
+
     def subscription(self) -> dict:
         data, _h = self._request("GET", "/user/subscription")
         return {"used": int(data.get("character_count") or 0),
