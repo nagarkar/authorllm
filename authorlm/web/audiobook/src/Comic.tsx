@@ -9,6 +9,7 @@
 // ("comic.view").
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Transport } from "./transport";
+import { useAudioEpoch } from "./audioGain";
 import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fontFor, outline, tail, tailBase, type Box, type Kind, type Line, type PanelLayout } from "./comicDraw";
 
 interface Cand { name: string; n: string; url: string; }
@@ -1116,6 +1117,7 @@ const SILENCE = (() => {
 // previews, a character's line. A play the browser holds back says so, and
 // the player's own controls are there to start it by hand.
 function usePlayer() {
+  const audioEpoch = useAudioEpoch();
   const ref = useRef<HTMLAudioElement | null>(null);
   const [now, setNow] = useState<{ url: string; label: string } | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -1135,7 +1137,7 @@ function usePlayer() {
   const prime = () => { const a = ref.current; if (a) { a.src = SILENCE; void a.play().catch(() => undefined); } };
   const isOn = (url: string) => playing && now?.url === url;
   const el = <div className="comic-player">
-    <audio ref={ref} controls preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
+    <audio key={audioEpoch} ref={ref} controls preload="none" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)}
       onError={() => { if (ref.current?.src && !ref.current.src.startsWith("data:")) setMsg(`Could not load ${now?.label || "the sound"}.`); }} />
     <span className="muted small">{now ? (playing ? "Playing: " : "Loaded: ") + now.label : "Press ▶ beside a track or a voice."}</span>
     {msg && <span className="small warnish">{msg}</span>}
