@@ -3604,6 +3604,39 @@ Two standing duties:
   duty, extended); candidates go through the same decline-by-default
   scoped distiller and the author's ratification.
 
+## Comic strips (`authorlm comic`, Strips on `audio serve`)
+A comic series is a manuscript with `series.toml` at its root (and usually
+`illustration_cast.md`). Panels are ordinary `[Illustration:]` slots; art
+and cast plates go through `illus` unchanged. Design map:
+`docs/comic-strips-design.md`.
+
+**Do not treat a series like a book chapter.** The audiobook page lists it
+under comics and opens Strips (`#<ms>/comic[:<stem>]`). Layout / hidden
+panels live only in `_illustrations/<stem>.comic.json` (never the Doc).
+Image models draw word-free art; the editor letters balloons — rewording
+dialogue does not need a re-render.
+
+**Agent loop (CLI mirrors `/api/comic`):**
+1. `authorlm comic new "<title>" <exchange.txt> -m <series>` — next
+   `NNN-slug.md` with the Exchange omit block.
+2. `comic draft <stem>` — writes takes, then an independent review (fresh
+   context). A failed review leaves the takes; `comic review <stem>` retries.
+   Review rewrite options become further takes.
+3. `comic pick <stem> <n>` — that take becomes the `[Strip]` block.
+4. Edit lines / panels on the page (or via dispatch); `comic render <stem>
+   <panel>` (1-based) for art candidates; pick art on the page.
+5. Letter and **Export** on the page (PNG row / stack / panels). CLI cannot
+   letter or flatten.
+6. `comic check <stem> [--final]` — `stop` blocks export/publish; `warn` is
+   the author's call.
+7. `comic publish <stem>` prints the plan; `--live` opens the site PR into
+   `[publish].site_repo` and never merges. Refuses stale or missing exports.
+
+Sources for drafting/review phrasing: other manuscripts' tabs via the
+editor's sources UI (`[sources]` in `series.toml`). Optional `series.md`
+brief is read by the reviewer. Identifiers (handles, phone-like numbers,
+emails) in dialogue or post are hard stops.
+
 ## Inline directives (`[Footnote: …]`, `[Explain: …]` — drafted in chat, landed by apply)
 The author writes a request INTO the prose, in their shorthand, where
 the result belongs: `…the vital lie.[Footnote: cite Becker ch. 2 |
