@@ -313,12 +313,15 @@ def soundtrack(root: Path, series: dict, data: dict, number: int, floors: list[f
 
 
 def sound_id(root: Path, series: dict, data: dict, number: int, stem: str = "") -> str:
-    """What the Short's sound is made of, so a new voice or track makes a new Short."""
+    """What the Short's sound is made of, so a new voice, track, line or
+    line order makes a new Short. The order counts on its own: swapping two
+    lines leaves the picture as it was, so the exported frames do not change."""
     mode = sound_mode(series)
     music = music_track(root, series, number, stem)
     rows = _rows(root)
     keys = sorted({k for p in comic.shown(data) for k, _ in spoken_lines(series, p)})
+    said = [f"{k}:{w}" for p in comic.shown(data) for k, w in spoken_lines(series, p)]
     parts = [mode, music.name if music else "",
-             *(f"{k}={(rows.get(k) or {}).get('voice_id', '')}" for k in keys)]
+             *(f"{k}={(rows.get(k) or {}).get('voice_id', '')}" for k in keys), *said]
     return hashlib.sha1("|".join(parts).encode()).hexdigest()[:10] if mode != "silent" else ""
 
