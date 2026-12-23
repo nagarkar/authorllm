@@ -817,7 +817,10 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-panel-handle{cursor:grab;user-select:none;touch-action:none;font-size:13px;line-height:1.6;color:var(--muted);padding:2px 6px;border:1px dashed var(--line);border-radius:6px;align-self:flex-start}
 .comic-panel-handle:active{cursor:grabbing}
 .comic-panel-handle.busy{cursor:progress;opacity:.6}
-.comic-panel svg{width:100%;height:auto;display:block;touch-action:none;user-select:none}
+/* A finger scrolls the page over a panel; only a selected balloon, its
+   handles, or an area being marked take the touch for dragging. */
+.comic-panel svg{width:100%;height:auto;display:block;touch-action:pan-x pan-y pinch-zoom;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.comic-panel svg.marking,.comic-panel svg g.on,.comic-panel svg .handle{touch-action:none}
 .comic-panel svg.marking{cursor:crosshair}
 .comic-panel .balloon,.comic-panel .sfx{cursor:move}
 .comic-panel .handle{fill:var(--focus);stroke:#fff;stroke-width:3;cursor:nwse-resize}
@@ -872,3 +875,12 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-player audio { width: min(100%, 22rem); }
 .comic-preview { margin: 1rem 0 .5rem; padding-top: .75rem; border-top: 1px solid var(--line); display: grid; gap: .4rem; }
 .comic-preview-video { width: min(100%, 20rem); aspect-ratio: 9 / 16; background: #000; border-radius: .5rem; }
+.comic-menu{position:absolute;z-index:4;min-width:11rem;display:grid;gap:2px;padding:6px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.35);line-height:1.3;font-size:14px}
+.comic-menu > button{all:unset;cursor:pointer;padding:6px 10px;border-radius:6px}
+.comic-menu > button:hover:not(:disabled),.comic-menu-kinds button:hover{background:var(--line)}
+.comic-menu > button:disabled{opacity:.4;cursor:default}
+.comic-menu > button.danger{color:#d9534f}
+.comic-menu-label{padding:4px 10px 0;font-size:12px;color:var(--muted)}
+.comic-menu-kinds{display:flex;flex-wrap:wrap;gap:4px;padding:2px 8px 6px}
+.comic-menu-kinds button{all:unset;cursor:pointer;padding:3px 8px;border:1px solid var(--line);border-radius:999px;font-size:13px}
+.comic-menu-kinds button.on{background:var(--focus);color:#fff;border-color:var(--focus)}
