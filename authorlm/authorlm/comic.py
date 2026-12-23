@@ -346,8 +346,30 @@ def parse_take(body: str) -> dict:
 
 # ----------------------------------------------------------------- writing
 
+BREAK = " / "
+
+
+def plain(text: str) -> str:
+    """A line's words with its lettering marks taken out: `*italic*`,
+    `**bold**` (`***both***`) and the line break ` / `. What is read aloud,
+    counted, or written as alt text is the plain words, so emphasis or a
+    break never changes a voice. A mark with no partner stays as written."""
+    parts = re.split(r"(\*\*|\*)", str(text))
+    keep = {m: parts.count(m) - parts.count(m) % 2 for m in ("**", "*")}
+    out = []
+    for part in parts:
+        if part in keep and keep[part] > 0:
+            keep[part] -= 1
+            continue
+        out.append(part)
+    words = re.sub(r"\s/\s", " ", "".join(out))
+    return " ".join(words.split())
+
+
 def format_line(kind: str, speaker: str, text: str) -> str:
-    text = " ".join(str(text).split())
+    # A balloon is one row of the script, so a typed line break is kept as
+    # ` / ` (the lettering breaks the balloon's line there).
+    text = BREAK.join(" ".join(r.split()) for r in str(text).split("\n") if r.strip())
     if not text:
         # `NAME: ` with nothing after it is not a line to the parser: the
         # row would stay in the file and drop out of the strip.
@@ -1034,9 +1056,9 @@ def alt_text(data: dict) -> str:
     parts = []
     for number, p in enumerate(shown(data), start=1):
         said = " ".join(
-            f"Sound: {ln.text}." if ln.kind == "sfx"
-            else f"Caption: {ln.text}" if ln.kind == "caption"
-            else f"{ln.speaker.title()}: {ln.text}"
+            f"Sound: {plain(ln.text)}." if ln.kind == "sfx"
+            else f"Caption: {plain(ln.text)}" if ln.kind == "caption"
+            else f"{ln.speaker.title()}: {plain(ln.text)}"
             for ln in p.lines)
         parts.append(f"Panel {number}. {_seen(p.slot.get('prompt', ''))} {said}".strip())
     return " ".join(parts)

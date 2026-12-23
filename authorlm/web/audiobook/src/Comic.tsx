@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Transport } from "./transport";
 import { useAudioEpoch } from "./audioGain";
-import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fontFor, outline, tail, tailBase, type Box, type Kind, type Line, type PanelLayout } from "./comicDraw";
+import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fontFor, outline, tail, tailBase, loadFaces, type Box, type Kind, type Line, type PanelLayout, type Row } from "./comicDraw";
 
 interface Cand { name: string; n: string; url: string; }
 interface Panel { index: number; key: string | null; hidden: boolean; description: string; cast: string[]; art: string | null; artUrl: string | null; candidates: Cand[]; lines: (Line & { lineno: number })[]; }
@@ -410,6 +410,13 @@ function TakeCard({ tk, i, onPick, disabled }: { tk: Take; i: number; onPick: ()
   );
 }
 
+// One lettered row's runs, as nested tspans: italic and bold per comicDraw
+// fontFor, so the editor shows what the export draws.
+function Runs({ row, kind }: { row: Row; kind: Kind }) {
+  return <>{row.map((x, k) => <tspan key={k} fontStyle={x.i ? "italic" : undefined}
+    fontWeight={x.b ? (kind === "caption" ? 700 : kind === "sfx" ? undefined : 800) : undefined}>{x.t}</tspan>)}</>;
+}
+
 // ------------------------------------------------------------------ the canvas
 
 function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote, variants, clearVariants, fitted, clearFitted }: {
@@ -431,7 +438,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
   const [commentAt, setCommentAt] = useState<string | null>(null);
   const [threads, setThreads] = useState<Thread[]>([]);
   const L = { dialogue: s.series.lettering.dialogue_font, sfx: s.series.lettering.sfx_font, upper: s.series.lettering.uppercase };
-  useEffect(() => { void document.fonts?.load(`700 40px "${L.dialogue}"`); void document.fonts?.load(`40px "${L.sfx}"`); }, [L.dialogue, L.sfx]);
+  useEffect(() => { void loadFaces(L.dialogue, L.sfx); }, [L.dialogue, L.sfx]);
   const loadComments = useCallback(() => t.request<Thread[]>("comments", { stem: s.stem }).then(setThreads).catch(() => {}), [t, s.stem]);
   useEffect(() => { void loadComments(); }, [loadComments]);
   useEffect(() => {
@@ -791,7 +798,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
             <path d={outline(ln.kind, b)} fill="#fff" stroke="#000" strokeWidth={5} strokeDasharray={ln.kind === "whisper" ? "14 10" : undefined} />
             {tl.wedge && <path d={tl.wedge} fill="#fff" />}
             <text textAnchor="middle" dominantBaseline="middle" style={{ font: fontFor(ln.kind, f.size, L.dialogue, L.sfx) }}>
-              {f.lines.map((r, i) => <tspan key={i} x={cx} y={cy + (i - (f.lines.length - 1) / 2) * f.size * 1.12}>{r}</tspan>)}
+              {f.lines.map((r, i) => <tspan key={i} x={cx} y={cy + (i - (f.lines.length - 1) / 2) * f.size * 1.12}><Runs row={r} kind={ln.kind} /></tspan>)}
             </text>
             {on && <>
               <rect x={b.x * S} y={b.y * S} width={b.w * S} height={b.h * S} fill="none" stroke="var(--focus)" strokeWidth={3} strokeDasharray="8 6" pointerEvents="none" />
@@ -813,7 +820,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
             <rect x={b.x * S} y={b.y * S} width={b.w * S} height={b.h * S} fill="transparent" />
             <text textAnchor="middle" dominantBaseline="middle" style={{ font: fontFor("sfx", f.size, L.dialogue, L.sfx) }}
               stroke="#fff" strokeWidth={f.size * 0.16} strokeLinejoin="round" paintOrder="stroke" fill="#000">
-              {f.lines.map((r, i) => <tspan key={i} x={cx} y={cy + (i - (f.lines.length - 1) / 2) * f.size}>{r}</tspan>)}
+              {f.lines.map((r, i) => <tspan key={i} x={cx} y={cy + (i - (f.lines.length - 1) / 2) * f.size}><Runs row={r} kind="sfx" /></tspan>)}
             </text>
             {on && <>
               <rect x={b.x * S} y={b.y * S} width={b.w * S} height={b.h * S} fill="none" stroke="var(--focus)" strokeWidth={3} strokeDasharray="8 6" pointerEvents="none" />
@@ -904,6 +911,7 @@ function BalloonTools({ line, panel, onChange, onDelete, onOrder, onComment, onR
       </div>
       <datalist id="comic-speakers">{panel.cast.map(c => <option key={c} value={c.toUpperCase()} />)}</datalist>
       <textarea rows={3} value={text} onChange={e => setText(e.target.value)} aria-label="Line text" />
+      <div className="muted small">*italic* · **bold** · a new line (Enter here, Shift+Enter in the balloon itself, or " / ") breaks the balloon's line there. The voices read only the words.</div>
       <div className="comic-row">
         <button className="btn" disabled={text === line.text} onClick={() => onChange({ text })}>Save the words</button>
         <button className="btn" onClick={onComment}>Comment on this balloon</button>
@@ -1052,7 +1060,7 @@ function loadImage(url: string | null): Promise<HTMLImageElement | null> {
 }
 
 export async function renderExports(s: Strip, L: { dialogue: string; sfx: string; upper: boolean }, boxes: (p: Panel) => PanelLayout) {
-  await document.fonts?.load(`700 40px "${L.dialogue}"`); await document.fonts?.load(`40px "${L.sfx}"`);
+  await loadFaces(L.dialogue, L.sfx);
   const P = s.series.export.panel_px || 1080, g = s.series.export.gutter_px || 24, bar = s.series.branding.title_bar ? 90 : 0;
   const out = s.panels.filter(p => !p.hidden);    // a hidden panel never leaves the editor
   const imgs = await Promise.all(out.map(p => loadImage(p.artUrl)));

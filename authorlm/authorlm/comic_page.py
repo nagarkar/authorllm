@@ -1402,7 +1402,7 @@ def set_voice(manuscript: dict, params: dict) -> dict:
 def hear_line(manuscript: dict, key: str, text: str) -> dict:
     """The words in the character's voice: a URL the page plays."""
     root = _root(manuscript)
-    path = comic_voices.speak(root, key, text.strip()[:400], comic.load_series(root))
+    path = comic_voices.speak(root, key, comic.plain(text)[:400], comic.load_series(root))
     return {"url": _raw_url(manuscript, str(path.relative_to(root)))}
 
 

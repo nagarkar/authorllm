@@ -198,9 +198,9 @@ def spoken_lines(series: dict, panel) -> list[tuple[str, str]]:
     out = []
     for ln in panel.lines:
         if ln.kind == "caption":
-            out.append(("narrator", ln.text))
+            out.append(("narrator", comic.plain(ln.text)))
         elif ln.kind in SPOKEN and ln.speaker:
-            out.append((comic.speaker_cast(series, ln.speaker), ln.text))
+            out.append((comic.speaker_cast(series, ln.speaker), comic.plain(ln.text)))
     return out
 
 
