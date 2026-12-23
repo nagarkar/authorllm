@@ -674,7 +674,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
               commitPanel(key, next, "move a box");
             }}
             onText={(n, text) => setLine(p.index, n, { text })}
-            onAddAt={(pt) => void addBalloonAt(p.index, pt)} onDeleteLine={(n) => void deleteLine(p.index, n)} />
+            onAddAt={(pt) => void addBalloonAt(p.index, pt)} onDeleteLine={(n) => void deleteLine(p.index, n)}
+            onKind={(n, kind) => void setLine(p.index, n, { kind })} onOrder={(n, to) => void moveLine(p.index, n, to)} />
           </div>
         ))}
       </div>
@@ -731,13 +732,23 @@ function svgPoint(svg: SVGSVGElement, e: { clientX: number; clientY: number }): 
   return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
 }
 
-function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins, onAddAt, onDeleteLine }: {
+function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins, onAddAt, onDeleteLine, onKind, onOrder }: {
   p: Panel; L: { dialogue: string; sfx: string; upper: boolean }; layout: PanelLayout; sel: Sel; setSel: (s: Sel) => void;
   editing: { panel: number; n: number } | null; setEditing: React.Dispatch<React.SetStateAction<{ panel: number; n: number } | null>>;
   onMoved: (l: PanelLayout) => void; onText: (n: number, text: string) => void; areaMode: boolean; onArea: (a: number[]) => void; pins: Thread[];
   onAddAt: (pt: { x: number; y: number }) => void; onDeleteLine: (n: number) => void;
+  onKind: (n: number, kind: Kind) => void; onOrder: (n: number, to: number) => void;
 }) {
   const svg = useRef<SVGSVGElement>(null);
+  // The balloon menu: double-click, right-click, or a long press on a phone.
+  const [menu, setMenu] = useState<{ target: "balloon" | "sfx"; n: number; x: number; y: number } | null>(null);
+  // A finger on a balloon that is not selected yet may be scrolling past:
+  // it selects the balloon only when lifted without the page moving (a
+  // scroll ends in pointercancel instead), and opens the menu when held.
+  const tap = useRef<{ id: number; target: "balloon" | "sfx"; n: number; x: number; y: number; timer: number } | null>(null);
+  const hold = (target: "balloon" | "sfx", n: number, x: number, y: number) =>
+    window.setTimeout(() => { tap.current = null; setDrag(null); setLive(null); setSel({ panel: p.index, kind: target, n }); setMenu({ target, n, x, y }); }, 550);
+  const dropTap = () => { if (tap.current) window.clearTimeout(tap.current.timer); tap.current = null; };
   const [drag, setDrag] = useState<Drag>(null);
   const [live, setLive] = useState<PanelLayout | null>(null);
   const [area, setArea] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
@@ -745,8 +756,16 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
   const byN = new Map(p.lines.map(l => [l.n, l]));
   const start = (e: React.PointerEvent, target: "balloon" | "sfx", n: number, mode: NonNullable<Drag>["mode"]) => {
     if (areaMode) return;
-    e.stopPropagation(); e.preventDefault();
+    e.stopPropagation();
     const pt = svgPoint(svg.current!, e);
+    setMenu(null); dropTap();
+    const chosen = sel?.panel === p.index && sel.kind === target && sel.n === n;
+    if (e.pointerType === "touch" && !chosen) {
+      tap.current = { id: e.pointerId, target, n, x: pt.x, y: pt.y, timer: hold(target, n, pt.x, pt.y) };
+      return;
+    }
+    e.preventDefault();
+    if (e.pointerType === "touch") tap.current = { id: e.pointerId, target, n, x: pt.x, y: pt.y, timer: hold(target, n, pt.x, pt.y) };
     const box = (target === "sfx" ? layout.sfx : layout.balloons).find(b => b.n === n)!;
     setSel({ panel: p.index, kind: target, n });
     setDrag({ panel: p.index, target, n, mode, x0: pt.x, y0: pt.y, box: { ...box } });
@@ -755,6 +774,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
   const move = (e: React.PointerEvent) => {
     const pt = svgPoint(svg.current!, e);
     if (area) { setArea({ ...area, x1: pt.x, y1: pt.y }); return; }
+    if (tap.current && Math.hypot(pt.x - tap.current.x, pt.y - tap.current.y) > 0.012) dropTap();
     if (!drag) return;
     const dx = pt.x - drag.x0, dy = pt.y - drag.y0, b = { ...drag.box };
     if (drag.mode === "move") { b.x += dx; b.y += dy; if (b.tx != null) { b.tx += dx; b.ty! += dy; } if (b.j) b.j = { ...b.j, x: b.j.x + dx, y: b.j.y + dy }; }
@@ -770,7 +790,10 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
     const list = (drag.target === "sfx" ? layout.sfx : layout.balloons).map(x => x.n === drag.n ? b : x);
     setLive(drag.target === "sfx" ? { ...layout, sfx: list } : { ...layout, balloons: list });
   };
-  const end = () => {
+  const end = (e?: React.PointerEvent) => {
+    const t = tap.current;
+    if (t && e?.type === "pointerup" && e.pointerId === t.id) { dropTap(); setSel({ panel: p.index, kind: t.target, n: t.n }); }
+    else if (e?.type !== "pointerleave") dropTap();
     if (area) {
       const x = Math.min(area.x0, area.x1), y = Math.min(area.y0, area.y1), w = Math.abs(area.x1 - area.x0), h = Math.abs(area.y1 - area.y0);
       setArea(null); if (w > 0.02 && h > 0.02) onArea([x, y, w, h]); return;
@@ -783,7 +806,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
   return (
     <div className="comic-panel" data-panel={p.index}>
       <svg ref={svg} viewBox={`0 0 ${S} ${S}`} role="img" aria-label={`Panel ${p.index + 1}: ${p.description}`}
-        onPointerMove={move} onPointerUp={end} onPointerLeave={end}
+        onPointerMove={move} onPointerUp={end} onPointerLeave={end} onPointerCancel={end}
         onPointerDown={(e) => { if (areaMode) { const pt = svgPoint(svg.current!, e); setArea({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y }); } else setSel(null); }}
         onDoubleClick={(e) => { if (!areaMode && !(e.target as Element).closest(".balloon,.sfx")) onAddAt(svgPoint(svg.current!, e)); }}
         className={areaMode ? "marking" : ""}>
@@ -796,7 +819,9 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
           const on = sel?.panel === p.index && sel.kind === "balloon" && sel.n === b.n;
           const cx = (b.x + b.w / 2) * S, cy = (b.y + b.h / 2) * S;
           return <g key={`b${b.n}`} className={`balloon ${on ? "on" : ""}`} data-n={b.n}
-            onPointerDown={e => start(e, "balloon", b.n, "move")} onDoubleClick={() => setEditing({ panel: p.index, n: b.n })}>
+            onPointerDown={e => start(e, "balloon", b.n, "move")}
+            onDoubleClick={e => { const pt = svgPoint(svg.current!, e); setMenu({ target: "balloon", n: b.n, x: pt.x, y: pt.y }); }}
+            onContextMenu={e => { e.preventDefault(); const pt = svgPoint(svg.current!, e); setSel({ panel: p.index, kind: "balloon", n: b.n }); setMenu({ target: "balloon", n: b.n, x: pt.x, y: pt.y }); }}>
             {tl.wedge && <path d={tl.wedge} fill="#fff" stroke="#000" strokeWidth={5} strokeDasharray={ln.kind === "whisper" ? "14 10" : undefined} />}
             {tl.dots?.map((d, i) => <circle key={i} cx={d.x} cy={d.y} r={d.r} fill="#fff" stroke="#000" strokeWidth={5} />)}
             {b.j && <path d={neck(b, b.j)} fill="#fff" stroke="#000" strokeWidth={5} strokeDasharray={ln.kind === "whisper" ? "14 10" : undefined} />}
@@ -832,7 +857,9 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
           const on = sel?.panel === p.index && sel.kind === "sfx" && sel.n === b.n;
           const cx = (b.x + b.w / 2) * S, cy = (b.y + b.h / 2) * S;
           return <g key={`s${b.n}`} className={`sfx ${on ? "on" : ""}`} data-n={b.n} transform={`rotate(${b.rot || 0} ${cx} ${cy})`}
-            onPointerDown={e => start(e, "sfx", b.n, "move")} onDoubleClick={() => setEditing({ panel: p.index, n: b.n })}>
+            onPointerDown={e => start(e, "sfx", b.n, "move")}
+            onDoubleClick={e => { const pt = svgPoint(svg.current!, e); setMenu({ target: "sfx", n: b.n, x: pt.x, y: pt.y }); }}
+            onContextMenu={e => { e.preventDefault(); const pt = svgPoint(svg.current!, e); setSel({ panel: p.index, kind: "sfx", n: b.n }); setMenu({ target: "sfx", n: b.n, x: pt.x, y: pt.y }); }}>
             <rect x={b.x * S} y={b.y * S} width={b.w * S} height={b.h * S} fill="transparent" />
             <text textAnchor="middle" dominantBaseline="middle" style={{ font: fontFor("sfx", f.size, L.dialogue, L.sfx) }}
               stroke="#fff" strokeWidth={f.size * 0.16} strokeLinejoin="round" paintOrder="stroke" fill="#000">
@@ -871,8 +898,44 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
         setEditing(e => e && e.panel === p.index && e.n === n ? null : e);
         if (text != null && text !== byN.get(n)?.text) onText(n, text);
       }} />}
+      {menu && byN.get(menu.n) && <BalloonMenu at={menu} line={byN.get(menu.n)!} count={p.lines.length} onClose={() => setMenu(null)}
+        onEdit={() => { setMenu(null); setEditing({ panel: p.index, n: menu.n }); }}
+        onKind={(k) => { setMenu(null); onKind(menu.n, k); }}
+        onOrder={(to) => { setMenu(null); onOrder(menu.n, to); }}
+        onDelete={() => { setMenu(null); onDeleteLine(menu.n); }} />}
     </div>
   );
+}
+
+// What can be done to one balloon, by the balloon: its words, its type, its
+// place in the speaking order, delete. Closes on Escape or a click elsewhere.
+function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDelete }: {
+  at: { target: "balloon" | "sfx"; x: number; y: number }; line: Line; count: number; onClose: () => void;
+  onEdit: () => void; onKind: (k: Kind) => void; onOrder: (to: number) => void; onDelete: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const away = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("pointerdown", away, true); document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("pointerdown", away, true); document.removeEventListener("keydown", key); };
+  }, [onClose]);
+  const left = `${Math.min(Math.max(at.x, 0), 0.55) * 100}%`, top = `${Math.min(Math.max(at.y, 0), 0.45) * 100}%`;
+  return <div ref={ref} className="comic-menu" role="menu" style={{ left, top }} onPointerDown={e => e.stopPropagation()}>
+    <button role="menuitem" onClick={onEdit}>Edit the words</button>
+    {at.target === "balloon" && <>
+      <div className="comic-menu-label">Type</div>
+      <div className="comic-menu-kinds">
+        {KINDS.filter(k => k !== "sfx").map(k => <button key={k} role="menuitemradio" aria-checked={line.kind === k}
+          className={line.kind === k ? "on" : ""} onClick={() => line.kind !== k && onKind(k)}>{k}</button>)}
+      </div>
+    </>}
+    {count > 1 && <>
+      <button role="menuitem" disabled={line.n === 0} onClick={() => onOrder(line.n - 1)}>↑ Say earlier</button>
+      <button role="menuitem" disabled={line.n === count - 1} onClick={() => onOrder(line.n + 1)}>↓ Say later</button>
+    </>}
+    <button role="menuitem" className="danger" onClick={onDelete}>Delete the line</button>
+  </div>;
 }
 
 // The × on a selected balloon or sound effect: deletes its line, with undo.
