@@ -22,34 +22,91 @@ function ctx(): CanvasRenderingContext2D {
   return measurer;
 }
 
-export function fontFor(kind: Kind, size: number, dialogue: string, sfx: string): string {
-  return kind === "sfx" ? `${size}px "${sfx}", Impact, sans-serif`
-    : `${kind === "caption" ? "" : "700 "}${size}px "${dialogue}", "Comic Sans MS", sans-serif`;
+/** A stretch of a line lettered one way: `*italic*`, `**bold**`. */
+export interface Run { t: string; b: boolean; i: boolean; }
+export type Row = Run[];
+
+/** The line's words as styled runs and hard rows. `*x*` is italic, `**x**`
+ *  bold, `***x***` both; ` / ` breaks the balloon's line there (the script
+ *  keeps one row per balloon, comic.py format_line). A mark with no partner
+ *  stays as written, as comic.py plain() reads it. */
+export function parse(text: string): Row[] {
+  const parts = text.split(/(\*\*|\*)/);
+  const keep: Record<string, number> = {};
+  for (const m of ["**", "*"]) { const n = parts.filter(p => p === m).length; keep[m] = n - (n % 2); }
+  const rows: Row[] = [[]]; let b = false, i = false;
+  const push = (t: string) => {
+    const row = rows[rows.length - 1], last = row[row.length - 1];
+    if (last && last.b === b && last.i === i) last.t += t; else row.push({ t, b, i });
+  };
+  for (const p of parts) {
+    if ((p === "**" || p === "*") && keep[p] > 0) { keep[p]--; if (p === "**") b = !b; else i = !i; continue; }
+    p.split(/\s\/\s/).forEach((piece, k) => { if (k) rows.push([]); if (piece) push(piece); });
+  }
+  return rows.map(r => r.filter(x => x.t)).filter(r => r.length);
 }
 
-export function wrap(text: string, width: number, font: string): string[] {
-  const c = ctx(); c.font = font;
-  const out: string[] = []; let cur = "";
-  for (const word of text.split(/\s+/).filter(Boolean)) {
-    const next = cur ? `${cur} ${word}` : word;
-    if (c.measureText(next).width <= width || !cur) cur = next; else { out.push(cur); cur = word; }
+/** Every face the lettering may use, loaded before drawing, so an italic
+ *  or bold word in an export is never set in a fallback font. */
+export async function loadFaces(dialogue: string, sfx: string): Promise<void> {
+  const faces = ["400", "700", "800", "italic 400", "italic 700", "italic 800"].map(f => `${f} 40px "${dialogue}"`);
+  await Promise.all([...faces, `40px "${sfx}"`].map(f => document.fonts?.load(f).catch(() => [])));
+}
+
+export const rowText = (r: Row) => r.map(x => x.t).join("");
+
+export function fontFor(kind: Kind, size: number, dialogue: string, sfx: string, run?: { b: boolean; i: boolean }): string {
+  const it = run?.i ? "italic " : "";
+  if (kind === "sfx") return `${it}${size}px "${sfx}", Impact, sans-serif`;
+  // Dialogue is lettered bold already, so its bold is the heavier 800.
+  const weight = kind === "caption" ? (run?.b ? 700 : 400) : (run?.b ? 800 : 700);
+  return `${it}${weight} ${size}px "${dialogue}", "Comic Sans MS", sans-serif`;
+}
+
+/** How wide a row is when each run is set in its own font. */
+export function rowWidth(r: Row, fontOf: (x: Run) => string): number {
+  const c = ctx(); let w = 0;
+  for (const x of r) { c.font = fontOf(x); w += c.measureText(x.t).width; }
+  return w;
+}
+
+/** Wrap the line's rows to a width; a hard break always starts a new row. */
+export function wrap(rows: Row[], width: number, fontOf: (x: Run) => string): Row[] {
+  const out: Row[] = [];
+  for (const hard of rows) {
+    // Words, each a list of runs (a word can change style partway).
+    const words: Row[] = [[]];
+    for (const x of hard) x.t.split(/(\s+)/).forEach(piece => {
+      if (/^\s+$/.test(piece)) words.push([]); else if (piece) words[words.length - 1].push({ ...x, t: piece });
+    });
+    let cur: Row = [];
+    for (const word of words.filter(w => w.length)) {
+      const next: Row = cur.length ? [...cur, { ...word[0], t: " " }, ...word] : word;
+      if (!cur.length || rowWidth(next, fontOf) <= width) cur = next; else { out.push(cur); cur = word; }
+    }
+    if (cur.length) out.push(cur);
   }
-  if (cur) out.push(cur);
-  return out;
+  // Neighbouring words of one style become one run again.
+  return out.map(r => r.reduce<Row>((acc, x) => {
+    const last = acc[acc.length - 1];
+    if (last && last.b === x.b && last.i === x.i) last.t += x.t; else acc.push({ ...x });
+    return acc;
+  }, []));
 }
 
 /** The lines and size that fit a box: the largest size up to the series'
  *  default whose wrapped lines fill at most the box's inner height. */
-export function fit(line: Line, b: Box, dialogue: string, sfx: string, upper: boolean): { lines: string[]; size: number } {
-  const text = line.kind === "sfx" || upper && line.kind !== "caption" ? line.text.toUpperCase() : line.text;
+export function fit(line: Line, b: Box, dialogue: string, sfx: string, upper: boolean): { lines: Row[]; size: number } {
+  const up = line.kind === "sfx" || upper && line.kind !== "caption";
+  const text = parse(line.text).map(r => r.map(x => ({ ...x, t: up ? x.t.toUpperCase() : x.t })));
   const w = b.w * S, h = b.h * S;
   const inner = line.kind === "caption" || line.kind === "sfx" ? 0.9 : 0.74;
   let size = line.kind === "sfx" ? Math.min(h * 0.8, 160) : 40;
   for (; size > 14; size -= 2) {
-    const lines = wrap(text, w * inner, fontFor(line.kind, size, dialogue, sfx));
+    const lines = wrap(text, w * inner, x => fontFor(line.kind, size, dialogue, sfx, x));
     if (lines.length * size * 1.12 <= h * (line.kind === "caption" ? 0.85 : 0.72)) return { lines, size };
   }
-  return { lines: wrap(text, w * inner, fontFor(line.kind, 14, dialogue, sfx)), size: 14 };
+  return { lines: wrap(text, w * inner, x => fontFor(line.kind, 14, dialogue, sfx, x)), size: 14 };
 }
 
 /** The balloon outline as an SVG path in panel units (also fed to Path2D). */
@@ -159,6 +216,17 @@ export function boxesFor(stored: PanelLayout | undefined, lines: Line[], spots: 
   };
 }
 
+/** One row centred on (cx, y), each run in its own font, as the SVG's
+ *  nested tspans set it. */
+function drawRow(c: CanvasRenderingContext2D, r: Row, cx: number, y: number, fontOf: (x: Run) => string, stroke: boolean) {
+  let x = cx - rowWidth(r, fontOf) / 2; c.textAlign = "left";
+  for (const run of r) {
+    c.font = fontOf(run);
+    if (stroke) c.strokeText(run.t, x, y);
+    c.fillText(run.t, x, y); x += c.measureText(run.t).width;
+  }
+}
+
 export interface Lettering { dialogue: string; sfx: string; upper: boolean; }
 
 /** Draw a panel's art and lettering on a canvas of side `px`. */
@@ -186,18 +254,18 @@ export function drawPanel(c: CanvasRenderingContext2D, img: HTMLImageElement | n
     // tail's mouth.
     if (t.wedge) c.fill(new Path2D(t.wedge));
     const { lines: rows, size } = fit(ln, b, L.dialogue, L.sfx, L.upper);
-    c.fillStyle = "#000"; c.font = fontFor(ln.kind, size, L.dialogue, L.sfx); c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillStyle = "#000"; c.textBaseline = "middle";
     const cx = (b.x + b.w / 2) * S, cy = (b.y + b.h / 2) * S, lh = size * 1.12;
-    rows.forEach((r, i) => c.fillText(r, cx, cy + (i - (rows.length - 1) / 2) * lh));
+    rows.forEach((r, i) => drawRow(c, r, cx, cy + (i - (rows.length - 1) / 2) * lh, x => fontFor(ln.kind, size, L.dialogue, L.sfx, x), false));
   }
   for (const b of layout.sfx) {
     const ln = byN.get(b.n); if (!ln) continue;
     const { lines: rows, size } = fit(ln, b, L.dialogue, L.sfx, true);
     c.save();
     c.translate((b.x + b.w / 2) * S, (b.y + b.h / 2) * S); c.rotate(((b.rot || 0) * Math.PI) / 180);
-    c.font = fontFor("sfx", size, L.dialogue, L.sfx); c.textAlign = "center"; c.textBaseline = "middle";
+    c.textBaseline = "middle";
     c.lineJoin = "round"; c.lineWidth = size * 0.16; c.strokeStyle = "#fff"; c.fillStyle = "#000";
-    rows.forEach((r, i) => { const yy = (i - (rows.length - 1) / 2) * size; c.strokeText(r, 0, yy); c.fillText(r, 0, yy); });
+    rows.forEach((r, i) => drawRow(c, r, 0, (i - (rows.length - 1) / 2) * size, x => fontFor("sfx", size, L.dialogue, L.sfx, x), true));
     c.restore();
   }
   c.restore();

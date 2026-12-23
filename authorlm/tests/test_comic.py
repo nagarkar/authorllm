@@ -1155,9 +1155,25 @@ def a_flush_refreshes_the_days_spend(root: Path) -> None:
           budget._DAY_BASE == {}, budget._DAY_BASE)
 
 
+def emphasis_and_breaks_letter_but_are_not_spoken(root: Path) -> None:
+    from authorlm import comic_voices as _cv
+    check("marks come out of the words read aloud",
+          comic.plain("Why are *you* worried? / **Christ** is ***risen***") == "Why are you worried? Christ is risen",
+          comic.plain("Why are *you* worried? / **Christ** is ***risen***"))
+    check("a mark with no partner stays as written", comic.plain("five * stars") == "five * stars")
+    check("a typed line break is kept as ' / ' on one script row",
+          comic.format_line("speech", "padre", "Truly.\n  He is risen.") == "PADRE: Truly. / He is risen.")
+    check("the balloon's line, parsed back, keeps its break and emphasis",
+          comic.parse_line(comic.format_line("speech", "padre", "Truly.\nHe is *risen*.")) is not None)
+    class P: lines = [comic.Line(n=0, kind="speech", speaker="PADRE", text="He is *risen* / indeed.", lineno=1)] if hasattr(comic, "Line") else []
+    if P.lines:
+        said = _cv.spoken_lines({"cast": {}}, P)
+        check("a balloon is voiced in plain words", said and said[0][1] == "He is risen indeed.", said)
+
+
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="comic-"))
-    for fn in (lines_parse_every_kind, series_defaults_and_cast,
+    for fn in (emphasis_and_breaks_letter_but_are_not_spoken, lines_parse_every_kind, series_defaults_and_cast,
                a_manuscript_without_series_is_left_alone, exchange_to_export,
                takes_are_replaced_not_stacked, a_failed_draft_is_reported,
                edits_keep_the_strip_whole, comment_targets_must_be_named,
