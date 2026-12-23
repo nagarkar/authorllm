@@ -25,7 +25,9 @@ interface SeriesInfo { name: string; series: Series; cast: CastMember[]; strips:
 interface Job { id: string; kind: string; state: "running" | "done" | "failed" | "missing"; error: string; result: unknown; progress?: { done: number; of: number; written: string[] }; }
 interface CommentItem { id: string; comment: string; state: string; outcome: string | null; answer: string | null; error: string | null; proposal: { outcome: string; proposed: string | null; note: string | null; panel: number | null; line: number | null } | null; applied: unknown; }
 interface Thread { thread: string; anchor: string; dismissed: boolean; items: CommentItem[]; }
-interface Step { label: string; undo: () => Promise<void>; redo: () => Promise<void>; }
+// `panel` is the key of the one panel a step changes; a step without one
+// (moving, deleting or restoring a panel) changes the strip as a whole.
+interface Step { label: string; undo: () => Promise<void>; redo: () => Promise<void>; panel?: string; }
 type Sel = { panel: number; kind: "balloon" | "sfx"; n: number } | null;
 type Drag = { panel: number; target: "balloon" | "sfx"; n: number; mode: "move" | "size" | "tail" | "base" | "rotate" | "move2" | "size2"; x0: number; y0: number; box: Box } | null;
 
@@ -468,10 +470,17 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     layoutRef.current = next;
     setLayout(next);
   };
+  // A step on one panel's boxes puts back only that panel's boxes, so it can
+  // be undone on its own after changes to other panels.
   const commitPanel = (key: string, next: PanelLayout, label: string) => {
-    const before = layoutRef.current, after = { ...before, [key]: next };
-    void saveLayout(after);
-    record({ label, undo: () => saveLayout(before), redo: () => saveLayout(after) });
+    const was = layoutRef.current[key];
+    const put = (v: PanelLayout | undefined) => {
+      const cur = { ...layoutRef.current };
+      if (v) cur[key] = v; else delete cur[key];
+      return saveLayout(cur);
+    };
+    void put(next);
+    record({ label, panel: key, undo: () => put(was), redo: () => put(next) });
   };
   // A look at the art came back: every balloon goes over its speaker as
   // found there; sound effects stay. One step, so Undo puts them back.
@@ -497,7 +506,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
       if (v.kind && v.kind !== ln.kind) await adoptLayout();
     };
     await run(change);
-    record({ label: "edit a line", undo: () => run(before), redo: () => run(change) });
+    record({ label: "edit a line", panel: s.panels[panel].key || undefined, undo: () => run(before), redo: () => run(change) });
   };
   // Panels move and go with undo; art, balloons and comments go with them
   // (comic_page.move_panel / delete_panel).
@@ -532,7 +541,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
   const hidePanel = async (panel: number, hidden: boolean) => {
     const run = (h: boolean) => panelOp(async () => { await call("hidePanel", { panel, hidden: h }); });
     await run(hidden);
-    record({ label: hidden ? "hide a panel" : "show a panel", undo: () => run(!hidden), redo: () => run(hidden) });
+    record({ label: hidden ? "hide a panel" : "show a panel", panel: s.panels[panel].key || undefined, undo: () => run(!hidden), redo: () => run(hidden) });
   };
   const deletePanel = async (panel: number) => {
     let rows: string[] = [];
@@ -552,7 +561,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
       setSel({ panel, kind, n: b });
     };
     setEditing(null); await go(n, to);
-    record({ label: to < n ? "say a line earlier" : "say a line later", undo: () => go(to, n), redo: () => go(n, to) });
+    record({ label: to < n ? "say a line earlier" : "say a line later", panel: s.panels[panel].key || undefined, undo: () => go(to, n), redo: () => go(n, to) });
   };
   // Delete a line (its balloon goes with it) with undo: from the balloon's
   // tools, its × on the picture, or the Delete key.
@@ -569,7 +578,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
       await reload(); await adoptLayout();
     };
     setSel(null); setEditing(null); await del();
-    record({ label: "delete a line", undo: back, redo: del });
+    record({ label: "delete a line", panel: s.panels[panel].key || undefined, undo: back, redo: del });
   };
   // Double-click on the picture: a new speech balloon there, open for typing.
   // One add at a time: a second double-click while the first is still
@@ -581,7 +590,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     try { await addBalloon(panel, p, pt); } finally { adding.current = false; }
   };
   const addBalloon = async (panel: number, p: Panel, pt: { x: number; y: number }) => {
-    if (!p.key && !(await call<{ key: string }>("keyPanel", { panel }))?.key) return;
+    const key = p.key || (await call<{ key: string }>("keyPanel", { panel }))?.key;
+    if (!key) return;
     const w = 0.4, h = 0.14;
     const x = Math.max(0.01, Math.min(0.99 - w, pt.x - w / 2)), y = Math.max(0.01, Math.min(0.99 - h, pt.y - h / 2));
     const boxes = { balloons: { x, y, w, h, tx: x + w / 2, ty: Math.min(0.95, y + h + 0.15) } };
@@ -595,7 +605,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     if (!first) return;  // not added: nothing to undo, nothing to type into
     const n = first.n;
     const del = async () => { await call("deleteLine", { panel, n }); setSel(null); setEditing(null); await reload(); await adoptLayout(); };
-    record({ label: "add a balloon", undo: del, redo: async () => { await add(); } });
+    record({ label: "add a balloon", panel: key, undo: del, redo: async () => { await add(); } });
     setSel({ panel, kind: "balloon", n }); setEditing({ panel, n });
   };
   // Where a balloon's tail leaves it: left, middle or right.
@@ -608,6 +618,23 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
     commitPanel(key, { ...cur, balloons: cur.balloons.map(b => b.n === n ? { ...b, tb } : b) }, "move a tail");
   };
   const doUndo = async () => { const step = undo[undo.length - 1]; if (!step) return; setUndo(u => u.slice(0, -1)); await step.undo(); setRedo(r => [...r, step]); };
+  // Undo the last change to one panel, leaving later changes to other
+  // panels alone. It reaches back only to the last change to the strip as a
+  // whole (a panel moved or deleted), which renumbers the panels the steps
+  // before it were made against. The step goes on the Redo list.
+  const panelStep = (key: string | null): number => {
+    if (!key) return -1;
+    for (let i = undo.length - 1; i >= 0; i--) {
+      if (!undo[i].panel) return -1;
+      if (undo[i].panel === key) return i;
+    }
+    return -1;
+  };
+  const undoPanel = async (key: string | null) => {
+    const i = panelStep(key); if (i < 0) return;
+    const step = undo[i];
+    setUndo(u => u.filter((_, k) => k !== i)); await step.undo(); setRedo(r => [...r, step]);
+  };
   const doRedo = async () => { const step = redo[redo.length - 1]; if (!step) return; setRedo(r => r.slice(0, -1)); await step.redo(); setUndo(u => [...u, step]); };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -663,6 +690,9 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
           <button className="linkish comic-hide-toggle" disabled={moving} aria-pressed={p.hidden}
             aria-label={p.hidden ? `Show panel ${p.index + 1} in the export` : `Hide panel ${p.index + 1} from the export`}
             onClick={() => void hidePanel(p.index, !p.hidden)}>{p.hidden ? "Show" : "Hide"}</button>
+          <button className="linkish" disabled={moving || panelStep(p.key) < 0} onClick={() => void undoPanel(p.key)}
+            title={panelStep(p.key) >= 0 ? `Undo ${undo[panelStep(p.key)].label} in this panel` : "Nothing to undo in this panel"}
+            aria-label={`Undo the last change to panel ${p.index + 1}`}>↶</button>
           </div>
           <PanelView key={p.index} p={p} L={L} layout={boxes(p)} sel={sel} setSel={setSel}
             editing={editing} setEditing={setEditing} areaMode={areaMode === p.index}
@@ -675,7 +705,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
             }}
             onText={(n, text) => setLine(p.index, n, { text })}
             onAddAt={(pt) => void addBalloonAt(p.index, pt)} onDeleteLine={(n) => void deleteLine(p.index, n)}
-            onKind={(n, kind) => void setLine(p.index, n, { kind })} onOrder={(n, to) => void moveLine(p.index, n, to)} />
+            onKind={(n, kind) => void setLine(p.index, n, { kind })} onOrder={(n, to) => void moveLine(p.index, n, to)}
+            undoLabel={panelStep(p.key) >= 0 ? undo[panelStep(p.key)].label : null} onUndo={() => void undoPanel(p.key)} />
           </div>
         ))}
       </div>
@@ -703,7 +734,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
       {s.panels.map(p => <PanelTools key={p.key || `at-${p.index}`} p={p} s={s} call={call} reload={reload} addJob={addJob} rendering={running("render", p.index)} renderLabel={renderLabel(p.index)} fitting={running("fit", p.index)}
         moving={moving} onMove={(to) => movePanel(p.index, to)} onDelete={() => deletePanel(p.index)}
         onComment={() => setCommentAt(`panel:${p.index}`)} onArea={() => setAreaMode(p.index)}
-        onAdded={(ln, n) => record({ label: "add a line",
+        onAdded={(ln, n) => record({ label: "add a line", panel: p.key || undefined,
           undo: async () => { await call("deleteLine", { panel: p.index, n }); await reload(); await adoptLayout(); },
           redo: async () => { await call("addLine", { panel: p.index, at: n, ...ln }); await reload(); await adoptLayout(); } })} />)}
       <Comments t={t} threads={threads} reload={loadComments} after={reload} addJob={addJob} s={s} />
@@ -732,12 +763,13 @@ function svgPoint(svg: SVGSVGElement, e: { clientX: number; clientY: number }): 
   return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
 }
 
-function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins, onAddAt, onDeleteLine, onKind, onOrder }: {
+function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins, onAddAt, onDeleteLine, onKind, onOrder, undoLabel, onUndo }: {
   p: Panel; L: { dialogue: string; sfx: string; upper: boolean }; layout: PanelLayout; sel: Sel; setSel: (s: Sel) => void;
   editing: { panel: number; n: number } | null; setEditing: React.Dispatch<React.SetStateAction<{ panel: number; n: number } | null>>;
   onMoved: (l: PanelLayout) => void; onText: (n: number, text: string) => void; areaMode: boolean; onArea: (a: number[]) => void; pins: Thread[];
   onAddAt: (pt: { x: number; y: number }) => void; onDeleteLine: (n: number) => void;
   onKind: (n: number, kind: Kind) => void; onOrder: (n: number, to: number) => void;
+  undoLabel: string | null; onUndo: () => void;
 }) {
   const svg = useRef<SVGSVGElement>(null);
   // The balloon menu: double-click, right-click, or a long press on a phone.
@@ -899,6 +931,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
         if (text != null && text !== byN.get(n)?.text) onText(n, text);
       }} />}
       {menu && byN.get(menu.n) && <BalloonMenu at={menu} line={byN.get(menu.n)!} count={p.lines.length} onClose={() => setMenu(null)}
+        undoLabel={undoLabel} onUndo={() => { setMenu(null); onUndo(); }}
         onEdit={() => { setMenu(null); setEditing({ panel: p.index, n: menu.n }); }}
         onKind={(k) => { setMenu(null); onKind(menu.n, k); }}
         onOrder={(to) => { setMenu(null); onOrder(menu.n, to); }}
@@ -909,8 +942,9 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
 
 // What can be done to one balloon, by the balloon: its words, its type, its
 // place in the speaking order, delete. Closes on Escape or a click elsewhere.
-function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDelete }: {
+function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDelete, undoLabel, onUndo }: {
   at: { target: "balloon" | "sfx"; x: number; y: number }; line: Line; count: number; onClose: () => void;
+  undoLabel: string | null; onUndo: () => void;
   onEdit: () => void; onKind: (k: Kind) => void; onOrder: (to: number) => void; onDelete: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -922,6 +956,7 @@ function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDele
   }, [onClose]);
   const left = `${Math.min(Math.max(at.x, 0), 0.55) * 100}%`, top = `${Math.min(Math.max(at.y, 0), 0.45) * 100}%`;
   return <div ref={ref} className="comic-menu" role="menu" style={{ left, top }} onPointerDown={e => e.stopPropagation()}>
+    <button role="menuitem" disabled={!undoLabel} onClick={onUndo}>↶ Undo {undoLabel ? `“${undoLabel}” in this panel` : "(nothing in this panel)"}</button>
     <button role="menuitem" onClick={onEdit}>Edit the words</button>
     {at.target === "balloon" && <>
       <div className="comic-menu-label">Type</div>
