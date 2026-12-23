@@ -322,3 +322,30 @@ export function drawPanel(c: CanvasRenderingContext2D, img: HTMLImageElement | n
   }
   c.restore();
 }
+
+/** A line's words as a reader says them: no lettering marks, breaks or
+ *  joins (comic.py plain() reads them the same way). */
+export function plainWords(text: string): string {
+  return parse(text.replace(/\s*\/\/\s*/g, " ")).map(rowText).join(" ").replace(/\s+/g, " ").trim();
+}
+
+const VOICE: Partial<Record<Kind, string>> = { thought: " (thinks)", shout: " (shouts)", whisper: " (whispers)" };
+
+/** The strip as a script to paste anywhere: title, cast, then each panel a
+ *  reader sees (hidden ones are left out, the rest numbered as shown), with
+ *  every line after its speaker's name. */
+export function scriptText(title: string, panels: { hidden: boolean; cast: string[]; lines: Line[] }[]): string {
+  const shown = panels.filter(p => !p.hidden);
+  const cast: string[] = [];
+  for (const p of shown) for (const c of p.cast) if (!cast.includes(c.toLowerCase())) cast.push(c.toLowerCase());
+  const name = (c: string) => c.replace(/\b\w/g, m => m.toUpperCase());
+  const out = [title, "", `Cast: ${cast.map(name).join(", ")}`];
+  shown.forEach((p, i) => {
+    out.push("", `— Panel ${i + 1} —`);
+    for (const l of p.lines) {
+      const who = l.kind === "caption" ? "CAPTION" : l.kind === "sfx" ? "SOUND" : `${l.speaker.toUpperCase()}${VOICE[l.kind] ?? ""}`;
+      out.push(`${who}: ${plainWords(l.text)}`);
+    }
+  });
+  return out.join("\n") + "\n";
+}

@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Transport } from "./transport";
 import { useAudioEpoch } from "./audioGain";
-import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fitParts, fontFor, neck, outline, tail, tailBase, loadFaces, type Box, type Kind, type Line, type PanelLayout, type Row } from "./comicDraw";
+import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fitParts, fontFor, neck, scriptText, outline, tail, tailBase, loadFaces, type Box, type Kind, type Line, type PanelLayout, type Row } from "./comicDraw";
 
 interface Cand { name: string; n: string; url: string; }
 interface Panel { index: number; key: string | null; hidden: boolean; description: string; cast: string[]; art: string | null; artUrl: string | null; candidates: Cand[]; lines: (Line & { lineno: number })[]; }
@@ -678,6 +678,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
           </div>
         ))}
       </div>
+      <CopyScript s={s} />
       {sel && selectedLine && <BalloonTools key={`${sel.panel}-${sel.n}`} line={selectedLine} panel={s.panels[sel.panel]}
         onChange={(c) => setLine(sel.panel, sel.n, c)}
         asking={running("variants")}
@@ -1306,6 +1307,22 @@ function VoicesCard({ t, s }: { t: Transport; s: Strip }) {
       {player.el}
     </section>
   );
+}
+
+// The strip as a plain script on the clipboard: title, cast, and each
+// panel's lines with the speaker in front (comicDraw scriptText).
+function CopyScript({ s }: { s: Strip }) {
+  const [note, setNote] = useState("");
+  const title = [s.series.series.title, s.number ? `#${s.number}` : "", s.stripTitle].filter(Boolean).join(" · ");
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(scriptText(title, s.panels)); setNote("Copied"); }
+    catch { setNote("The browser would not copy; select the text from the strip's Doc instead."); }
+    window.setTimeout(() => setNote(""), 2500);
+  };
+  return <div className="comic-row">
+    <button className="btn" onClick={copy}>{note === "Copied" ? "Copied" : "Copy the script"}</button>
+    <span className="muted small">{note && note !== "Copied" ? note : "Title, cast, and each panel's lines with who says them, ready to paste."}</span>
+  </div>;
 }
 
 // The Short exactly as Upload would send it (shortPreview): the strip's
