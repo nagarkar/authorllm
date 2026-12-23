@@ -7,7 +7,38 @@ export const S = 1000;
 export type Kind = "speech" | "thought" | "shout" | "whisper" | "caption" | "sfx";
 // `tb` is where the tail leaves the balloon, as a fraction of its width
 // (0.5, the middle, when unset), so a tail can start on either side.
-export interface Box { n: number; x: number; y: number; w: number; h: number; tx?: number; ty?: number; tb?: number; rot?: number; }
+// `j` is the second oval of a joined balloon (a line with ` // ` in it):
+// one speaker, two beats, the ovals joined by a narrow neck.
+export interface Area { x: number; y: number; w: number; h: number; }
+export interface Box extends Area { n: number; tx?: number; ty?: number; tb?: number; rot?: number; j?: Area; }
+
+/** A joined balloon's two halves, split at the first ` // `; null for a
+ *  plain balloon. */
+export function halves(text: string): [string, string] | null {
+  const m = text.match(/\s*\/\/\s*/);
+  if (!m || m.index == null) return null;
+  const a = text.slice(0, m.index).trim(), b = text.slice(m.index + m[0].length).trim();
+  return a && b ? [a, b] : null;
+}
+
+/** Where a joined balloon's second oval goes when the author has not placed
+ *  it: below the first and a little to the side, inside the panel. */
+export function secondOval(b: Area): Area {
+  const w = b.w * 0.85, h = b.h * 0.85;
+  const right = b.x + b.w / 2 < 0.5;
+  const x = Math.max(0.02, Math.min(0.98 - w, b.x + (right ? b.w * 0.3 : -b.w * 0.15)));
+  // A short gap leaves the neck visible between the two.
+  return { x, y: Math.max(0.02, Math.min(0.98 - h, b.y + b.h + 0.04)), w, h };
+}
+
+/** The neck between the two ovals, in panel units: a band from one centre
+ *  to the other, narrow against the smaller oval. */
+export function neck(a: Area, b: Area): string {
+  const ax = (a.x + a.w / 2) * S, ay = (a.y + a.h / 2) * S, bx = (b.x + b.w / 2) * S, by = (b.y + b.h / 2) * S;
+  const len = Math.hypot(bx - ax, by - ay) || 1, half = Math.min(a.h, b.h, a.w, b.w) * S * 0.08;
+  const nx = (-(by - ay) / len) * half, ny = ((bx - ax) / len) * half;
+  return `M${ax + nx},${ay + ny}L${bx + nx},${by + ny}L${bx - nx},${by - ny}L${ax - nx},${ay - ny}Z`;
+}
 
 /** Where the tail leaves the balloon, in panel fractions. */
 export function tailBase(b: Box): { x: number; y: number } {
@@ -96,12 +127,23 @@ export function wrap(rows: Row[], width: number, fontOf: (x: Run) => string): Ro
 
 /** The lines and size that fit a box: the largest size up to the series'
  *  default whose wrapped lines fill at most the box's inner height. */
-export function fit(line: Line, b: Box, dialogue: string, sfx: string, upper: boolean): { lines: Row[]; size: number } {
+/** Each oval's words and the one size they share: a plain balloon has one
+ *  part; a joined one, two, lettered at the same size. */
+export function fitParts(line: Line, b: Box, dialogue: string, sfx: string, upper: boolean): { box: Area; lines: Row[]; size: number }[] {
+  const two = line.kind !== "sfx" && b.j ? halves(line.text) : null;
+  if (!two) return [{ box: b, ...fit(line, b, dialogue, sfx, upper) }];
+  const boxes = [b, b.j!];
+  const first = two.map((t, k) => fit({ ...line, text: t }, boxes[k], dialogue, sfx, upper));
+  const size = Math.min(...first.map(f => f.size));
+  return two.map((t, k) => ({ box: boxes[k], ...fit({ ...line, text: t }, boxes[k], dialogue, sfx, upper, size) }));
+}
+
+export function fit(line: Line, b: Area, dialogue: string, sfx: string, upper: boolean, most?: number): { lines: Row[]; size: number } {
   const up = line.kind === "sfx" || upper && line.kind !== "caption";
   const text = parse(line.text).map(r => r.map(x => ({ ...x, t: up ? x.t.toUpperCase() : x.t })));
   const w = b.w * S, h = b.h * S;
   const inner = line.kind === "caption" || line.kind === "sfx" ? 0.9 : 0.74;
-  let size = line.kind === "sfx" ? Math.min(h * 0.8, 160) : 40;
+  let size = Math.min(most ?? Infinity, line.kind === "sfx" ? Math.min(h * 0.8, 160) : 40);
   for (; size > 14; size -= 2) {
     const lines = wrap(text, w * inner, x => fontFor(line.kind, size, dialogue, sfx, x));
     if (lines.length * size * 1.12 <= h * (line.kind === "caption" ? 0.85 : 0.72)) return { lines, size };
@@ -211,7 +253,13 @@ export function boxesFor(stored: PanelLayout | undefined, lines: Line[], spots: 
   const auto = autoPlace(lines, spots, names);
   const pick = (list: Box[] | undefined, n: number) => list?.find(b => b.n === n);
   return {
-    balloons: lines.filter(l => l.kind !== "sfx").map(l => pick(stored?.balloons, l.n) || pick(auto.balloons, l.n)!),
+    balloons: lines.filter(l => l.kind !== "sfx").map(l => {
+      const b = pick(stored?.balloons, l.n) || pick(auto.balloons, l.n)!;
+      // A line with ` // ` gets its second oval; a line without one loses it.
+      if (halves(l.text) && l.kind !== "caption") return b.j ? b : { ...b, j: secondOval(b) };
+      if (!b.j) return b;
+      const { j: _gone, ...rest } = b; return rest;
+    }),
     sfx: lines.filter(l => l.kind === "sfx").map(l => pick(stored?.sfx, l.n) || pick(auto.sfx, l.n)!),
   };
 }
@@ -247,16 +295,20 @@ export function drawPanel(c: CanvasRenderingContext2D, img: HTMLImageElement | n
     c.setLineDash(ln.kind === "whisper" ? [14, 10] : []);
     if (t.wedge) { const p = new Path2D(t.wedge); c.fill(p); c.stroke(p); }
     if (t.dots) for (const d of t.dots) { c.beginPath(); c.arc(d.x, d.y, d.r, 0, Math.PI * 2); c.fill(); c.stroke(); }
-    const o = new Path2D(outline(ln.kind, b));
-    c.fill(o); c.stroke(o);
+    const nk = b.j ? new Path2D(neck(b, b.j)) : null;
+    if (nk) { c.fill(nk); c.stroke(nk); }
+    for (const a of b.j ? [b, b.j] : [b]) { const o = new Path2D(outline(ln.kind, { ...a, n: b.n })); c.fill(o); c.stroke(o); }
     c.setLineDash([]);
-    // Fill the wedge once more so the balloon's outline does not cross the
-    // tail's mouth.
+    // Fill the wedge and the neck once more so the ovals' outlines do not
+    // cross the tail's mouth or the neck.
     if (t.wedge) c.fill(new Path2D(t.wedge));
-    const { lines: rows, size } = fit(ln, b, L.dialogue, L.sfx, L.upper);
+    if (nk) c.fill(nk);
     c.fillStyle = "#000"; c.textBaseline = "middle";
-    const cx = (b.x + b.w / 2) * S, cy = (b.y + b.h / 2) * S, lh = size * 1.12;
-    rows.forEach((r, i) => drawRow(c, r, cx, cy + (i - (rows.length - 1) / 2) * lh, x => fontFor(ln.kind, size, L.dialogue, L.sfx, x), false));
+    for (const part of fitParts(ln, b, L.dialogue, L.sfx, L.upper)) {
+      const { lines: rows, size, box } = part;
+      const cx = (box.x + box.w / 2) * S, cy = (box.y + box.h / 2) * S, lh = size * 1.12;
+      rows.forEach((r, i) => drawRow(c, r, cx, cy + (i - (rows.length - 1) / 2) * lh, x => fontFor(ln.kind, size, L.dialogue, L.sfx, x), false));
+    }
   }
   for (const b of layout.sfx) {
     const ln = byN.get(b.n); if (!ln) continue;

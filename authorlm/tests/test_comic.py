@@ -1160,6 +1160,20 @@ def emphasis_and_breaks_letter_but_are_not_spoken(root: Path) -> None:
     check("marks come out of the words read aloud",
           comic.plain("Why are *you* worried? / **Christ** is ***risen***") == "Why are you worried? Christ is risen",
           comic.plain("Why are *you* worried? / **Christ** is ***risen***"))
+    check("a joined balloon is read as one speech",
+          comic.plain("Old man. // Come to *God*.") == "Old man. Come to God.", comic.plain("Old man. // Come to *God*."))
+    stem = "joined"
+    ok = comic.save_layout(root, stem, {"panels": {"k": {"balloons": [{"n": 0, "x": .1, "y": .1, "w": .3, "h": .2,
+                                                                       "j": {"x": .3, "y": .35, "w": .25, "h": .15}}], "sfx": []}}})
+    check("a joined balloon's second oval is saved with it",
+          comic.load_layout(root, stem)["panels"]["k"]["balloons"][0]["j"]["x"] == .3, ok)
+    try:
+        comic.save_layout(root, stem, {"panels": {"k": {"balloons": [{"n": 0, "x": .1, "y": .1, "w": .3, "h": .2,
+                                                                       "j": {"x": 9, "y": .3, "w": .2, "h": .1}}]}}})
+        bad = False
+    except ValueError:
+        bad = True
+    check("a second oval outside the panel is a mistake, not a layout", bad)
     check("a mark with no partner stays as written", comic.plain("five * stars") == "five * stars")
     check("a typed line break is kept as ' / ' on one script row",
           comic.format_line("speech", "padre", "Truly.\n  He is risen.") == "PADRE: Truly. / He is risen.")

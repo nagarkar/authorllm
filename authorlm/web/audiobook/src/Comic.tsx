@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Transport } from "./transport";
 import { useAudioEpoch } from "./audioGain";
-import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fontFor, outline, tail, tailBase, loadFaces, type Box, type Kind, type Line, type PanelLayout, type Row } from "./comicDraw";
+import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fitParts, fontFor, neck, outline, tail, tailBase, loadFaces, type Box, type Kind, type Line, type PanelLayout, type Row } from "./comicDraw";
 
 interface Cand { name: string; n: string; url: string; }
 interface Panel { index: number; key: string | null; hidden: boolean; description: string; cast: string[]; art: string | null; artUrl: string | null; candidates: Cand[]; lines: (Line & { lineno: number })[]; }
@@ -27,7 +27,7 @@ interface CommentItem { id: string; comment: string; state: string; outcome: str
 interface Thread { thread: string; anchor: string; dismissed: boolean; items: CommentItem[]; }
 interface Step { label: string; undo: () => Promise<void>; redo: () => Promise<void>; }
 type Sel = { panel: number; kind: "balloon" | "sfx"; n: number } | null;
-type Drag = { panel: number; target: "balloon" | "sfx"; n: number; mode: "move" | "size" | "tail" | "base" | "rotate"; x0: number; y0: number; box: Box } | null;
+type Drag = { panel: number; target: "balloon" | "sfx"; n: number; mode: "move" | "size" | "tail" | "base" | "rotate" | "move2" | "size2"; x0: number; y0: number; box: Box } | null;
 
 const KINDS: Kind[] = ["speech", "thought", "shout", "whisper", "caption", "sfx"];
 const VIEW_KEY = "comic.view";
@@ -756,7 +756,10 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
     if (area) { setArea({ ...area, x1: pt.x, y1: pt.y }); return; }
     if (!drag) return;
     const dx = pt.x - drag.x0, dy = pt.y - drag.y0, b = { ...drag.box };
-    if (drag.mode === "move") { b.x += dx; b.y += dy; if (b.tx != null) { b.tx += dx; b.ty! += dy; } }
+    if (drag.mode === "move") { b.x += dx; b.y += dy; if (b.tx != null) { b.tx += dx; b.ty! += dy; } if (b.j) b.j = { ...b.j, x: b.j.x + dx, y: b.j.y + dy }; }
+    // The second oval of a joined balloon moves and sizes on its own.
+    if (drag.mode === "move2" && b.j) b.j = { ...b.j, x: Math.max(-0.2, Math.min(1.2, b.j.x + dx)), y: Math.max(-0.2, Math.min(1.2, b.j.y + dy)) };
+    if (drag.mode === "size2" && b.j) b.j = { ...b.j, w: Math.max(0.08, b.j.w + dx), h: Math.max(0.05, b.j.h + dy) };
     if (drag.mode === "size") { b.w = Math.max(0.08, b.w + dx); b.h = Math.max(0.05, b.h + dy); }
     if (drag.mode === "tail") { b.tx = pt.x; b.ty = pt.y; }
     if (drag.mode === "base") { b.tb = Math.round(Math.max(0.1, Math.min(0.9, (pt.x - b.x) / b.w)) * 100) / 100; }
@@ -788,21 +791,33 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
           : <text x={S / 2} y={S / 2} textAnchor="middle" fontSize="40" fill="#999">No art yet: render this panel below</text>}
         {shown.balloons.map(b => {
           const ln = byN.get(b.n); if (!ln) return null;
-          const tl = tail(ln.kind, b); const f = fit(ln, b, L.dialogue, L.sfx, L.upper);
+          const tl = tail(ln.kind, b); const parts = fitParts(ln, b, L.dialogue, L.sfx, L.upper);
           const on = sel?.panel === p.index && sel.kind === "balloon" && sel.n === b.n;
           const cx = (b.x + b.w / 2) * S, cy = (b.y + b.h / 2) * S;
           return <g key={`b${b.n}`} className={`balloon ${on ? "on" : ""}`} data-n={b.n}
             onPointerDown={e => start(e, "balloon", b.n, "move")} onDoubleClick={() => setEditing({ panel: p.index, n: b.n })}>
             {tl.wedge && <path d={tl.wedge} fill="#fff" stroke="#000" strokeWidth={5} strokeDasharray={ln.kind === "whisper" ? "14 10" : undefined} />}
             {tl.dots?.map((d, i) => <circle key={i} cx={d.x} cy={d.y} r={d.r} fill="#fff" stroke="#000" strokeWidth={5} />)}
+            {b.j && <path d={neck(b, b.j)} fill="#fff" stroke="#000" strokeWidth={5} strokeDasharray={ln.kind === "whisper" ? "14 10" : undefined} />}
             <path d={outline(ln.kind, b)} fill="#fff" stroke="#000" strokeWidth={5} strokeDasharray={ln.kind === "whisper" ? "14 10" : undefined} />
+            {b.j && <path d={outline(ln.kind, { ...b.j, n: b.n })} fill="#fff" stroke="#000" strokeWidth={5} strokeDasharray={ln.kind === "whisper" ? "14 10" : undefined}
+              onPointerDown={e => start(e, "balloon", b.n, "move2")} />}
             {tl.wedge && <path d={tl.wedge} fill="#fff" />}
-            <text textAnchor="middle" dominantBaseline="middle" style={{ font: fontFor(ln.kind, f.size, L.dialogue, L.sfx) }}>
-              {f.lines.map((r, i) => <tspan key={i} x={cx} y={cy + (i - (f.lines.length - 1) / 2) * f.size * 1.12}><Runs row={r} kind={ln.kind} /></tspan>)}
-            </text>
+            {b.j && <path d={neck(b, b.j)} fill="#fff" pointerEvents="none" />}
+            {parts.map((f, k) => {
+              const px = (f.box.x + f.box.w / 2) * S, py = (f.box.y + f.box.h / 2) * S;
+              return <text key={k} textAnchor="middle" dominantBaseline="middle" style={{ font: fontFor(ln.kind, f.size, L.dialogue, L.sfx) }}
+                onPointerDown={k ? e => start(e, "balloon", b.n, "move2") : undefined}>
+                {f.lines.map((r, i) => <tspan key={i} x={px} y={py + (i - (f.lines.length - 1) / 2) * f.size * 1.12}><Runs row={r} kind={ln.kind} /></tspan>)}
+              </text>;
+            })}
             {on && <>
               <rect x={b.x * S} y={b.y * S} width={b.w * S} height={b.h * S} fill="none" stroke="var(--focus)" strokeWidth={3} strokeDasharray="8 6" pointerEvents="none" />
               <rect className="handle" x={(b.x + b.w) * S - 14} y={(b.y + b.h) * S - 14} width={28} height={28} onPointerDown={e => start(e, "balloon", b.n, "size")} aria-label="Resize" />
+              {b.j && <>
+                <rect x={b.j.x * S} y={b.j.y * S} width={b.j.w * S} height={b.j.h * S} fill="none" stroke="var(--focus)" strokeWidth={3} strokeDasharray="8 6" pointerEvents="none" />
+                <rect className="handle" x={(b.j.x + b.j.w) * S - 14} y={(b.j.y + b.j.h) * S - 14} width={28} height={28} onPointerDown={e => start(e, "balloon", b.n, "size2")} aria-label="Resize the second balloon" />
+              </>}
               {b.tx != null && <circle className="handle" cx={b.tx * S} cy={b.ty! * S} r={16} onPointerDown={e => start(e, "balloon", b.n, "tail")} aria-label="Tail" />}
               {b.tx != null && ln.kind !== "caption" && <rect className="handle base" x={tailBase(b).x * S - 12} y={tailBase(b).y * S - 12} width={24} height={24} transform={`rotate(45 ${tailBase(b).x * S} ${tailBase(b).y * S})`}
                 onPointerDown={e => start(e, "balloon", b.n, "base")} aria-label="Where the tail leaves the balloon"><title>Drag sideways: where the tail leaves the balloon</title></rect>}
@@ -911,7 +926,7 @@ function BalloonTools({ line, panel, onChange, onDelete, onOrder, onComment, onR
       </div>
       <datalist id="comic-speakers">{panel.cast.map(c => <option key={c} value={c.toUpperCase()} />)}</datalist>
       <textarea rows={3} value={text} onChange={e => setText(e.target.value)} aria-label="Line text" />
-      <div className="muted small">*italic* · **bold** · a new line (Enter here, Shift+Enter in the balloon itself, or " / ") breaks the balloon's line there. The voices read only the words.</div>
+      <div className="muted small">*italic* · **bold** · a new line (Enter here, Shift+Enter in the balloon itself, or " / ") breaks the balloon's line there; " // " splits it into two joined balloons, a pause in one speech. The voices read only the words.</div>
       <div className="comic-row">
         <button className="btn" disabled={text === line.text} onClick={() => onChange({ text })}>Save the words</button>
         <button className="btn" onClick={onComment}>Comment on this balloon</button>

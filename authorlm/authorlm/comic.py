@@ -351,7 +351,8 @@ BREAK = " / "
 
 def plain(text: str) -> str:
     """A line's words with its lettering marks taken out: `*italic*`,
-    `**bold**` (`***both***`) and the line break ` / `. What is read aloud,
+    `**bold**` (`***both***`), the line break ` / ` and the join ` // `
+    (one speaker's two beats in two joined ovals). What is read aloud,
     counted, or written as alt text is the plain words, so emphasis or a
     break never changes a voice. A mark with no partner stays as written."""
     parts = re.split(r"(\*\*|\*)", str(text))
@@ -362,7 +363,7 @@ def plain(text: str) -> str:
             keep[part] -= 1
             continue
         out.append(part)
-    words = re.sub(r"\s/\s", " ", "".join(out))
+    words = re.sub(r"\s/\s", " ", re.sub(r"\s*//\s*", " ", "".join(out)))
     return " ".join(words.split())
 
 
@@ -896,10 +897,11 @@ def save_layout(root: Path, stem: str, layout: dict) -> dict:
         raise ValueError("layout.panels is a map from panel key to boxes")
     for key, boxes in panels.items():
         for box in (boxes.get("balloons") or []) + (boxes.get("sfx") or []):
-            for k in ("x", "y", "w", "h"):
-                v = box.get(k)
-                if not isinstance(v, (int, float)) or not -0.5 <= v <= 1.5:
-                    raise ValueError(f"panel {key}: box {k} must be a fraction of the panel")
+            for part in [box] + ([box["j"]] if isinstance(box.get("j"), dict) else []):
+                for k in ("x", "y", "w", "h"):
+                    v = part.get(k)
+                    if not isinstance(v, (int, float)) or not -0.5 <= v <= 1.5:
+                        raise ValueError(f"panel {key}: box {k} must be a fraction of the panel")
     p = layout_path(root, stem)
     p.parent.mkdir(parents=True, exist_ok=True)
     # The page saves boxes only; which panels are hidden is kept as it was.
