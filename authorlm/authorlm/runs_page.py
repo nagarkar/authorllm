@@ -44,6 +44,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from llmlm import llm as shared
+
 from . import api, filters as flt, gdocs, lenses, passes, paths, structure
 from .db import Database, ko_fields, loads, now_iso
 from .revisions import read_manuscript_files
@@ -275,8 +277,8 @@ def drafting(config: dict) -> dict:
                         "off: [filtering] is absent from config.toml."))},
         "lens": {
             "road": "session",
-            "native_model": (llm.get("model") if llm.get("enabled")
-                             else None),
+            "native_model": (", then ".join(shared.model_list(llm.get("model")))
+                             or None if llm.get("enabled") else None),
             "note": ("A Claude Code session drafts each lens reply from the "
                      "payload 'lens run' prints. 'lens run --native' would "
                      "send it to the [llm] model instead; this page does "

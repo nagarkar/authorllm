@@ -239,6 +239,8 @@ def price(model: str) -> dict | None:
 
 def estimate(model: str, input_tokens: int, output_tokens: int,
              cache_read: int, cache_write: int) -> float | None:
+    if prices.is_subscription(model):
+        return 0.0  # on the owner's plan: no meter
     rates = price(model)
     if rates is None:
         return None
@@ -320,7 +322,8 @@ class Recorder:
         event = {"stage": purpose, "prompt_id": "authorlm", "model": model,
                  "tokens_in": input_tokens, "tokens_out": output_tokens,
                  "cost_usd": None if cost is None else round(cost, 6),
-                 "kind": "api", "cached": False, "tag": "", "outcome": "ok"}
+                 "kind": "subscription" if prices.is_subscription(model) else "api",
+                 "cached": False, "tag": "", "outcome": "ok"}
         if cache_read:
             event["cache_read"] = cache_read
         if cache_write:

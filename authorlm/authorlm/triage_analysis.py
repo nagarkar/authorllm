@@ -84,7 +84,8 @@ def _llm(config: dict[str, Any], profile: dict[str, Any]) -> LLMClient:
 
 def _reuse_context(db: Database, manuscript_id: str,
                    manuscript_version_id: str,
-                   model: str) -> dict[str, Any] | None:
+                   models: list[str]) -> dict[str, Any] | None:
+    """A held context any of the configured models made: a fallback's is as good."""
     rows = db.all(
         "SELECT context FROM triage_runs WHERE manuscript_id = ? "
         "AND manuscript_version_id = ? ORDER BY created_at DESC",
@@ -92,7 +93,7 @@ def _reuse_context(db: Database, manuscript_id: str,
     )
     for row in rows:
         context = loads(row["context"], {})
-        if context.get("ontology") and context.get("model") == model:
+        if context.get("ontology") and context.get("model") in models:
             return context
     return None
 
@@ -134,7 +135,7 @@ def start_run(db: Database, manuscript: dict, config: dict[str, Any],
     if not client.enabled:
         raise RuntimeError("the LLM is disabled in AuthorLM configuration")
     passages = _paragraphs(db, version)
-    context = _reuse_context(db, manuscript["id"], version["id"], client.model)
+    context = _reuse_context(db, manuscript["id"], version["id"], client.models)
     reused = context is not None
     if context is None:
         context = _build_context(client, version, passages)
