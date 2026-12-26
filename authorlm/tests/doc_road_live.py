@@ -595,6 +595,8 @@ def main() -> int:
     ALLOWED.add(doc_id)
     print(f"fixture Doc: {gdocs.tab_url(doc_id)}")
     # One run at a time on the fixture Doc (_doc_freshness, BUSY_MAX).
+    before = SCENARIO[0]
+    SCENARIO[0] = "lock"  # the read too: it is housekeeping, not setup
     lines = read_doc_lines()
     now = dt.datetime.now(dt.timezone.utc).astimezone()
     since = parse_busy(lines.get(BUSY_PREFIX))
@@ -603,8 +605,6 @@ def main() -> int:
               f"({lines[BUSY_PREFIX]}); --force if it died")
         return 1
     last = (lines.get(DOC_PREFIX) or "")[len(DOC_PREFIX):].strip()
-    before = SCENARIO[0]
-    SCENARIO[0] = "lock"
     stamp(docs, doc_id, last, busy=f"{now.isoformat(timespec='seconds')} "
                                    f"on run {uuid.uuid4().hex[:8]}")
     SCENARIO[0] = before
