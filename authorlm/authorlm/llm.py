@@ -63,6 +63,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from llmlm import llm as shared
+from llmlm.prices import is_subscription
 from llmlm.llm import (
     ANY,
     MODEL_PROFILES,
@@ -124,7 +125,10 @@ DATED = re.compile(r"-\d{8}$")
 def model_profile(model: str) -> ModelProfile:
     """The profile for `model` — its own row, else its family's when it is a
     dated release (a trailing -YYYYMMDD), else UNKNOWN_PROFILE (the plain
-    request: no temperature, no JSON mode)."""
+    request: no temperature, no JSON mode). A subscription model
+    (`claude-cli/…`, `codex/…`) has its CLI's row."""
+    if is_subscription(model):
+        return shared.model_profile(model)
     for candidate in (model, DATED.sub("", model)):
         for pattern, profile in MODEL_PROFILES:
             if candidate == pattern:
@@ -441,6 +445,7 @@ class LLMClient:
         self.cache_dir = llm.get("cache_dir")
         # Usage accounting, reported after every step that touches the LLM.
         self.live_calls = 0
+        self._est_cost: float | None = 0.0
         self.input_tokens = 0
         self.output_tokens = 0
         self.replays = 0
@@ -476,10 +481,10 @@ class LLMClient:
         client from `[llm]` and then reassign `.model`, so a profile
         pinned at __init__ time would shape the request for the wrong
         model. Announces a missing row once per model per process."""
-        profile = model_profile(self.model)
+        profile = model_profile(self.first_model)
         if profile is UNKNOWN_PROFILE and self.enabled:
-            _note_once(f"unknown-model:{self.model}",
-                       UNKNOWN_MODEL_NOTE.format(model=self.model))
+            _note_once(f"unknown-model:{self.first_model}",
+                       UNKNOWN_MODEL_NOTE.format(model=self.first_model))
         return profile
 
     def send_temperature(self) -> bool:
@@ -497,9 +502,9 @@ class LLMClient:
         if profile.temperature == VENDOR_DEFAULT_ONLY:
             if self.temperature != VENDOR_DEFAULT_TEMPERATURE and profile is not UNKNOWN_PROFILE:
                 _note_once(
-                    f"temperature-override:{self.model}",
+                    f"temperature-override:{self.first_model}",
                     f"note: config sets temperature={self.temperature!r} for "
-                    f"'{self.model}', but its model profile "
+                    f"'{self.first_model}', but its model profile "
                     f"({profile.name}) says the model takes no temperature "
                     f"parameter at all — omitting it (MODEL_PROFILES, "
                     f"llmlm/llm.py).")
@@ -508,7 +513,7 @@ class LLMClient:
 
     @property
     def api_key(self) -> str:
-        """The vendor key for the CURRENT `self.model`, resolved fresh on
+        """The vendor key for the CURRENT `first_model`, resolved fresh on
         every access — never cached. AE/key-by-model: `summarizer_llm`
         (summaries.py) and `editor_llm` (passes.py) construct an
         LLMClient from `[llm]` and then reassign `.model` to a
@@ -520,7 +525,7 @@ class LLMClient:
         config load), never from config.toml. It is passed to llmlm with
         every call, so `[llm] api_key_env` (an OpenAI-compatible proxy's
         arbitrary token) is what is sent."""
-        return vendor_key(self.model, self.config.get("llm", {}))
+        return vendor_key(self.first_model, self.config.get("llm", {}))
 
     def stats_line(self) -> str | None:
         """One brief line of LLM usage for this step, or None if the LLM
@@ -547,6 +552,8 @@ class LLMClient:
         cost = _usage.estimate(self.model, self.input_tokens,
                                self.output_tokens, self.cache_read_tokens,
                                self.cache_write_tokens)
+        if len(self.models) > 1:
+            cost = self._est_cost  # each call at the model that answered it
         # None (no price data for this model) is a different claim from
         # $0 and must never be shown as one (usage.py's own rule) — so a
         # cost clause is added only when a real estimate exists.
@@ -576,10 +583,40 @@ class LLMClient:
         self.output_tokens += completion_tokens
         self.cache_read_tokens += cache_read
         self.cache_write_tokens += cache_write
+        cost = usage.estimate(self.model, prompt_tokens, completion_tokens,
+                              cache_read, cache_write)
+        self._est_cost = (None if cost is None or self._est_cost is None
+                          else self._est_cost + cost)
         usage.record(purpose=self.purpose, model=self.model,
                      input_tokens=prompt_tokens,
                      output_tokens=completion_tokens,
                      cache_read=cache_read, cache_write=cache_write)
+
+    # --------------------------------------------------------- the models
+
+    @property
+    def model(self) -> str:
+        """The model that wrote the last reply, or before any call the one
+        that is asked first. Callers store this as who wrote a summary or an
+        extraction, so it has to name the model that answered, not the one
+        the settings would have preferred.
+
+        Assign one model string or a list of them: llmlm uses the next only
+        when the one before is out of credits or has had too many calls
+        (`llmlm.llm`, "A model list"). `claude-cli/<model>` runs on the
+        Claude subscription and `codex/<model>` on the ChatGPT one."""
+        return self._answered_by or self.first_model
+
+    @model.setter
+    def model(self, value) -> None:
+        self.models = shared.model_list(value)
+        self._answered_by = ""
+
+    @property
+    def first_model(self) -> str:
+        """The model asked first; every request is shaped from it, and llmlm
+        reshapes for the others."""
+        return self.models[0] if self.models else ""
 
     # ---------------------------------------------------------- the call
 
@@ -604,19 +641,22 @@ class LLMClient:
                 Path(self._scratch.name) / f"call-{self._scratch_calls}")
         return self._shared_client
 
-    def _wire_model(self) -> str:
+    def _wire_model(self) -> str | list[str]:
         """The model string litellm gets. An OpenAI-compatible endpoint
         (a LiteLLM proxy, Ollama) is reached as `openai/<model>`: litellm
         strips the prefix and posts the rest to `base_url`, so a proxy
         that routes `anthropic/claude-fable-5` still gets exactly that."""
         if self.provider == "litellm":
-            return self.model
-        return f"openai/{self.model}"
+            return self.first_model if len(self.models) == 1 else list(self.models)
+        return f"openai/{self.first_model}"  # one endpoint, one model
 
     def _knobs(self, temperature) -> dict:
         """The per-call arguments every request carries."""
         knobs: dict = {"model": self._wire_model(), "timeout": self.timeout,
                        "api_key": self.api_key or None, "temperature": temperature}
+        if len(self.models) > 1 and not (self.config.get("llm") or {}).get("api_key_env"):
+            # the first model's key is not the next vendor's: llmlm reads each
+            knobs["api_key"] = None
         if self.provider != "litellm":
             knobs["api_base"] = self.base_url
             # a local endpoint (Ollama, LM Studio) needs no token, but the
@@ -658,8 +698,8 @@ class LLMClient:
         litellm resolve it", which is correct for credential-file vendors
         (vertex_ai, bedrock)."""
         llm_cfg = self.config.get("llm", {}) or {}
-        vendor_var = VENDOR_KEY_ENV.get(vendor_of(self.model), "")
-        if not vendor_var or vendor_key(self.model, llm_cfg):
+        vendor_var = VENDOR_KEY_ENV.get(vendor_of(self.first_model), "")
+        if not vendor_var or vendor_key(self.first_model, llm_cfg):
             return None
         return llm_cfg.get("api_key_env") or vendor_var
 
@@ -679,8 +719,9 @@ class LLMClient:
         # `thinking` goes only where litellm maps it (Gemini 2.5+, Anthropic);
         # a model that cannot take it would 400 the whole call, and the
         # budget only ever tuned speed and cost.
-        if self.provider != "litellm" or vendor_of(self.model) not in (
-                "gemini", "anthropic"):
+        if self.provider != "litellm" or any(
+                vendor_of(m) not in ("gemini", "anthropic") and not is_subscription(m)
+                for m in self.models):
             thinking_budget = None
         path = self._cache_path(messages, temperature, max_tokens=max_tokens,
                                 effort=effort, thinking_budget=thinking_budget)
@@ -691,7 +732,7 @@ class LLMClient:
 
                 REPLAY_MISSES.append(path.name)
                 raise ReplayMiss(
-                    f"no recording {path.name} for this {self.model} request "
+                    f"no recording {path.name} for this {self.first_model} request "
                     f"and {named} is not set — add it to {paths.env_path()} "
                     f"to record it.")
             if gate:
@@ -699,12 +740,14 @@ class LLMClient:
         reply = self._shared().complete_messages(
             self.purpose, messages,
             tag=(path.stem[:12] if path else
-                 messages_sha256(self.model, None, messages)[:12]),
+                 messages_sha256(self.first_model, None, messages)[:12]),
             max_tokens=max_tokens, reasoning_effort=effort,
             thinking_budget=thinking_budget, response_format=response_format,
             **self._knobs(temperature))
         from . import usage
 
+        if self.provider == "litellm":
+            self._answered_by = reply.model
         if reply.cached:
             self.replays += 1
             # Served from the record/replay cache: it did NOT spend, and

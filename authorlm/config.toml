@@ -4,7 +4,13 @@
 # LiteLLM reads that vendor's standard environment variable.
 [llm]
 enabled = true
-model = "gemini/gemini-2.5-flash"
+# A chat model here, in [critique], [summaries] and [extraction] may be a list:
+# the next is used only when the one before it is out of credits or has had too
+# many calls (llmlm/llm.py, "A model list"), never for another kind of error;
+# each switch is said on stderr and the record names the model that answered.
+# `claude-cli/...` runs on the Claude subscription and `codex/...` on the
+# ChatGPT one: no charge.
+model = ["gemini/gemini-2.5-flash", "claude-cli/claude-haiku-5-5"]
 
 # Optional: temperature. Every [llm]/[critique] call sends 0.2 (llm.py's
 # TEMPERATURE constant) when this key is absent anywhere — the default
@@ -150,8 +156,10 @@ openai_model = "gpt-5.6-sol"
 # agree, and the registry wins if they ever stop agreeing.
 #
 # Activated 2026-08-30 after the AE-3 merge + orchestrator live acceptance.
-summarizer_model = "openai/gpt-5.6-luna"
-editor_model = "openai/gpt-5.6-luna"
+# When OpenAI's credits run out: the same model on the ChatGPT subscription,
+# then the Claude one.
+summarizer_model = ["openai/gpt-5.6-luna", "codex/gpt-5.6-luna", "claude-cli/claude-sonnet-5-5"]
+editor_model = ["openai/gpt-5.6-luna", "codex/gpt-5.6-luna", "claude-cli/claude-sonnet-5-5"]
 temperature = "vendor-default"
 
 [summaries]
@@ -159,7 +167,7 @@ temperature = "vendor-default"
 # flash tier. Remove the line to fall through to [critique]
 # summarizer_model (Luna), the ruling's fallback if a recorded trial finds
 # flash too thin. Ledger purpose `summaries.paragraph`.
-paragraph_model = "gemini/gemini-3.1-flash-lite"
+paragraph_model = ["gemini/gemini-3.1-flash-lite", "claude-cli/claude-haiku-5-5"]
 # Section summaries (§3.3, ruling 5) run on [critique] summarizer_model
 # (Luna); `section_model = "…"` here would override it. Ledger purpose
 # `summaries.section`.
@@ -203,7 +211,7 @@ enabled = true
 #
 # Section calls (one per heading section). Thinking off: the contract is
 # schema-shaped and spans are copied, not reasoned.
-model = "gemini/gemini-2.5-flash"
+model = ["gemini/gemini-2.5-flash", "claude-cli/claude-haiku-5-5"]
 thinking_budget = 0
 # The per-essay adjudicator. Ruling §0.2 (the author's words: "have the
 # system prompt me for what model I want to use. I don't always have api
@@ -218,7 +226,9 @@ thinking_budget = 0
 # re-armed for exactly this key, deliberately.
 adjudicator_model = "anthropic/claude-opus-5"
 adjudicator_prompt = "default"
-adjudicator_choices = ["anthropic/claude-opus-5", "gemini/gemini-2.5-pro",
+# claude-cli/claude-opus-5 is the default's model on the Claude subscription.
+adjudicator_choices = ["anthropic/claude-opus-5", "claude-cli/claude-opus-5",
+                       "gemini/gemini-2.5-pro",
                        "gemini/gemini-2.5-flash", "openai/gpt-5.6-sol"]
 # Gate 8 and the per-essay ceilings on what reaches triage (ranked by
 # score; the rest is logged `screened`, listed by `extract screened`).

@@ -105,6 +105,7 @@ def manuscript_fixture(root: Path):
 class FakeLLM:
     enabled = True
     model = "test-model"
+    models = ["test-model"]
 
     def complete_json(self, system, user, thinking_budget=None):
         if system == triage_analysis.ONTOLOGY_SYSTEM:

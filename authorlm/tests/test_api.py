@@ -774,7 +774,8 @@ def check_model_profiles() -> None:
                                           ("critique", "summarizer_model"),
                                           ("critique", "editor_model"),
                                           ("writing", "model"))
-                   for v in [(shipped.get(section) or {}).get(key)] if v]
+                   for v in llm_mod.shared.model_list(
+                       (shipped.get(section) or {}).get(key))]
     unknown = [m for m in chat_models
                if llm_mod.model_profile(m) is llm_mod.UNKNOWN_PROFILE]
     check("every chat model in the SHIPPED config has a profile row — the "
@@ -782,6 +783,71 @@ def check_model_profiles() -> None:
           "edit that would is caught here first",
           not unknown and len(chat_models) >= 3,
           f"unknown={unknown!r} scanned={chat_models!r}")
+
+    # --- (8) a list of models, and the subscriptions ---------------------
+    import tempfile as _tempfile
+
+    from authorlm import usage as usage_mod
+    from llmlm import availability as _availability
+
+    chain = ["gemini/gemini-2.5-flash", "openai/gpt-5.6-luna"]
+
+    def empty_gemini(message):
+        fake, calls, _ = fake_litellm()
+        answer = fake.completion
+
+        def completion(*args, **kwargs):
+            if str(kwargs.get("model")).startswith("gemini/"):
+                raise RuntimeError(message)
+            return answer(*args, **kwargs)
+
+        fake.completion = completion
+        return fake, calls
+
+    with _tempfile.TemporaryDirectory() as marks, \
+            _mock.patch.object(_availability, "STATE_PATH",
+                               Path(marks) / "unavailable.json"), \
+            _mock.patch.dict(os.environ, KEYS), \
+            _mock.patch.object(usage_mod, "record") as recorded, \
+            contextlib.redirect_stderr(_io.StringIO()) as switched:
+        fake_l, calls_l = empty_gemini(
+            "402 Your prepayment credits are depleted.")
+        client_l = LLMClient({"llm": {"enabled": True, "model": chain}})
+        before = client_l.model
+        with _mock.patch.dict(sys.modules, {"litellm": fake_l}):
+            reply_l = client_l.complete("sys", "usr")
+    check("a model list moves on when the first is out of credits, says so, "
+          "and the client and the ledger name the model that answered",
+          reply_l == "the reply" and before == chain[0]
+          and client_l.model == chain[1]
+          and recorded.call_args.kwargs["model"] == chain[1]
+          and "fallback: using openai/gpt-5.6-luna" in switched.getvalue(),
+          (before, client_l.model, recorded.call_args, switched.getvalue()))
+
+    with _tempfile.TemporaryDirectory() as marks, \
+            _mock.patch.object(_availability, "STATE_PATH",
+                               Path(marks) / "unavailable.json"), \
+            _mock.patch.dict(os.environ, KEYS), \
+            contextlib.redirect_stderr(_io.StringIO()):
+        fake_e, calls_e = empty_gemini("400 malformed request")
+        client_e = LLMClient({"llm": {"enabled": True, "model": chain}})
+        with _mock.patch.dict(sys.modules, {"litellm": fake_e}):
+            try:
+                reply_e = client_e.complete("sys", "usr")
+            except Exception:  # noqa: BLE001 - either road is a failed call
+                reply_e = None
+    check("...and any other error never moves on: the second model is not "
+          "called", reply_e is None and not calls_e, (reply_e, calls_e))
+
+    check("a subscription model has a profile, needs no key and costs "
+          "nothing, so it is never listed as unpriced",
+          llm_mod.model_profile("claude-cli/claude-haiku-5-5")
+          is not llm_mod.UNKNOWN_PROFILE
+          and LLMClient({"llm": {"enabled": True,
+                                 "model": "claude-cli/claude-haiku-5-5"}}
+                        )._missing_key_var() is None
+          and usage_mod.estimate("claude-cli/claude-haiku-5-5",
+                                 1000, 1000, 0, 0) == 0.0, "")
 
 
 def check_config_parity() -> None:
@@ -874,11 +940,17 @@ def check_shipped_config_bills_no_anthropic_path() -> None:
             continue
         for key, value in body.items():
             if (key == "model" or key.endswith("_model")) and isinstance(
-                    value, str):
-                found[f"[{section}] {key}"] = value
+                    value, (str, list)):
+                # every model of a list: a billed one in second place is
+                # still a bill. `claude-cli/` is the subscription, not one.
+                found[f"[{section}] {key}"] = (
+                    [value] if isinstance(value, str) else value)
 
-    billed = {k: v for k, v in found.items()
-              if v.strip().lower().startswith("anthropic/")}
+    def anthropic(models) -> bool:
+        models = [models] if isinstance(models, str) else models
+        return any(m.strip().lower().startswith("anthropic/") for m in models)
+
+    billed = {k: v for k, v in found.items() if anthropic(v)}
     # The one deliberate re-arming: the extraction adjudicator's default.
     # Ruled 2026-10-25 first as a run-time question (docs/extraction-
     # redesign.md §0.2: "let's do claude opus-class but have the system
@@ -928,14 +1000,12 @@ def check_shipped_config_bills_no_anthropic_path() -> None:
     check("neither [critique] model key names an anthropic model — the two "
           "Sonnet overrides of 2026-08-29 are what the ruling took out, "
           "and a cheaper override in their place is not a regression",
-          not any(str(critique.get(k, "")).strip().lower().startswith(
-              "anthropic/")
+          not any(anthropic(critique.get(k, ""))
               for k in ("summarizer_model", "editor_model")),
           str(critique))
     check("...and the [llm] default those keys fall back to is itself not "
           "an anthropic model",
-          not (config.get("llm", {}) or {}).get("model", "").startswith(
-              "anthropic/"), str(config.get("llm")))
+          not anthropic((config.get("llm", {}) or {}).get("model", "")), str(config.get("llm")))
 
     # The restore recipes live in the config's own comments, where the
     # author looks — not only in a design document they would have to know
