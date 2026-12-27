@@ -234,20 +234,23 @@ type StripTab = "strip" | "voices" | "publish";
 const STRIP_TABS: [StripTab, string][] = [["strip", "Strip"], ["voices", "Voices and music"], ["publish", "Publish"]];
 
 function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem: string; tab: StripTab; onTab: (x: StripTab) => void; info: SeriesInfo; onBack: () => void }) {
-  const [s, setS] = useState<Strip | null>(null);
+  const [loaded, setLoaded] = useState<{ strip: Strip; lineRevision: number } | null>(null);
+  const s = loaded?.strip;
   const [err, setErr] = useState("");
   const [note, setNote] = useState("");
   // Only the newest load may set the strip: reloads overlap (an image
   // landing, a save, a pick), and one that answers late must not put an
   // older strip back on screen.
   const loads = useRef(0);
+  const lineRevision = useRef(0);
   const load = useCallback(() => {
     const n = ++loads.current;
-    return t.request<Strip>("strip", { stem }).then(v => { if (n === loads.current) setS(v); })
+    const revision = lineRevision.current;
+    return t.request<Strip>("strip", { stem }).then(strip => { if (n === loads.current) setLoaded({ strip, lineRevision: revision }); })
       .catch(e => { if (n === loads.current) setErr((e as Error).message); });
   }, [t, stem]);
   useEffect(() => { void load(); }, [load]);
-  const forms = useStripForms(t, stem);
+  const forms = useStripForms(t, stem, loaded?.lineRevision ?? 0);
   const [variants, setVariants] = useState<VariantSet | null>(null);
   // Looks that came back, oldest first: two can land in one poll.
   const [fitted, setFitted] = useState<Fitted[]>([]);
@@ -264,7 +267,11 @@ function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem
   // land on a draft or pick made while it ran.
   const busy = running("draft") || running("review");
   const call = async <T,>(method: string, params: Record<string, unknown>): Promise<T | undefined> => {
-    try { const r = await t.request<T>(method, { stem, ...params }); return r; }
+    try {
+      const r = await t.request<T>(method, { stem, ...params });
+      if (method === "addLine" || method === "deleteLine" || method === "moveLine") lineRevision.current++;
+      return r;
+    }
     catch (e) { setErr((e as Error).message); return undefined; }
   };
   if (!s) return <div className="boot">{err || "Opening the strip…"}</div>;
@@ -293,7 +300,13 @@ function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem
       {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={(panel: number) => label("render", "Rendering", panel)} setNote={setNote}
         variants={variants} clearVariants={() => setVariants(null)} fitted={fitted} clearFitted={() => setFitted([])}
         formsByLine={forms.byLine}
-        onRule={async (f, verdict, text) => { await call("ruleForm", { id: f.id, verdict, ...(text != null ? { text } : {}) }); await forms.load(); }} />}
+        onRule={async (f, verdict, text) => {
+          setErr("");
+          try { await t.request("ruleForm", { stem, id: f.id, verdict, ...(text != null ? { text } : {}) }); }
+          catch (e) { setErr((e as Error).message); return false; }
+          await forms.load();
+          return true;
+        }} />}
       </div>
     </div>
   );
@@ -430,7 +443,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
   t: Transport; s: Strip; call: <T>(m: string, p: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void;
   addJob: (j: Job, panel?: number) => void; running: (k: string, panel?: number) => boolean; renderLabel: (panel: number) => string; setNote: (n: string) => void;
   variants: VariantSet | null; clearVariants: () => void; fitted: Fitted[]; clearFitted: () => void;
-  formsByLine: Map<string, StripForm>; onRule: (f: StripForm, v: Verdict | null, text?: string) => Promise<void>;
+  formsByLine: Map<string, StripForm>; onRule: (f: StripForm, v: Verdict | null, text?: string) => Promise<boolean>;
 }) {
   // Letter the proposed words in place of the old: a personal setting, in
   // localStorage (SHOW_PROPOSALS_KEY), not the URL.
@@ -783,7 +796,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
   onAddAt: (pt: { x: number; y: number }) => void; onDeleteLine: (n: number) => void;
   onKind: (n: number, kind: Kind) => void; onOrder: (n: number, to: number) => void;
   undoLabel: string | null; onUndo: () => void;
-  formFor: (n: number) => StripForm | undefined; showProposals: boolean; onRule: (f: StripForm, v: Verdict | null, text?: string) => Promise<void>;
+  formFor: (n: number) => StripForm | undefined; showProposals: boolean; onRule: (f: StripForm, v: Verdict | null, text?: string) => Promise<boolean>;
 }) {
   const svg = useRef<SVGSVGElement>(null);
   // The balloon menu: double-click, right-click, or a long press on a phone.
@@ -899,7 +912,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
                 onPointerDown={e => start(e, "balloon", b.n, "base")} aria-label="Where the tail leaves the balloon"><title>Drag sideways: where the tail leaves the balloon</title></rect>}
               <DeleteHandle x={(b.x + b.w) * S} y={b.y * S} onDelete={() => onDeleteLine(b.n)} />
             </>}
-            {form && <FormMark x={b.x * S + 4} y={(b.y + b.h) * S - 4} f={form} shown={showProposals} />}
+            {form && <FormMark x={b.x * S + 4} y={(b.y + b.h) * S - 4} f={form} shown={ln.text !== said.text} />}
           </g>;
         })}
         {shown.sfx.map(b => {
@@ -955,7 +968,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
         onKind={(k) => { setMenu(null); onKind(menu.n, k); }}
         onOrder={(to) => { setMenu(null); onOrder(menu.n, to); }}
         onDelete={() => { setMenu(null); onDeleteLine(menu.n); }}
-        form={formFor(menu.n)} onRule={(v, text) => { const f = formFor(menu.n); return f ? onRule(f, v, text) : Promise.resolve(); }} />}
+        form={formFor(menu.n)} onRule={onRule} />}
     </div>
   );
 }
@@ -965,7 +978,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
 function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDelete, undoLabel, onUndo, form, onRule }: {
   at: { target: "balloon" | "sfx"; x: number; y: number }; line: Line; count: number; onClose: () => void;
   undoLabel: string | null; onUndo: () => void;
-  form?: StripForm; onRule: (v: Verdict | null, text?: string) => Promise<void>;
+  form?: StripForm; onRule: (f: StripForm, v: Verdict | null, text?: string) => Promise<boolean>;
   onEdit: () => void; onKind: (k: Kind) => void; onOrder: (to: number) => void; onDelete: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -977,7 +990,7 @@ function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDele
   }, [onClose]);
   const left = `${Math.min(Math.max(at.x, 0), 0.55) * 100}%`, top = `${Math.min(Math.max(at.y, 0), 0.45) * 100}%`;
   return <div ref={ref} className="comic-menu" role="menu" style={{ left, top }} onPointerDown={e => e.stopPropagation()}>
-    {form && <ProposalMenu f={form} onRule={onRule} />}
+    {form && <ProposalMenu key={form.id} f={form} onRule={(v, text) => onRule(form, v, text)} />}
     <button role="menuitem" disabled={!undoLabel} onClick={onUndo}>↶ Undo {undoLabel ? `“${undoLabel}” in this panel` : "(nothing in this panel)"}</button>
     <button role="menuitem" onClick={onEdit}>Edit the words</button>
     {at.target === "balloon" && <>
