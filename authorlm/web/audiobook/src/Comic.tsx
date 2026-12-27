@@ -6,10 +6,11 @@
 // State that survives a reload: the open strip lives in the URL hash
 // (#<manuscript>/comic:<stem>, App.tsx), because it names what is being looked
 // at; row or stack view is a personal setting, in localStorage
-// ("comic.view").
+// ("comic.view"). Merge forms on the dialogue: stripForms.tsx.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Transport } from "./transport";
 import { useAudioEpoch } from "./audioGain";
+import { FormsBar, ProposalMenu, RULING_WORDS, SHOW_PROPOSALS_KEY, formKey, proposedLine, useStripForms, type StripForm, type Verdict } from "./stripForms";
 import { S, autoPlace, boxesFor, drawPanel, figureSpots, stagingSpots, fit, fitParts, fontFor, neck, scriptText, outline, tail, tailBase, loadFaces, type Box, type Kind, type Line, type PanelLayout, type Row } from "./comicDraw";
 
 interface Cand { name: string; n: string; url: string; }
@@ -246,6 +247,7 @@ function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem
       .catch(e => { if (n === loads.current) setErr((e as Error).message); });
   }, [t, stem]);
   useEffect(() => { void load(); }, [load]);
+  const forms = useStripForms(t, stem);
   const [variants, setVariants] = useState<VariantSet | null>(null);
   // Looks that came back, oldest first: two can land in one poll.
   const [fitted, setFitted] = useState<Fitted[]>([]);
@@ -272,6 +274,7 @@ function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem
         <button className="linkish" onClick={onBack}>← {info.series.series.title || info.name}</button>
         <TitleEdit s={s} call={call} reload={load} />
       </div>
+      {forms.data && <FormsBar t={t} stem={stem} data={forms.data} reloadForms={forms.load} reloadStrip={load} />}
       {err && <div className="status bad" role="alert">{err} <button className="linkish" onClick={() => setErr("")}>dismiss</button></div>}
       {note && <div className="status" role="status">{note} <button className="linkish" onClick={() => setNote("")}>dismiss</button></div>}
       <div className="nar-tabs comic-tabs" role="tablist" aria-label="Strip">
@@ -288,7 +291,9 @@ function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem
         onDraft={async () => { const j = await call<Job>("draft", {}); if (j) add(j); }}
         onPick={async (i) => { await call("pickTake", { take: i + 1 }); await load(); }} />}
       {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={(panel: number) => label("render", "Rendering", panel)} setNote={setNote}
-        variants={variants} clearVariants={() => setVariants(null)} fitted={fitted} clearFitted={() => setFitted([])} />}
+        variants={variants} clearVariants={() => setVariants(null)} fitted={fitted} clearFitted={() => setFitted([])}
+        formsByLine={forms.byLine}
+        onRule={async (f, verdict, text) => { await call("ruleForm", { id: f.id, verdict, ...(text != null ? { text } : {}) }); await forms.load(); }} />}
       </div>
     </div>
   );
@@ -421,11 +426,16 @@ function Runs({ row, kind }: { row: Row; kind: Kind }) {
 
 // ------------------------------------------------------------------ the canvas
 
-function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote, variants, clearVariants, fitted, clearFitted }: {
+function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote, variants, clearVariants, fitted, clearFitted, formsByLine, onRule }: {
   t: Transport; s: Strip; call: <T>(m: string, p: Record<string, unknown>) => Promise<T | undefined>; reload: () => Promise<void> | void;
   addJob: (j: Job, panel?: number) => void; running: (k: string, panel?: number) => boolean; renderLabel: (panel: number) => string; setNote: (n: string) => void;
   variants: VariantSet | null; clearVariants: () => void; fitted: Fitted[]; clearFitted: () => void;
+  formsByLine: Map<string, StripForm>; onRule: (f: StripForm, v: Verdict | null, text?: string) => Promise<void>;
 }) {
+  // Letter the proposed words in place of the old: a personal setting, in
+  // localStorage (SHOW_PROPOSALS_KEY), not the URL.
+  const [showProposals, setShowProposals] = useState(() => localStorage.getItem(SHOW_PROPOSALS_KEY) === "on");
+  useEffect(() => localStorage.setItem(SHOW_PROPOSALS_KEY, showProposals ? "on" : "off"), [showProposals]);
   const [view, setView] = useState<"row" | "stack">(() => (localStorage.getItem(VIEW_KEY) as "row" | "stack") || "row");
   useEffect(() => localStorage.setItem(VIEW_KEY, view), [view]);
   const [layout, setLayout] = useState<Record<string, PanelLayout>>(s.layout.panels || {});
@@ -658,6 +668,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
         </div>
         <button className="btn" disabled={!undo.length || moving} onClick={doUndo} title={undo.length ? `Undo ${undo[undo.length - 1].label}` : ""}>Undo</button>
         <button className="btn" disabled={!redo.length || moving} onClick={doRedo} title={redo.length ? `Redo ${redo[redo.length - 1].label}` : ""}>Redo</button>
+        {formsByLine.size > 0 && <button className={`btn${showProposals ? " on" : ""}`} aria-pressed={showProposals} onClick={() => setShowProposals(v => !v)}
+          title="Letter each proposal's words in its balloon in place of the old ones">{showProposals ? "Showing proposals" : "Show proposals"}</button>}
         <ExportButton t={t} s={s} L={L} boxes={boxes} finalChecks={finalChecks} reload={reload} setNote={setNote} />
       </div>
       {s.checks.length > 0 && <ul className="comic-checks" aria-label="Checks">
@@ -706,7 +718,8 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
             onText={(n, text) => setLine(p.index, n, { text })}
             onAddAt={(pt) => void addBalloonAt(p.index, pt)} onDeleteLine={(n) => void deleteLine(p.index, n)}
             onKind={(n, kind) => void setLine(p.index, n, { kind })} onOrder={(n, to) => void moveLine(p.index, n, to)}
-            undoLabel={panelStep(p.key) >= 0 ? undo[panelStep(p.key)].label : null} onUndo={() => void undoPanel(p.key)} />
+            undoLabel={panelStep(p.key) >= 0 ? undo[panelStep(p.key)].label : null} onUndo={() => void undoPanel(p.key)}
+            formFor={(n) => formsByLine.get(formKey(p.key, n))} showProposals={showProposals} onRule={onRule} />
           </div>
         ))}
       </div>
@@ -763,13 +776,14 @@ function svgPoint(svg: SVGSVGElement, e: { clientX: number; clientY: number }): 
   return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
 }
 
-function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins, onAddAt, onDeleteLine, onKind, onOrder, undoLabel, onUndo }: {
+function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, onText, areaMode, onArea, pins, onAddAt, onDeleteLine, onKind, onOrder, undoLabel, onUndo, formFor, showProposals, onRule }: {
   p: Panel; L: { dialogue: string; sfx: string; upper: boolean }; layout: PanelLayout; sel: Sel; setSel: (s: Sel) => void;
   editing: { panel: number; n: number } | null; setEditing: React.Dispatch<React.SetStateAction<{ panel: number; n: number } | null>>;
   onMoved: (l: PanelLayout) => void; onText: (n: number, text: string) => void; areaMode: boolean; onArea: (a: number[]) => void; pins: Thread[];
   onAddAt: (pt: { x: number; y: number }) => void; onDeleteLine: (n: number) => void;
   onKind: (n: number, kind: Kind) => void; onOrder: (n: number, to: number) => void;
   undoLabel: string | null; onUndo: () => void;
+  formFor: (n: number) => StripForm | undefined; showProposals: boolean; onRule: (f: StripForm, v: Verdict | null, text?: string) => Promise<void>;
 }) {
   const svg = useRef<SVGSVGElement>(null);
   // The balloon menu: double-click, right-click, or a long press on a phone.
@@ -846,11 +860,15 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
         {p.artUrl ? <image href={p.artUrl} width={S} height={S} preserveAspectRatio="xMidYMid slice" />
           : <text x={S / 2} y={S / 2} textAnchor="middle" fontSize="40" fill="#999">No art yet: render this panel below</text>}
         {shown.balloons.map(b => {
-          const ln = byN.get(b.n); if (!ln) return null;
+          const said = byN.get(b.n); if (!said) return null;
+          // A line with a form is marked; with Show proposals on, it is
+          // lettered with the words it would have, by the same fit.
+          const form = formFor(b.n);
+          const ln = form && showProposals && form.ruling?.verdict !== "decline" ? { ...said, text: proposedLine(said.text, form) } : said;
           const tl = tail(ln.kind, b); const parts = fitParts(ln, b, L.dialogue, L.sfx, L.upper);
           const on = sel?.panel === p.index && sel.kind === "balloon" && sel.n === b.n;
           const cx = (b.x + b.w / 2) * S, cy = (b.y + b.h / 2) * S;
-          return <g key={`b${b.n}`} className={`balloon ${on ? "on" : ""}`} data-n={b.n}
+          return <g key={`b${b.n}`} className={`balloon ${on ? "on" : ""}${form ? ` has-form ${form.ruling ? `ruled-${form.ruling.verdict}` : "unruled"}` : ""}`} data-n={b.n}
             onPointerDown={e => start(e, "balloon", b.n, "move")}
             onDoubleClick={e => { const pt = svgPoint(svg.current!, e); setMenu({ target: "balloon", n: b.n, x: pt.x, y: pt.y }); }}
             onContextMenu={e => { e.preventDefault(); const pt = svgPoint(svg.current!, e); setSel({ panel: p.index, kind: "balloon", n: b.n }); setMenu({ target: "balloon", n: b.n, x: pt.x, y: pt.y }); }}>
@@ -881,6 +899,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
                 onPointerDown={e => start(e, "balloon", b.n, "base")} aria-label="Where the tail leaves the balloon"><title>Drag sideways: where the tail leaves the balloon</title></rect>}
               <DeleteHandle x={(b.x + b.w) * S} y={b.y * S} onDelete={() => onDeleteLine(b.n)} />
             </>}
+            {form && <FormMark x={b.x * S + 4} y={(b.y + b.h) * S - 4} f={form} shown={showProposals} />}
           </g>;
         })}
         {shown.sfx.map(b => {
@@ -935,16 +954,18 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
         onEdit={() => { setMenu(null); setEditing({ panel: p.index, n: menu.n }); }}
         onKind={(k) => { setMenu(null); onKind(menu.n, k); }}
         onOrder={(to) => { setMenu(null); onOrder(menu.n, to); }}
-        onDelete={() => { setMenu(null); onDeleteLine(menu.n); }} />}
+        onDelete={() => { setMenu(null); onDeleteLine(menu.n); }}
+        form={formFor(menu.n)} onRule={(v, text) => { const f = formFor(menu.n); return f ? onRule(f, v, text) : Promise.resolve(); }} />}
     </div>
   );
 }
 
 // What can be done to one balloon, by the balloon: its words, its type, its
 // place in the speaking order, delete. Closes on Escape or a click elsewhere.
-function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDelete, undoLabel, onUndo }: {
+function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDelete, undoLabel, onUndo, form, onRule }: {
   at: { target: "balloon" | "sfx"; x: number; y: number }; line: Line; count: number; onClose: () => void;
   undoLabel: string | null; onUndo: () => void;
+  form?: StripForm; onRule: (v: Verdict | null, text?: string) => Promise<void>;
   onEdit: () => void; onKind: (k: Kind) => void; onOrder: (to: number) => void; onDelete: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -956,6 +977,7 @@ function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDele
   }, [onClose]);
   const left = `${Math.min(Math.max(at.x, 0), 0.55) * 100}%`, top = `${Math.min(Math.max(at.y, 0), 0.45) * 100}%`;
   return <div ref={ref} className="comic-menu" role="menu" style={{ left, top }} onPointerDown={e => e.stopPropagation()}>
+    {form && <ProposalMenu f={form} onRule={onRule} />}
     <button role="menuitem" disabled={!undoLabel} onClick={onUndo}>↶ Undo {undoLabel ? `“${undoLabel}” in this panel` : "(nothing in this panel)"}</button>
     <button role="menuitem" onClick={onEdit}>Edit the words</button>
     {at.target === "balloon" && <>
@@ -971,6 +993,21 @@ function BalloonMenu({ at, line, count, onClose, onEdit, onKind, onOrder, onDele
     </>}
     <button role="menuitem" className="danger" onClick={onDelete}>Delete the line</button>
   </div>;
+}
+
+// The mark on a balloon whose line has a merge form: a pen while unruled,
+// then a tick (accepted or edited) or a cross (declined). Ringed while the
+// balloon shows the proposed words. Drawn on the page only, never exported.
+function FormMark({ x, y, f, shown }: { x: number; y: number; f: StripForm; shown: boolean }) {
+  const v = f.ruling?.verdict;
+  const glyph = !v ? "✎" : v === "decline" ? "✕" : "✓";
+  const r = 22, cx = x + r, cy = y - r;
+  return <g className={`comic-form-mark ${v ? `ruled-${v}` : "unruled"}`} pointerEvents="none" aria-label={`proposal ${v ? RULING_WORDS[v] : "waiting"}`}>
+    <title>{v ? `Proposal ${RULING_WORDS[v]}` : "Proposal waiting"}: {f.new}</title>
+    {shown && <circle cx={cx} cy={cy} r={r + 7} fill="none" strokeWidth={4} className="ring" />}
+    <circle cx={cx} cy={cy} r={r} strokeWidth={4} stroke="#fff" />
+    <text x={cx} y={cy + 1} textAnchor="middle" dominantBaseline="middle" fill="#fff" fontSize={26} fontWeight={700}>{glyph}</text>
+  </g>;
 }
 
 // The × on a selected balloon or sound effect: deletes its line, with undo.
