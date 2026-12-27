@@ -2679,6 +2679,14 @@ unless the author asks: the page's agent does.
   per chapter in the browser). A card's Comment count leaves dismissed
   threads out, and a dismissed thread takes no reply until restored.
   Methods: `commentDismiss`, `commentRestore` (`{thread}`).
+- *LGTM* (2026-12-27): a thread whose form still waits also has **✓ LGTM**.
+  It accepts the form on the wording the thread shows, closes the thread
+  and queues the file's merge on Merge forms' own queue. A merge lands
+  every ruled form of the file, so while another form there has no ruling
+  the accepted one is held and lands with the last of them. When the merge
+  stops (the form was reworded in the Doc, the file and its tab conflict,
+  the server went down), the thread is shown again with the reason and a
+  link to Merge forms. Method: `commentLgtm` (`{thread}`).
 - *Engine*: `[engines] comment_engine` in `authorlm/config.toml` (global;
   default `claude-headless`, the subscription) and `[engines]
   comment_model` (default: that engine's own model). On a billed engine

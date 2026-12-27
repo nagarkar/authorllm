@@ -13,6 +13,9 @@
 // - whether a thread is dismissed (owner, 2026-12-16: "add a way to dismiss
 //   a thread") → the server's database (paragraph_comments.dismissed_at):
 //   hidden, never deleted, the same on the phone and the Mac;
+// - whether a thread's form was accepted with LGTM, and what became of the
+//   merge → the server's database (paragraph_comments.detail.lgtm), so a
+//   merge that stops while the page is closed is still said on return;
 // - whether the chapter's "Dismissed (n)" list is open → localStorage
 //   `authorlm.dismissedOpen.<ms>.<stem>` ("1" when open; closed by
 //   default): a personal view setting, not worth a link;
@@ -41,11 +44,14 @@ export interface Thread {
   paragraphText: string; items: CommentItem[];
   dismissedAt: string | null;   // set: hidden, listed under "Dismissed (n)"
   formWaiting: boolean;         // a form it staged still waits on Merge forms
+  lgtm: Lgtm | null;            // accepted from the thread: what became of it
 }
+// Mirrors para_comments._lgtm_now.
+export interface Lgtm { state: "merging" | "held" | "landed" | "stopped"; why: string; }
 // Mirrors para_comments.dismiss.
 export interface DismissReply { thread: string; dismissedAt: string | null; formWaiting?: boolean; note?: string; }
 export interface Comments {
-  stem: string; threads: Thread[]; running: number;
+  stem: string; threads: Thread[]; running: number; merging: number;
   engine: { name: string; billed: boolean };
   generated: string; referenceProblems: string[];
 }
@@ -109,6 +115,27 @@ export const commentCount = (shown: Thread[] | undefined): number => (shown || [
 // replied to) until it has finished or was interrupted.
 export const canDismiss = (t: Thread): boolean => !t.items.some(i => i.state === "running");
 
+// LGTM accepts the thread's form: only when one waits and no answer is on
+// its way. An accepted one that is merging, or held for the file's other
+// forms, has nothing left to accept.
+export const canLgtm = (t: Thread): boolean =>
+  t.formWaiting && canDismiss(t) && t.lgtm?.state !== "merging" && t.lgtm?.state !== "held";
+
+// What the page says about an accepted form.
+export function lgtmLine(l: Lgtm | null | undefined): string {
+  if (l?.state === "landed") return "Accepted and merged. Thread closed.";
+  if (l?.state === "held") return "Accepted. Thread closed. It merges once the other forms in this chapter are ruled on.";
+  if (l?.state === "stopped") return `Accepted, but not merged: ${l.why}`;
+  return "Accepted. Thread closed. Merging…";
+}
+
+// The line under an answer that staged a form ("" when the form still waits
+// for a ruling, which the page says with a link).
+export function formLine(t: Thread): string {
+  if (t.lgtm && t.lgtm.state !== "stopped") return lgtmLine(t.lgtm).replace(" Thread closed.", "");
+  return t.formWaiting ? "" : "Its form has been settled.";
+}
+
 // Where a dismissed thread sat, for the list: its paragraph's number, or
 // that it was on an earlier wording.
 export function dismissedWhere(t: Thread, sectionIds: string[]): string {
@@ -136,7 +163,7 @@ export function draftTarget(d: CommentDraft | null, threads: Thread[], sectionId
   return t && t.sectionId && sectionIds.includes(t.sectionId) ? t.sectionId : null;
 }
 
-// How often to ask for the threads: quickly while an answer is on its way.
+// How often to ask for the threads: quickly while an answer or a merge is on its way.
 export const pollMs = (running: number): number => running > 0 ? 2000 : 20000;
 
 // The ids of the answers that arrived between two reads (running before,

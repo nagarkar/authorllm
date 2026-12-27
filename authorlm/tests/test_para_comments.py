@@ -36,6 +36,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -48,6 +49,7 @@ from test_passes import _SurgicalDocFake  # noqa: E402
 
 from authorlm import (api, audio, audiobook, gdocs, para_comments as pc,  # noqa: E402
                       reference)
+from authorlm import forms_page as audiobook_forms  # noqa: E402
 from authorlm import generation as gen  # noqa: E402
 from authorlm import engines  # noqa: E402,F401  (fills the registry first)
 from authorlm.engines import base, catalogue as cat  # noqa: E402
@@ -647,6 +649,169 @@ def check_dismiss_keeps_what_was_done(s) -> None:
         gdocs._save_mapping(s.db, s.manuscript, meta)
 
 
+# ------------------------------------------------------------------ LGTM
+
+@contextlib.contextmanager
+def _doc(s):
+    """The chapter in a tab of the Doc fake, in step with the file."""
+    with contextlib.redirect_stdout(io.StringIO()):
+        api.collect(s.db, s.manuscript, {})
+        # What an earlier merge landed is on the page's cards too.
+        audio.export(s.db, s.manuscript, resolve_dictionary=False)
+    tab = strip_embed_lines(text_of(s))
+    fake = _SurgicalDocFake([("Scratch", ""), (FILE, tab)], render=True)
+    meta = gdocs._mapping(s.db, s.manuscript)
+    links = meta.setdefault("gdocs", {})
+    links["_master_id"] = "doc-fake"
+    links["_container_tab"] = "tab-1"
+    links[FILE] = {"tab_id": "tab-2", "checked_out": True,
+                   "pushed_hash": _h(normalize_markdown(tab))}
+    gdocs._save_mapping(s.db, s.manuscript, meta)
+    try:
+        with _google(fake), contextlib.redirect_stdout(io.StringIO()):
+            yield fake
+    finally:
+        for t in s.db.all("SELECT id FROM doc_threads WHERE state = 'written'"):
+            s.db.update("doc_threads", t["id"], {"state": "resolved"})
+        meta = gdocs._mapping(s.db, s.manuscript)
+        meta["gdocs"] = {}
+        gdocs._save_mapping(s.db, s.manuscript, meta)
+
+
+def _formed(s, n: int, tail: str) -> tuple[str, str, str]:
+    """A comment on the n-th paragraph answered with a form that adds
+    `tail`: (the thread, the wording proposed, the form's id)."""
+    para = paragraph(s, n)
+    new = s._locate(STEM, para["id"])[2]["markdown"] + tail
+    FAKE.queue.append({"outcome": "form", "text": "A close.", "proposed": new,
+                       "reason": "a close"})
+    out = call("comment", stem=STEM, id=para["id"], text="Close it.")
+    detail = pc.loads(s.db.one("SELECT detail FROM paragraph_comments WHERE id = ?",
+                               (out["id"],))["detail"], {})
+    assert detail["form"]["staged"], detail["form"]
+    return out["thread"], new, detail["form"]["id"]
+
+
+def _state(s, form_id: str) -> str:
+    return s.db.one("SELECT state FROM doc_threads WHERE id = ?", (form_id,))["state"]
+
+
+def check_lgtm(s) -> None:
+    """Owner, 2026-12-27: "have a button in addition to dismiss, say LGTM,
+    which accepts the merge form and closes the comment at the same time"."""
+    with _doc(s):
+        thread, new, form = _formed(s, 1, " Lgtm one.")
+        check("the form alone does not change the file", new not in text_of(s))
+        done = call("commentLgtm", thread=thread)
+        view = thread_of(call("comments", stem=STEM), thread)
+        check("LGTM lands the wording the thread shows, in the file",
+              new in text_of(s) and _state(s, form) != "written", text_of(s))
+        check("and closes the thread at the same time",
+              done["dismissedAt"] and view["dismissedAt"] == done["dismissedAt"]
+              and view["formWaiting"] is False
+              and view["lgtm"] == {"state": "landed", "why": ""}, view)
+        try:
+            call("commentLgtm", thread=thread)
+            twice = True
+        except ValueError as err:
+            twice = "already" not in str(err)
+        check("a settled form is not accepted twice", not twice)
+
+    with _doc(s):
+        one, new_one, form_one = _formed(s, 2, " Lgtm two.")
+        two, new_two, form_two = _formed(s, 3, " Lgtm three.")
+        call("commentLgtm", thread=one)
+        view = call("comments", stem=STEM)
+        first = thread_of(view, one)
+        check("while another form of the file waits, the accepted one is held, closed",
+              first["dismissedAt"] and first["lgtm"]["state"] == "held"
+              and new_one not in text_of(s) and _state(s, form_one) == "written", first)
+        check("and the other thread is untouched",
+              thread_of(view, two)["dismissedAt"] is None
+              and thread_of(view, two)["lgtm"] is None)
+        call("commentLgtm", thread=two)
+        view = call("comments", stem=STEM)
+        check("the last LGTM lands them all",
+              new_one in text_of(s) and new_two in text_of(s)
+              and [thread_of(view, t)["lgtm"]["state"] for t in (one, two)]
+              == ["landed", "landed"] and view["merging"] == 0, view)
+
+    with _doc(s):
+        thread, new, form = _formed(s, 4, " Lgtm four.")
+        # Reworded in the Doc since: what the thread shows is not what waits.
+        s.db.update("doc_threads", form, {"proposed_new": new + " Older."})
+        call("commentLgtm", thread=thread)
+        view = thread_of(call("comments", stem=STEM), thread)
+        check("a form that reads differently in the Doc does not land",
+              new not in text_of(s) and _state(s, form) == "written")
+        check("and the thread is shown again, with why",
+              view["dismissedAt"] is None and view["lgtm"]["state"] == "stopped"
+              and "read differently" in view["lgtm"]["why"], view)
+        s.db.update("doc_threads", form, {"proposed_new": new})
+        call("commentLgtm", thread=thread)
+        view = thread_of(call("comments", stem=STEM), thread)
+        check("LGTM can be pressed again after a stop, and lands",
+              new in text_of(s) and view["lgtm"]["state"] == "landed"
+              and view["dismissedAt"], view)
+
+    with _doc(s):
+        thread, new, form = _formed(s, 5, " Lgtm five.")
+        audiobook_forms.decide(s.db, s.manuscript, form, "edit", new, text=new + " Mine.")
+        try:
+            call("commentLgtm", thread=thread)
+            said = ""
+        except ValueError as err:
+            said = str(err)
+        view = thread_of(call("comments", stem=STEM), thread)
+        check("an edit already made on Merge forms is not overwritten",
+              "already reworded" in said and view["dismissedAt"] is None
+              and view["lgtm"] is None, said)
+        audiobook_forms.decide(s.db, s.manuscript, form, "clear", None)
+        # The server went down between the LGTM and the end of its merge.
+        row = dict(s.db.one("SELECT * FROM paragraph_comments WHERE thread_id = ?",
+                            (thread,)))
+        detail = pc.loads(row["detail"], {})
+        detail["lgtm"] = {"state": "merging", "why": "", "owner": "999999:gone"}
+        s.db.update("paragraph_comments", row["id"], {
+            "detail": json.dumps(detail), "dismissed_at": "2026-12-27T00:00:00Z"})
+        view = thread_of(call("comments", stem=STEM), thread)
+        check("a merge the server stopped under shows the thread again",
+              view["lgtm"]["state"] == "stopped" and "server stopped" in view["lgtm"]["why"]
+              and view["dismissedAt"] is None, view)
+
+        # On the page the merge runs on Merge forms' own queue.
+        s.inline = False
+        real_db = s._thread_db
+        s._thread_db = lambda: api.open_db(WS)
+        where = {"manuscript": "Scratch", "stem": STEM}
+        try:
+            audiobook.dispatch("commentLgtm", {**where, "thread": thread}, workspace=WS)
+            check("the thread is closed at once, before the merge has ended",
+                  bool(s.db.one("SELECT dismissed_at FROM paragraph_comments WHERE id = ?",
+                                (row["id"],))["dismissed_at"]))
+            for _ in range(200):
+                view = audiobook.dispatch("comments", where, workspace=WS)
+                if not view["merging"]:
+                    break
+                time.sleep(0.05)
+        finally:
+            s.inline = True
+            s._thread_db = real_db
+        check("and the queue's merge lands it",
+              thread_of(view, thread)["lgtm"]["state"] == "landed"
+              and new in text_of(s), thread_of(view, thread))
+
+    para = paragraph(s, 6)
+    FAKE.queue.append({"outcome": "answer", "text": "Words only."})
+    out = call("comment", stem=STEM, id=para["id"], text="Why?")
+    try:
+        call("commentLgtm", thread=out["thread"])
+        said = ""
+    except ValueError as err:
+        said = str(err)
+    check("an answer with no form has nothing to accept", "no form waiting" in said, said)
+
+
 def check_dismiss_column_added(s) -> None:
     """A database made before the column gains it, keeping its rows."""
     import sqlite3
@@ -916,6 +1081,7 @@ def main() -> None:
         check_billed(s)
         check_dismiss(s)
         check_dismiss_keeps_what_was_done(s)
+        check_lgtm(s)
         check_dismiss_column_added(s)
     finally:
         audiobook._SESSIONS.clear()

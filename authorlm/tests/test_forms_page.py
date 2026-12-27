@@ -837,6 +837,28 @@ def queue_runs_one_merge_at_a_time(_root: Path) -> None:
     check("an idle queue starts again when a tab is pressed",
           seen[-1] == "a.md" and len(seen) == 4, seen)
 
+    # An LGTM on a comment (para_comments.py) asks to hear how its merge
+    # ended. A merge of the file already running may have read its rulings
+    # before this one was made, so the file is merged once more.
+    gate.clear()
+    ended: list[tuple[int, str]] = []
+    forms_page.enqueue(key, "a.md", run_one)
+    for _ in range(100):
+        if forms_page.queue_status(key)["running"] == "a.md":
+            break
+        time.sleep(0.05)
+    q = forms_page.enqueue(key, "a.md", run_one,
+                           after=lambda r: ended.append((len(seen), r["message"])))
+    check("a ruling made while its file is merging queues the file again",
+          q["running"] == "a.md" and q["pending"] == ["a.md"], q)
+    gate.set()
+    for _ in range(100):
+        if ended:
+            break
+        time.sleep(0.05)
+    check("and hears of the merge that began after it, not the one under way",
+          ended == [(6, "landed")] and len(seen) == 6, (ended, seen))
+
 
 # ---------------------------------------------------------- filter forms
 # Forms a filter pass wrote into a tab (`filter push`) are ruled and
