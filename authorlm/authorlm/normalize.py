@@ -32,6 +32,18 @@ _HEADING = re.compile(r"^(#{1,6})[ \t]+", re.MULTILINE)
 _TABLE_DELIM = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$", re.M)
 _EMPTY_HEADING = re.compile(r"^#{1,6}$\n?", re.MULTILINE)
 _HARD_BREAK = re.compile(r"(?<=\S) {2,}\n(?=[^\s#>|*\-\[])(?!\d+[.)]\s)")
+# A comic strip file (it has a `[Strip: …]` block line): its lines are
+# separated by single newlines, which the push sends as hard breaks
+# (`gdocs.strip_line_breaks`); read back, a hard break is a plain newline
+# again, so the round trip is byte-clean.
+_STRIP_BLOCK = re.compile(r"^\[Strip:[^\]\n]*\][ \t]*\\?$", re.MULTILINE | re.IGNORECASE)
+
+
+def is_strip_markdown(text: str) -> bool:
+    """True when `text` is a comic strip file: it has a `[Strip: …]` line."""
+    return bool(_STRIP_BLOCK.search(text or ""))
+
+
 # Google Docs markdown export renders pasted images as reference-style
 # links (`![][image1]`) plus, sometimes, a base64 definition line — both
 # useless outside the Doc and silently corrupting once pulled.
@@ -254,6 +266,9 @@ def normalize_markdown(text: str) -> str:
     # opener (heading, list, table, quote, tag) are churn, as before.
     text = _HARD_BREAK.sub("\\\\\n", text)
     text = "\n".join(line.rstrip() for line in text.split("\n"))
+    if is_strip_markdown(text):
+        # A strip's line breaks are plain newlines (see `_STRIP_BLOCK`).
+        text = text.replace("\\\n", "\n")
     # Empty heading paragraphs (a Doc styling artifact, e.g. a blank
     # Subtitle line) are dropped, never merged into a neighbor.
     text = _EMPTY_HEADING.sub("", text)

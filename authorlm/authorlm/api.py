@@ -5706,7 +5706,8 @@ def _filter_finalize(db: Database, manuscript: dict, config: dict, run: dict,
         # author's own file through `push_doc`, so the hazard is real
         # there too. A filter never stages an insertion.
         final, forms = passes.final_text_from_marked(
-            marked_doc, written=written, kinds=("replace",))
+            marked_doc, written=written, kinds=("replace",),
+            local=path.read_text(encoding="utf-8"))
         diffs = passes.record_resolution(db, mid, rel, forms,
                                          origin_type=FILTER_ORIGIN,
                                          evidence_type=FILTER_EVIDENCE,
@@ -6094,7 +6095,8 @@ def morph_resolve(db: Database, manuscript: dict, config: dict, file: str,
     marked, rulings = _rule_judgments(fetched["marked"], written)
     replaces = [t for t in written if (t.get("proposed_old") or "") != ""]
     final, forms = passes.final_text_from_marked(
-        marked, written=replaces, kinds=("replace",))
+        marked, written=replaces, kinds=("replace",),
+        local=path.read_text(encoding="utf-8"))
     final, _ = form_grammar.strip_form_remnants(
         final, [t["proposed_new"] for t in written])
     landed = _door_final_text(rel, fetched, final, path, "morph resolve")
@@ -6390,7 +6392,8 @@ def lens_resolve(db: Database, manuscript: dict, config: dict, file: str,
         marked = restore_emptied_forms(marked, replaces)
         marked, judged = _rule_judgments(marked, written)
         final, forms = passes.final_text_from_marked(
-            marked, written=replaces, kinds=("replace",))
+            marked, written=replaces, kinds=("replace",),
+            local=path.read_text(encoding="utf-8"))
         final, _ = form_grammar.strip_form_remnants(
             final, [t["proposed_new"] for t in written])
         return final, forms, judged
@@ -7490,7 +7493,8 @@ def resolve_revisions(db: Database, manuscript: dict, file: str,
     marked, ruled = _rule_external_marked(marked, replaces, inserts, known,
                                           foreign)
     final, forms = passes.final_text_from_marked(
-        marked, written=replaces, kinds=("replace",))
+        marked, written=replaces, kinds=("replace",),
+        local=(Path(manuscript["path"]) / rel).read_text(encoding="utf-8"))
     # Whatever is still a form now is somebody else's. A replacement has
     # just collapsed to its old half; an insertion that is a paragraph
     # of its own is dropped the way a pull drops it, and braces the
