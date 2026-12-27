@@ -248,6 +248,9 @@ function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem
   }, [t, stem]);
   useEffect(() => { void load(); }, [load]);
   const forms = useStripForms(t, stem);
+  // Every strip load reads the forms again: a line added, moved or deleted
+  // changes which line a form's place names.
+  useEffect(() => { if (s) void forms.load(); }, [s]);  // eslint-disable-line react-hooks/exhaustive-deps
   const [variants, setVariants] = useState<VariantSet | null>(null);
   // Looks that came back, oldest first: two can land in one poll.
   const [fitted, setFitted] = useState<Fitted[]>([]);
@@ -293,7 +296,8 @@ function StripEditor({ t, stem, tab, onTab, info, onBack }: { t: Transport; stem
       {s.panels.length > 0 && <StripCanvas t={t} s={s} call={call} reload={load} addJob={add} running={running} renderLabel={(panel: number) => label("render", "Rendering", panel)} setNote={setNote}
         variants={variants} clearVariants={() => setVariants(null)} fitted={fitted} clearFitted={() => setFitted([])}
         formsByLine={forms.byLine}
-        onRule={async (f, verdict, text) => { await call("ruleForm", { id: f.id, verdict, ...(text != null ? { text } : {}) }); await forms.load(); }} />}
+        // Thrown, not caught by `call`: the menu shows why a ruling was not held.
+        onRule={async (f, verdict, text) => { await t.request("ruleForm", { stem, id: f.id, verdict, ...(text != null ? { text } : {}) }); await forms.load(); }} />}
       </div>
     </div>
   );
@@ -648,7 +652,7 @@ function StripCanvas({ t, s, call, reload, addJob, running, renderLabel, setNote
   const doRedo = async () => { const step = redo[redo.length - 1]; if (!step) return; setRedo(r => r.slice(0, -1)); await step.redo(); setUndo(u => [...u, step]); };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.closest?.("input,textarea,select")) return;
+      if ((e.target as HTMLElement)?.closest?.("input,textarea,select,.comic-proposal")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") { e.preventDefault(); void (e.shiftKey ? doRedo() : doUndo()); }
       if ((e.key === "Delete" || e.key === "Backspace") && sel && !editing && !moving) { e.preventDefault(); void deleteLine(sel.panel, sel.n); }
     };
@@ -863,8 +867,12 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
           const said = byN.get(b.n); if (!said) return null;
           // A line with a form is marked; with Show proposals on, it is
           // lettered with the words it would have, by the same fit.
-          const form = formFor(b.n);
-          const ln = form && showProposals && form.ruling?.verdict !== "decline" ? { ...said, text: proposedLine(said.text, form) } : said;
+          // A form whose speaker is not this line's is left off it (the
+          // lines moved since the forms were read).
+          const found = formFor(b.n);
+          const form = found && (!found.speaker || !said.speaker || found.speaker.toUpperCase() === said.speaker.toUpperCase()) ? found : undefined;
+          const proposed = form && showProposals && form.ruling?.verdict !== "decline" ? proposedLine(said.text, form) : null;
+          const ln = proposed != null ? { ...said, text: proposed } : said;
           const tl = tail(ln.kind, b); const parts = fitParts(ln, b, L.dialogue, L.sfx, L.upper);
           const on = sel?.panel === p.index && sel.kind === "balloon" && sel.n === b.n;
           const cx = (b.x + b.w / 2) * S, cy = (b.y + b.h / 2) * S;
@@ -899,7 +907,7 @@ function PanelView({ p, L, layout, sel, setSel, editing, setEditing, onMoved, on
                 onPointerDown={e => start(e, "balloon", b.n, "base")} aria-label="Where the tail leaves the balloon"><title>Drag sideways: where the tail leaves the balloon</title></rect>}
               <DeleteHandle x={(b.x + b.w) * S} y={b.y * S} onDelete={() => onDeleteLine(b.n)} />
             </>}
-            {form && <FormMark x={b.x * S + 4} y={(b.y + b.h) * S - 4} f={form} shown={showProposals} />}
+            {form && <FormMark x={b.x * S + 4} y={(b.y + b.h) * S - 4} f={form} shown={proposed != null} />}
           </g>;
         })}
         {shown.sfx.map(b => {

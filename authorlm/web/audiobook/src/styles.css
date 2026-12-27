@@ -899,3 +899,5 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-proposal-edit textarea{font:inherit;font-size:16px;width:100%;box-sizing:border-box;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--ground);color:var(--ink)}
 .comic-menu-kinds button:disabled{opacity:.4;cursor:default}
 .comic-toolbar .btn[aria-pressed="true"]{border-color:#e08a00;color:#e08a00}
+.comic-proposal-msg{margin:0 8px;font-size:13px}
+.comic-proposal-edit .small{font-size:12px}
