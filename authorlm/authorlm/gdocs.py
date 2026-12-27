@@ -282,7 +282,7 @@ def separate_tag_lines(markdown: str) -> str:
 _BLOCK_OPENER = re.compile(r"^([ \t]*)([#>|+*=-]|\d+(?=[.)]))")
 
 
-def strip_line_breaks(markdown: str) -> str:
+def strip_line_breaks(markdown: str, strip: bool | None = None) -> str:
     """A comic strip file's single line breaks as hard breaks, for bytes
     handed to a markdown import. Google reads a single newline as a space,
     so a panel's picture tag and its lines landed as one paragraph and no
@@ -293,8 +293,10 @@ def strip_line_breaks(markdown: str) -> str:
     has its first mark escaped, so it stays a line of text; the export's
     escapes are taken off by the normalizer as always. Blank lines (the
     paragraph breaks between panels and sections) are left as they are.
-    Any other file is returned unchanged. Apply ONLY to import bytes."""
-    if not is_strip_markdown(markdown):
+    Any other file is returned unchanged; `strip=True` says the bytes
+    are part of a strip file (a surgical push's changed paragraphs, which
+    need not hold the `[Strip: …]` line). Apply ONLY to import bytes."""
+    if not (strip if strip is not None else is_strip_markdown(markdown)):
         return markdown
     lines = markdown.split("\n")
     out: list[str] = []
@@ -2597,9 +2599,14 @@ def push_doc(db: Database, manuscript: dict, query: str,
     entry = meta[bridge.meta_key][relpath]
     tab_id = entry["tab_id"]
 
+    # A strip's lines go as hard breaks, which already keep its tag lines
+    # apart; spacing them out as well would add a paragraph break the file
+    # does not have.
     _rewrite_tab(service, docs_service, master_id, tab_id,
-                 escape_math(escape_footnotes(strip_line_breaks(
-                     separate_tag_lines(normalized)))),
+                 escape_math(escape_footnotes(
+                     strip_line_breaks(normalized, strip=True)
+                     if is_strip_markdown(normalized)
+                     else separate_tag_lines(normalized))),
                  f"authorlm-temp-{Path(relpath).stem}")
     apply_tab_spacing(docs_service, master_id, tab_id,
                       doc_spacing(manuscript))
@@ -6742,6 +6749,7 @@ def diff_push(db: Database, manuscript: dict, relpath: str,
                                             master_id, margin)
         return {c["comment_id"] for c in anchors}
 
+    strip_file = is_strip_markdown(local_md)
     for attempt in (1, 2):
         orphan_holds.clear()
         tab_md, doc_paras, tab_paras, healed = read_tab_healed(
@@ -6860,6 +6868,8 @@ def diff_push(db: Database, manuscript: dict, relpath: str,
                     "endIndex": end}}})
             if tag in ("replace", "insert") and j2 > j1:
                 chunk = "\n\n".join(target[j1:j2]) + "\n"
+                if strip_file:
+                    chunk = strip_line_breaks(chunk, strip=True)
                 chunk = escape_math(escape_footnotes(chunk))
                 media = MediaInMemoryUpload(chunk.encode("utf-8"),
                                             mimetype=MARKDOWN_MIME)

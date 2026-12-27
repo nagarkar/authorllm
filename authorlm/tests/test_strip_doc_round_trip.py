@@ -79,6 +79,28 @@ def test_import_bytes() -> None:
     check("a file that is not a strip is untouched", gdocs.strip_line_breaks(essay) == essay)
 
 
+def _push_bytes(text: str) -> str:
+    """The import bytes `push_doc`'s rebuild hands Google."""
+    return gdocs.escape_math(gdocs.escape_footnotes(
+        gdocs.strip_line_breaks(text, strip=True) if is_strip_markdown(text)
+        else gdocs.separate_tag_lines(text)))
+
+
+def test_push_bytes_round_trip() -> None:
+    print("the rebuild's bytes: the strip opener stays on the panel's line")
+    sent = _push_bytes(STRIP)
+    check("no blank line opens between [Strip: …] and the first picture tag",
+          "number: 1]\\\n[Illustration:" in sent, sent)
+    check("the rebuild reads back as the file",
+          normalize_markdown(_google_export(sent)) == STRIP)
+    chunk = "[Illustration: Two cups. ⇢ two-cups.md]\nANN: No.\n"
+    check("a commented tab's changed paragraph goes with hard breaks too",
+          gdocs.strip_line_breaks(chunk, strip=True)
+          == "[Illustration: Two cups. ⇢ two-cups.md]\\\nANN: No.\n")
+    check("...and not when the file is not a strip",
+          gdocs.strip_line_breaks(chunk, strip=False) == chunk)
+
+
 def test_round_trip() -> None:
     print("the round trip: the export reads back as the file")
     for backslash in (False, True):
@@ -133,6 +155,7 @@ def test_resolve_holds_to_the_file() -> None:
 def main() -> int:
     test_import_bytes()
     test_round_trip()
+    test_push_bytes_round_trip()
     test_pull_guard()
     test_resolve_holds_to_the_file()
     print(f"\n{PASSED} checks passed")
