@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { request } from "./transport";
 import {
-  canDismiss, canLgtm, dismissedLine, dismissedWhere, draftTarget, estimateLine, formLine, formsFile, groupThreads, lgtmLine, loadCommentDraft,
+  canDismiss, canLgtm, dismissedLine, dismissedWhere, draftTarget, estimateLine, formLine, formsFile, groupThreads, landed, lgtmLine, loadCommentDraft,
   loadDismissedOpen, pollMs, saveCommentDraft, saveDismissedOpen, settled, waitingLine,
   type CommentDraft, type CommentItem, type Comments, type DismissReply, type Estimate, type PostReply, type Thread,
 } from "./commentThreads";
@@ -82,9 +82,9 @@ export function useParaComments(ms: string, stem: string, active: boolean, onCha
       try {
         const next = await request<Comments>("comments", {stem});
         if (!live) return;
-        // An answer that edited the paragraph: the chapter is read again,
+        // An answer that edited the paragraph, or a form that landed: the chapter is read again,
         // so the card comes back under its new text.
-        if (settled(last.current, next).some(i => i.applied)) changed.current();
+        if (settled(last.current, next).some(i => i.applied) || landed(last.current, next)) changed.current();
         last.current = next;
         setData(next);
         timer = window.setTimeout(tick, pollMs(next.running + next.merging));

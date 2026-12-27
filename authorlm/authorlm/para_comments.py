@@ -781,6 +781,7 @@ def _merge(s, db: Database, thread_id: str, file: str) -> None:
 def _settle_lgtm(s, db: Database, thread_id: str, file: str, result: dict) -> None:
     rows = _thread_rows(s, db, thread_id)
     still = {r["id"] for r, form in _open_forms(db, rows) if form["file"] == file}
+    landed = False
     for r in rows:
         mark = loads(r["detail"], {}).get("lgtm") or {}
         form = loads(r["detail"], {}).get("form") or {}
@@ -788,12 +789,15 @@ def _settle_lgtm(s, db: Database, thread_id: str, file: str, result: dict) -> No
             continue
         if r["id"] not in still:
             _set_lgtm(db, r, "landed")
+            landed = True
         elif result.get("stopped") == "undecided":
             _set_lgtm(db, r, "held")
         else:
             _set_lgtm(db, r, "stopped", result.get("message") or
                       "the merge ended without landing it")
             _show_again(db, rows)
+    if landed:      # the card shows the new words at once, as after an edit
+        s.enqueue("refresh", stem=_stem_now(s, rows[-1]))
 
 
 def _lgtm_now(db: Database, rows: list[dict]) -> dict | None:

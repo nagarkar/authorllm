@@ -706,6 +706,8 @@ def check_lgtm(s) -> None:
         view = thread_of(call("comments", stem=STEM), thread)
         check("LGTM lands the wording the thread shows, in the file",
               new in text_of(s) and _state(s, form) != "written", text_of(s))
+        check("the chapter is read again at once, so its card has the new words",
+              any(x["text"].endswith("Lgtm one.") for x in sections(s)))
         check("and closes the thread at the same time",
               done["dismissedAt"] and view["dismissedAt"] == done["dismissedAt"]
               and view["formWaiting"] is False
