@@ -39,6 +39,14 @@ file, what the author would do by hand, and stops where a person must look:
    pushed.
 6. A guarded push (`push_doc(guard=True)`) when the tab is not yet the file.
 
+A comic strip's forms are on its lines' words only (`comic`, merge forms
+on lines): each card names the panel and the speaker (`strip`) and its
+passage is the line, an edit keeps to the balloon's words, and merge stops
+(`strip`) before anything lands when the tab would change a line's speaker
+or the number or order of a panel's lines. The strip editor rules on and
+merges the same forms through `strip_method` (`stripForms`, `ruleForm`,
+`mergeStrip` on `/api/comic`).
+
 The page is `/api/forms` on the audiobook server (`audiobook_server.py`);
 `dispatch` is its transport, as `devedit.dispatch` is the Dev edit's.
 """
@@ -55,7 +63,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import api, form_grammar, gdocs, structure
+from . import api, comic, form_grammar, gdocs, structure
 from .db import Database, loads, now_iso
 from .normalize import clamp, normalize_markdown
 from .revisions import EMBED_LINE, strip_embed_lines
@@ -227,6 +235,25 @@ def _form_row(thread: dict, form: dict | None, marked: str | None,
             local, at, at + len(old))
     row["edited_in_doc"] = (row["current"] is not None
                             and row["current"] != row["proposed"])
+    row["strip"] = None
+    where = meta.get("strip")
+    if where:
+        # A comic strip's line: the card shows the panel and the speaker,
+        # and its passage is the line alone (prefix up to the words), not the
+        # whole panel's paragraph with its picture tag.
+        row["strip"] = {"panel": int(where.get("panelIndex") or 0) + 1,
+                        "key": where.get("panel"), "n": int(where["n"]),
+                        "speaker": where.get("speaker") or "",
+                        "kind": where.get("kind") or "speech"}
+        text, start, end = ((marked, form["start"], form["end"])
+                            if form is not None and marked is not None
+                            else (local, local.find(old), local.find(old) + len(old))
+                            if old and old in local else (None, 0, 0))
+        if text is not None:
+            head = text.rfind("\n", 0, start) + 1
+            tail = text.find("\n", end)
+            row["prefix"] = text[head:start]
+            row["suffix"] = text[end:tail if tail >= 0 else len(text)]
     return _apply_ruling(row, ruling_of(thread))
 
 
@@ -483,6 +510,21 @@ def decide(db: Database, manuscript: dict, thread_id: str, verdict: str,
         raise ValueError("this form is not in the tab, so the tab decides it "
                          "at merge; it takes no ruling here")
     context = None
+    if verdict == "edit" and meta.get("strip"):
+        # A comic strip's line: only the balloon's words change (`comic`).
+        if "\n" in (text or "").strip():
+            raise ValueError("a balloon's words stay on one line; to add a "
+                             "line, use the strip editor")
+        words = (text or "").strip()
+        if prefix is not None or suffix is not None:
+            words, widened = _span_of_passage(words, prefix or "", suffix or "")
+            if widened:
+                raise ValueError("only the balloon's words can change here; "
+                                 "the speaker and the rest of the line stay")
+        if not words.strip():
+            raise ValueError("a balloon needs words; to drop the line, Decline "
+                             "this form and delete the line in the strip "
+                             "editor")
     if verdict == "edit":
         text = (text or "").strip()
         # A line break the author types splits the paragraph: each break
@@ -631,7 +673,7 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
     """Land one file's ruled forms (see the module docstring for the
     steps). Returns {file, stopped, message, accepted, modified, declined,
     warnings, pushed, url}; `stopped` names why nothing landed (conflict,
-    undecided, changed, stale, pull, resolve) and is None when it did. A
+    undecided, changed, strip, stale, pull, resolve) and is None when it did. A
     conflict also carries `diff`, the two sides of `doc diff`."""
     rel = file
     threads = open_threads(db, manuscript, rel).get(rel, [])
@@ -683,6 +725,9 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
 
     path = Path(manuscript["path"]) / rel
     before = path.read_text(encoding="utf-8") if path.exists() else ""
+    change = _strip_change(before, view["tab"], threads, pairs)
+    if change:
+        return stop("strip", comic.shape_message(rel, change))
     if view["state"] == "doc_ahead":
         version = older_version_of(db, manuscript, rel, view["doc"],
                                    view["local"])
@@ -787,6 +832,25 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
                          + ("" if result["pushed"] else "; the tab was not "
                             "brought up to the file"))
     return result
+
+
+def _strip_change(local: str, tab: str, threads: list[dict],
+                  pairs: dict) -> str | None:
+    """For a comic strip, what merging would change about its lines
+    (`comic.shape_change`): the tab as it would land (each ruled form as its
+    ruling, every other form as its old words, any edit made in the tab
+    outside the forms as it stands) against the file. None for a file that
+    is not a strip, or one whose lines all stay."""
+    if not comic.is_strip_text(local):
+        return None
+    landing = {pairs[t["id"]]["start"]: _landing_text(ruling_of(t))
+               for t in threads if t["id"] in pairs and ruling_of(t)}
+    text = tab
+    for f in sorted(form_grammar.pending_forms(tab), key=lambda f: f["start"],
+                    reverse=True):
+        new = landing.get(f["start"]) if f["kind"] == "replace" else None
+        text = text[:f["start"]] + (new or f["old"]) + text[f["end"]:]
+    return comic.shape_change(local, text)
 
 
 def _take_out_widened_context(path: Path, threads: list[dict],
@@ -1511,6 +1575,136 @@ def warm_all(workspace: str | None) -> list[str]:
         except Exception as err:  # noqa: BLE001 — that one reads on demand
             print(f"  merge forms: background reading for {name} not started ({err})")
     return started
+
+
+# ------------------------------------------------------------ strip editor
+#
+# The strip editor (`comic_page`, `/api/comic`) shows a comic strip's forms on
+# its balloons and rules on them there: the same threads, the same held
+# rulings (`decide`) and the same merge as this page, for one strip.
+
+STRIP_METHODS = ("stripForms", "ruleForm", "mergeStrip")
+
+
+def _strip_rel(manuscript: dict, stem: str) -> str:
+    if not re.fullmatch(r"[\w.-]+", stem or ""):
+        raise ValueError("a strip is named by its file stem")
+    rel = f"{stem}.md"
+    if not (Path(manuscript["path"]) / rel).exists():
+        raise LookupError(f"no strip '{stem}'")
+    return rel
+
+
+def _strip_form(thread: dict, form: dict | None) -> dict:
+    """One form as the strip editor marks it on its balloon: its line (panel
+    key, n, speaker), the words now and the proposal's words as the tab
+    holds them (an edit made in the Doc shows), and the held ruling. A
+    ruling made on words the tab no longer reads counts as none, as on the
+    Merge forms page."""
+    where = _meta(thread).get("strip") or {}
+    current = form["new"] if form is not None else None
+    ruling = ruling_of(thread)
+    if ruling and current is not None and current != ruling.get("seen"):
+        ruling = None
+    return {"id": thread["id"], "panel": where.get("panel"),
+            "n": int(where.get("n") or 0), "speaker": where.get("speaker") or "",
+            "old": thread.get("proposed_old") or "",
+            "new": current if current is not None else thread.get("proposed_new") or "",
+            "origin": thread.get("origin") or "",
+            "ruling": ({"verdict": ruling["verdict"], "text": ruling.get("text")}
+                       if ruling else None)}
+
+
+def _strip_read(db: Database, manuscript: dict, rel: str, services):
+    """(header, threads, pairs) for one strip: the links, its open line
+    forms, and each one's form in the tab as it stands (one read of the tab,
+    only when there are forms and a tab)."""
+    links = gdocs.doc_status(db, manuscript)
+    master = links.get("_master_id")
+    entry = links.get(rel) if isinstance(links.get(rel), dict) else {}
+    tab = entry.get("tab_id")
+    header = {"docUrl": gdocs.tab_url(master) if master else None,
+              "tabUrl": gdocs.tab_url(master, tab) if master and tab else None,
+              # The Merge forms page on this tab (App.tsx's #<manuscript>/forms:<file>).
+              "formsUrl": f"#{manuscript['name']}/forms:{rel}"}
+    threads = [t for t in open_threads(db, manuscript, rel).get(rel, [])
+               if _meta(t).get("strip")]
+    if not (master and tab and threads):
+        return header, threads, {}
+    service, docs_service = services()
+    view = gdocs.doc_three_way(db, manuscript, rel, service, docs_service)
+    pairs = api.pair_external_forms(
+        view["tab"], threads,
+        api.foreign_records(db, manuscript["id"], rel, threads))
+    return header, threads, pairs
+
+
+def strip_forms(db: Database, manuscript: dict, stem: str, services) -> dict:
+    """`stripForms`: {docUrl, tabUrl, formsUrl, forms}. Read-only; with no
+    Doc, no forms and null links. `services` returns the (Drive, Docs) pair
+    and is called only when the tab must be read."""
+    rel = _strip_rel(manuscript, stem)
+    header, threads, pairs = _strip_read(db, manuscript, rel, services)
+    if not pairs:
+        return {**header, "forms": []}
+    threads = sorted(threads, key=lambda t: (t["id"] not in pairs,
+                                             pairs.get(t["id"], {}).get("start", 0)))
+    return {**header, "forms": [_strip_form(t, pairs.get(t["id"]))
+                                for t in threads]}
+
+
+def rule_strip_form(db: Database, manuscript: dict, stem: str, thread_id: str,
+                    verdict: str | None, text: str | None, services) -> dict:
+    """`ruleForm`: hold a ruling on one of the strip's forms exactly as the
+    Merge forms page does (`decide`, `metadata.page_ruling`); verdict None
+    takes it back. Returns the form as `stripForms` gives it."""
+    rel = _strip_rel(manuscript, stem)
+    header, threads, pairs = _strip_read(db, manuscript, rel, services)
+    mine = next((t for t in threads if t["id"] == thread_id), None)
+    if mine is None:
+        raise LookupError(f"no open form {thread_id} on strip '{stem}'")
+    form = pairs.get(thread_id)
+    decide(db, manuscript, thread_id, "clear" if verdict is None else str(verdict),
+           form["new"] if form is not None else None, text)
+    fresh = next(t for t in open_threads(db, manuscript, rel).get(rel, [])
+                 if t["id"] == thread_id)
+    return _strip_form(fresh, form)
+
+
+def merge_strip(db: Database, manuscript: dict, stem: str, service,
+                docs_service, config: dict | None = None) -> dict:
+    """`mergeStrip`: this page's merge, for the strip's one file."""
+    return merge(db, manuscript, _strip_rel(manuscript, stem), service,
+                 docs_service, config)
+
+
+def strip_method(method: str, params: dict[str, Any], workspace: str | None,
+                 db: Database, manuscript: dict) -> dict:
+    """The strip editor's three form methods, for `comic_page.dispatch`. The
+    Google services are the audio page session's, as for this page."""
+    from . import audiobook
+
+    def services():
+        _config, service, docs_service = audiobook.session(
+            workspace, manuscript["name"])._doc_services()
+        return service, docs_service
+
+    stem = str(params.get("stem") or "")
+    if method == "stripForms":
+        return strip_forms(db, manuscript, stem, services)
+    if method == "ruleForm":
+        verdict = params.get("verdict")
+        return rule_strip_form(db, manuscript, stem, str(params["id"]),
+                               None if verdict is None else str(verdict),
+                               params.get("text"), services)
+    if method == "mergeStrip":
+        config, service, docs_service = audiobook.session(
+            workspace, manuscript["name"])._doc_services()
+        try:
+            return merge_strip(db, manuscript, stem, service, docs_service, config)
+        finally:
+            kick((workspace, manuscript["name"]))
+    raise ValueError(f"unknown method '{method}'")
 
 
 def dispatch(method: str, params: dict[str, Any],

@@ -214,7 +214,7 @@ Never imports: gdocs, audiobook (the page reaches this module through
 
 The strip editor's server side: `/api/comic` on the audiobook page.
 
-Never imports: gdocs.
+Never imports: gdocs. The three form methods reach the Doc through
 
 ## `authorlm.comic_voices`
 
@@ -1881,6 +1881,12 @@ The [Signature: uri] tag: plain text in the files, a signature block (image, aut
 `authorlm/tests/test_stale_suggestions.py`
 
 `hygiene.stale_suggestions` marks pending bridge / prerequisite guidance moot when collect later realizes the concept or closes the gap.
+
+## `tests.test_strip_forms`
+
+`authorlm/tests/test_strip_forms.py`
+
+Merge forms on a comic strip's lines: the units filters, lenses and `revise stage` see on a strip are the words of its live lines, each form sits on its own line, a landing that would change a line's speaker or a panel's lines is stopped, and the strip editor's three methods (`stripForms`, `ruleForm`, `mergeStrip` on `/api/comic`) read, rule and merge the same forms the Merge forms page does.
 
 ## `tests.test_structure_find_file`
 

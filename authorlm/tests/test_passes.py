@@ -1340,7 +1340,7 @@ def _a_paragraph_that_contains_another(root: Path) -> None:
     db2, ms2, msdir2, fake2 = _doc_run(
         root, "occ-zero-ws", {3: "THREE.", 5: "FIVE."})
     original = gdocs._occurrence
-    gdocs._occurrence = lambda paragraphs, n, needle: 0
+    gdocs._occurrence = lambda paragraphs, n, needle, within="": 0
     try:
         forced = api.filter_push(db2, ms2, {}, "solo.md",
                                  services=lambda: (fake2, fake2))

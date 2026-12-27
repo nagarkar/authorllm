@@ -4564,6 +4564,33 @@ def filter_add(manuscript: dict, name: str, text: str) -> dict:
             "class_help": flt.CLASS_HELP[meta["class"]]}
 
 
+def _strip_identities(manuscript: dict, rel: str, text: str) -> list[str] | None:
+    """A comic strip's units as line identities (`panel#n`, hidden panels
+    left out), or None for a file that is not a strip."""
+    if passes.strip_hidden(manuscript["path"], rel, text) is None:
+        return None
+    return [f"{line['panel'] or '#' + str(line['panelIndex'])}#{line['n']}"
+            for line in passes.strip_lines(manuscript["path"], rel, text)]
+
+
+def _stop_moved_strip_lines(manuscript: dict, rel: str, text: str,
+                            run: dict) -> None:
+    """A filter run on a comic strip numbers its units by the lines shown
+    when its window opened. Hiding or showing a panel since renumbers them
+    without changing the text, so a reply's unit numbers would name other
+    lines: stop, naming the fresh run."""
+    then = (loads(run.get("metadata"), {}) or {}).get("strip_lines")
+    now = _strip_identities(manuscript, rel, text)
+    if then is None or now is None or then == now:
+        return
+    raise ValueError(
+        f"{rel} is a comic strip whose shown lines changed since this run's "
+        f"window opened (a panel was hidden or shown), so its unit numbers "
+        f"no longer name the same lines. Nothing was staged and the cursor "
+        f"did not move. Start a fresh run: 'filter run {run['filter']} {rel} "
+        f"--again'.")
+
+
 def filter_run(db: Database, manuscript: dict, config: dict, name: str,
                file: str, window: int | None = None,
                from_unit: int | None = None, again: bool = False,
@@ -4595,7 +4622,7 @@ def filter_run(db: Database, manuscript: dict, config: dict, name: str,
             f"{rel} still carries the mid-rewrite marker line inside "
             "otherwise-real prose — the filter will see it as a unit.")
 
-    units = passes.paragraphs_of(text)
+    units = passes.file_units(manuscript["path"], rel, text)
     run = _active_filter_run(db, mid, name, rel)
     if run is None and meta["class"] == "global":
         # BEFORE the row is created, deliberately: a global run whose
@@ -4656,6 +4683,7 @@ def filter_run(db: Database, manuscript: dict, config: dict, name: str,
             warnings.append(
                 f"{rel} had {run['unit_count']} units when this run "
                 f"started and has {len(units)} now.")
+        _stop_moved_strip_lines(manuscript, rel, text, run)
 
     if run["class"] == "global" and not (run["registry"] or "").strip():
         raise ValueError(
@@ -4675,6 +4703,9 @@ def filter_run(db: Database, manuscript: dict, config: dict, name: str,
                                    origin_type=FILTER_ORIGIN)
     run_meta = loads(run["metadata"], {})
     run_meta["window"] = [start, end]
+    lines = _strip_identities(manuscript, rel, text)
+    if lines is not None:
+        run_meta["strip_lines"] = lines
     db.update("filter_runs", run["id"], {"metadata": json.dumps(run_meta)})
     run["metadata"] = json.dumps(run_meta)
     payload = fg.assemble(db, manuscript, run, body, units, (start, end),
@@ -4763,7 +4794,7 @@ def filter_prelude(db: Database, manuscript: dict, config: dict, name: str,
             f"matter says so — add `prelude = "
             f"\"{fg.PRONUNCIATION_PRELUDE}\"` to _filters/{name}.md if "
             f"this filter should propose dictionary rows.")
-    units = passes.paragraphs_of(text)
+    units = passes.file_units(manuscript["path"], rel, text)
     run = _active_filter_run(db, mid, name, rel)
     warnings: list[str] = []
     if run is None:
@@ -4947,7 +4978,8 @@ def filter_record(db: Database, manuscript: dict, config: dict,
             f"that is there now. Nothing was staged and the cursor did not "
             f"move. Start a fresh run: 'filter run {run['filter']} {rel} "
             f"--again'.")
-    units = passes.paragraphs_of(text)
+    units = passes.file_units(manuscript["path"], rel, text)
+    _stop_moved_strip_lines(manuscript, rel, text, run)
     window = loads(run["metadata"], {}).get("window")
     if not window:
         raise ValueError(
@@ -6835,6 +6867,15 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
     if staging.is_marked(text):
         return held(f"{rel} carries pending forms on disk (mid-settle)")
     paragraphs = _paragraphs(text)
+    # A comic strip: the paragraphs a revision names are its live lines'
+    # words (`passes.strip_lines`), one form per line, no additions.
+    lines = passes.strip_lines(manuscript["path"], rel, text)
+    strip = passes.strip_hidden(manuscript["path"], rel, text) is not None
+    if strip:
+        if pending:
+            return held(f"{rel} is a comic strip whose tab already has forms "
+                        f"out; merge them before staging more")
+        paragraphs = [line["words"] for line in lines]
     view = None
     if pending:
         try:
@@ -6874,6 +6915,14 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
         if why is None and after is not None and old:
             why = ("after is for an addition; a replacement is found by "
                    "its old text")
+        if why is None and strip and not old:
+            why = ("a comic strip takes no addition: a form may change only "
+                   "the words of a line (add a line in the strip editor)")
+        if why is None and strip:
+            from . import comic
+            if comic.has_tag(new):
+                why = ("a balloon holds only words: the new text carries a "
+                       "tag ([Footnote: …] and the like)")
         if why is None and old == "" and after is not None:
             hits = [n for n, p in enumerate(paragraphs, 1) if after in p]
             if anchor is not None and len(hits) > 1:
@@ -6913,6 +6962,12 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
                        f"file has {len(paragraphs)}")
             elif old not in paragraphs[anchor - 1]:
                 why = f"old text is not in paragraph {anchor} verbatim"
+            if why is None and strip and paragraphs[anchor - 1].count(old) > 1:
+                why = (f"old text occurs more than once in line {anchor} of "
+                       f"the strip — quote more of it")
+            if why is None and strip and claimed.get(anchor):
+                why = (f"line {anchor} of the strip already has a revision in "
+                       f"this batch; a strip line takes one form at most")
             if why is None and any(old in o or o in old
                                    for o in claimed.get(anchor, [])):
                 why = (f"overlaps another revision of paragraph {anchor} "
@@ -6936,6 +6991,10 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
         meta.update(kind="replace" if old else "insert",
                     anchor_paragraph=anchor, anchor_heading=heading,
                     original_new=new, origin=origin, index=index)
+        if strip:
+            from . import comic
+            meta["strip"] = comic.line_identity(
+                lines[anchor - 1], at=paragraphs[anchor - 1].index(old))
         if not old:
             meta["anchor_text"] = anchor_text
         row.update(

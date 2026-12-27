@@ -309,16 +309,25 @@ def summaries_message(ready: dict, pass_name: str) -> str:
 
 # ---------------------------------------------------- context package
 
-def paragraphs_of(text: str) -> list[str]:
+def paragraphs_of(text: str, hidden=None) -> list[str]:
     """The essay's units. A unit is a paragraph PLUS any full-line
     `[Voice:]` tags immediately above it (audiobook-pipeline-design
     §5.4): the tag is metadata of the paragraph it casts, so a casting
     proposal is a whole-unit replacement — tag line and unchanged
     paragraph — and the rule that a filter never inserts stands. A
-    trailing tag with nothing below it stays its own unit."""
+    trailing tag with nothing below it stays its own unit.
+
+    A comic strip's units are the words of its live lines instead
+    (`comic.live_lines`): `hidden` is the set of panel keys its layout
+    file hides, and a caller holding the file's path passes it through
+    `file_units`, so a producer and the staging door count the same
+    units."""
+    from . import comic
     from .export import VOICE_LINE
     from .revisions import _paragraphs
 
+    if comic.is_strip_text(text):
+        return [line["words"] for line in comic.live_lines(text, hidden or ())]
     units = _paragraphs(text)
     out: list[str] = []
     carry: list[str] = []
@@ -330,6 +339,29 @@ def paragraphs_of(text: str) -> list[str]:
         carry = []
     out.extend(carry)
     return out
+
+
+def strip_hidden(root, rel: str, text: str) -> set[str] | None:
+    """The panel keys a strip's layout file hides, or None for a file that
+    is not a strip."""
+    from . import comic
+    if not comic.is_strip_text(text):
+        return None
+    return comic.hidden_keys(Path(root), Path(rel).stem)
+
+
+def file_units(root, rel: str, text: str) -> list[str]:
+    """`paragraphs_of` for file `rel` of the manuscript at `root`: a strip's
+    hidden panels (its layout file, beside the art) are left out."""
+    return paragraphs_of(text, strip_hidden(root, rel, text))
+
+
+def strip_lines(root, rel: str, text: str) -> list[dict]:
+    """A strip's live lines (`comic.live_lines`, hidden panels left out),
+    one per unit of `file_units`; [] for a file that is not a strip."""
+    from . import comic
+    hidden = strip_hidden(root, rel, text)
+    return [] if hidden is None else comic.live_lines(text, hidden)
 
 
 def echo_of(paragraph: str) -> str:
@@ -786,8 +818,11 @@ def compose_marked_text(text: str, threads: list[dict]) -> str:
     local file still carries `![](_illustrations/…)` glued under the tag.
     Comparing against the live paragraph verbatim refused every
     illustration-unit edit on the local road and blocked mixed batches."""
+    from . import comic
     from .revisions import peel_embed_suffix
 
+    if comic.is_strip_text(text):
+        return _compose_strip(text, threads)
     paragraphs = paragraphs_of(text)
     by_para: dict[int, list[dict]] = {}
     for t in threads:
@@ -815,6 +850,46 @@ def compose_marked_text(text: str, threads: list[dict]) -> str:
     head = [form_grammar.render_insertion(t["proposed_new"]) for t in by_para.get(0, [])
             if (loads(t.get("metadata"), {}) or {}).get("kind") == "insert"]
     return "\n\n".join(head + out) + "\n"
+
+
+def _compose_strip(text: str, threads: list[dict]) -> str:
+    """`compose_marked_text` for a comic strip: each thread's form goes on
+    its own line (`metadata.strip`), around the line's words only, and every
+    other byte of the file stays as it is. A thread that is not a
+    replacement of one line's words, or whose line no longer reads as it
+    did, raises."""
+    from . import comic
+
+    rows = text.split("\n")
+    edits = []
+    for t in threads:
+        meta = loads(t.get("metadata"), {}) or {}
+        where = meta.get("strip")
+        if meta.get("kind") != "replace" or not where:
+            raise ValueError(
+                "a form on a comic strip replaces the words of one line; "
+                "this one adds text or names no line")
+        line = comic.find_recorded(text, where)
+        old = t["proposed_old"]
+        at = int(where.get("at") or 0)
+        if line is None or line["words"][at:at + len(old)] != old:
+            raise ValueError(
+                f"panel {int(where.get('panelIndex', 0)) + 1}, line "
+                f"{int(where['n']) + 1} no longer matches its proposal — the "
+                f"strip changed since the run; run it again")
+        if any(e[0] == line["lineno"] for e in edits):
+            raise ValueError(
+                f"panel {line['panelIndex'] + 1}, line {line['n'] + 1} has two "
+                f"forms; a strip line takes one at most")
+        edits.append((line["lineno"], line["col"] + at, len(old), t))
+    for lineno, col, width, t in sorted(edits, key=lambda e: (e[0], e[1]),
+                                        reverse=True):
+        row = rows[lineno - 1]
+        rows[lineno - 1] = (row[:col]
+                            + form_grammar.render_pending(t["proposed_old"],
+                                                          t["proposed_new"])
+                            + row[col + width:])
+    return "\n".join(rows)
 
 
 def _same_old_half(form_old: str, proposed_old: str) -> bool:
@@ -893,7 +968,21 @@ def final_text_from_marked(marked: str,
         span = (form["start"], form["end"])
         replacement = (form["new"] if span in keep_new else form["old"])
         text = text[:form["start"]] + replacement + text[form["end"]:]
+    _stop_strip_change(marked, text)
     return text, critique_forms
+
+
+def _stop_strip_change(marked: str, final: str) -> None:
+    """A comic strip's landing keeps every line (`comic.shape_change`): a
+    form whose words would add a line, empty one, or change a speaker is
+    stopped here, before any caller writes the text."""
+    from . import comic
+    if not comic.is_strip_text(marked):
+        return
+    before = form_grammar.strip_replacements(marked)[0]
+    change = comic.shape_change(before, final)
+    if change:
+        raise ValueError(comic.shape_message("The strip", change))
 
 
 def _closest_paragraph(text: str, probe: str,

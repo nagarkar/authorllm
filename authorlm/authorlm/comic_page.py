@@ -58,13 +58,21 @@ Methods:
     youtubeShort {stem, again?}       -> job: make the Short from the export and upload it
     communityKit {stem}               -> the Community post's images, text and link
     communityPosted {stem, posted}    -> mark the Community post as posted by hand (or not)
+    stripForms {stem}                 -> {docUrl, tabUrl, formsUrl, forms: [{id, panel, n, speaker,
+                                         old, new, origin, ruling}]}: the merge forms on the
+                                         strip's lines, as its tab holds them (read-only)
+    ruleForm {stem, id, verdict, text?} -> that form, its ruling held (accept | edit | decline;
+                                         null takes it back), as the Merge forms page holds it
+    mergeStrip {stem}                 -> the Merge forms page's merge of this one file
 
 The model turns (draft, comment) go through the engines layer with the
 comment engine (`para_comments.engine_choice`, default the claude
 subscription). Renders go through `illus.render_slot`, so the series' pin
 decides the model.
 
-Never imports: gdocs.
+Never imports: gdocs. The three form methods reach the Doc through
+`forms_page` (`forms_page.strip_method`), which owns the Merge forms page's
+reading, rulings and merge.
 """
 
 from __future__ import annotations
@@ -1561,7 +1569,7 @@ METHODS = ("keyPanel", "series", "strip", "newStrip", "setTitle", "fitArt", "set
            "pickArt", "renderSheet", "pickSheet", "jobs", "comments", "comment",
            "commentApply", "commentDismiss", "check", "export", "publish", "publishStatus",
            "youtubeShort", "shortPreview", "previewNow", "communityKit", "communityPosted", "voices", "setSound", "setStripMusic", "findVoices",
-           "setVoice", "hearLine", "voiceSample")
+           "setVoice", "hearLine", "voiceSample", "stripForms", "ruleForm", "mergeStrip")
 
 
 def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
@@ -1580,6 +1588,11 @@ def dispatch(method: str, params: dict[str, Any], workspace: str | None = None,
         return api.open_db(workspace)
 
     stem = str(params.get("stem") or "")
+    if method in ("stripForms", "ruleForm", "mergeStrip"):
+        # The merge forms on the strip's lines: the Merge forms page's own
+        # reading, rulings and merge (`forms_page`, which owns the Doc).
+        from . import forms_page
+        return forms_page.strip_method(method, params, workspace, db, manuscript)
     if method == "series":
         return {"name": manuscript["name"], "series": comic.load_series(root),
                 "cast": _cast(manuscript), "strips": strips(manuscript)}

@@ -1064,3 +1064,173 @@ def alt_text(data: dict) -> str:
             for ln in p.lines)
         parts.append(f"Panel {number}. {_seen(p.slot.get('prompt', ''))} {said}".strip())
     return " ".join(parts)
+
+
+# ----------------------------------------------------------- merge forms on lines
+#
+# A strip takes `<<old>>{{new}}` forms (filters, lenses, `revise stage`) like
+# any file, with one difference: its units are the WORDS of its live lines
+# (inside `[Strip]`, in panels not hidden, after the `NAME (kind):` prefix),
+# never a speaker prefix, a panel tag, an embed line or an Omit section.
+# One form per line at most, and a form never adds, drops or reorders a
+# line, so the line identity (panel key, n) the layout file is keyed by
+# never changes. The forms are reviewed on the Merge forms page and on each
+# balloon in the strip editor (`forms_page.strip_forms`). `passes.paragraphs_of` gives these
+# units, `passes.compose_marked_text` and the Doc writer place each form by
+# its line, and `passes.final_text_from_marked` stops a resolve whose text
+# would change the lines (`shape_change`).
+
+_PARA_BREAK = re.compile(r"\n\s*\n")
+
+
+def is_strip_text(text: str) -> bool:
+    """True when `text` has a `[Strip]` block: a strip's forms go on its lines."""
+    return any(_STRIP_OPEN.match(row) for row in (text or "").split("\n"))
+
+
+def _words_at(row: str, words: str) -> int:
+    """Where a line's words start in its raw row: after the prefix's colon."""
+    colon = row.index(":")
+    return row.index(words, colon + 1)
+
+
+def live_lines(text: str, hidden=()) -> list[dict]:
+    """The strip's lines a form may touch, in reading order: every line of
+    every panel whose key is not in `hidden`. Each is {panel (key, or None
+    for a panel with no key yet), panelIndex, n, kind, speaker, words,
+    lineno (1-based), col (where the words start in the row)}."""
+    data = parse_strip(text)
+    if data["strip"] is None:
+        return []
+    rows = text.split("\n")
+    hidden = set(hidden or ())
+    out = []
+    for p in data["panels"]:
+        if p.key and p.key in hidden:
+            continue
+        for ln in p.lines:
+            out.append({"panel": p.key, "panelIndex": p.index, "n": ln.n,
+                        "kind": ln.kind, "speaker": ln.speaker, "words": ln.text,
+                        "lineno": ln.lineno,
+                        "col": _words_at(rows[ln.lineno - 1], ln.text)})
+    return out
+
+
+def find_line(text: str, panel: str | None, n: int,
+              panel_index: int | None = None) -> dict | None:
+    """The live line (as `live_lines` gives it, hidden or not) with this
+    identity: panel key and place, or the panel's index when it has no key."""
+    for line in live_lines(text):
+        same_panel = (line["panel"] == panel if panel
+                      else line["panelIndex"] == panel_index)
+        if same_panel and line["n"] == n:
+            return line
+    return None
+
+
+_TAG_IN_WORDS = re.compile(r"\[[A-Za-z][\w ]*:|\[/[A-Za-z]")
+
+
+def has_tag(words: str) -> bool:
+    """True when `words` carry a bracketed tag (`[Footnote: …]`,
+    `[Judgment: …]`, `[/Omit]`): a balloon holds only words."""
+    return bool(_TAG_IN_WORDS.search(words or ""))
+
+
+def find_recorded(text: str, where: dict) -> dict | None:
+    """The live line a staged form recorded (`line_identity`): its panel and
+    place, and still the same speaker and kind, so a line that took another
+    one's number (a line deleted or moved above it) is not taken for it."""
+    line = find_line(text, where.get("panel"), int(where["n"]),
+                     where.get("panelIndex"))
+    if line is None:
+        return None
+    if (where.get("speaker") is not None
+            and line["speaker"].upper() != str(where["speaker"]).upper()):
+        return None
+    if where.get("kind") and line["kind"] != where["kind"]:
+        return None
+    return line
+
+
+def line_identity(line: dict, at: int = 0) -> dict:
+    """What a staged form records of its line (`metadata.strip`): enough to
+    find it again and to show it (panel, speaker), and `at`, where the form's
+    old words start inside the line's words."""
+    return {"panel": line["panel"], "panelIndex": line["panelIndex"],
+            "n": line["n"], "speaker": line["speaker"], "kind": line["kind"],
+            "at": at}
+
+
+def offset_of(text: str, line: dict, at: int = 0) -> int:
+    """The character offset in `text` of a line's words (plus `at`)."""
+    rows = text.split("\n")
+    return sum(len(r) + 1 for r in rows[:line["lineno"] - 1]) + line["col"] + at
+
+
+def paragraph_at(text: str, pos: int) -> tuple[int, str]:
+    """(k, before): `pos` lies in the k-th blank-line paragraph of `text`
+    (1-based, as `revisions._paragraphs` counts them), and `before` is that
+    paragraph's text up to `pos`."""
+    k, start = 0, 0
+    for m in list(_PARA_BREAK.finditer(text)) + [None]:
+        end = m.start() if m else len(text)
+        chunk = text[start:end]
+        if chunk.strip():
+            k += 1
+            lead = len(chunk) - len(chunk.lstrip())
+            if start <= pos <= end:
+                return k, text[start + lead:pos]
+        if m is None:
+            break
+        start = m.end()
+    raise ValueError(f"offset {pos} is outside the text")
+
+
+def shape(text: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """The strip's lines without their words: per panel (key, or #index),
+    each line's kind and speaker."""
+    data = parse_strip(text)
+    return [(p.key or f"#{p.index}",
+             [(ln.kind, ln.speaker.upper()) for ln in p.lines])
+            for p in data["panels"]]
+
+
+def shape_change(before: str, after: str) -> str | None:
+    """What a landing would change about a strip's lines, said for the
+    author, or None when every line keeps its speaker, its kind and its
+    place. A form may change a balloon's words, never a speaker, a panel,
+    or the number or order of a panel's lines: the balloon layout is keyed
+    by those."""
+    if not is_strip_text(before):
+        return None
+    if not is_strip_text(after):
+        return "the strip block would be gone"
+    a, b = shape(before), shape(after)
+    if [k for k, _ in a] != [k for k, _ in b]:
+        return (f"the strip's panels would change (from {len(a)} to "
+                f"{len(b)}, or their order)")
+    for i, ((_, la), (_, lb)) in enumerate(zip(a, b), 1):
+        if len(la) != len(lb):
+            return (f"panel {i} has {len(la)} line(s) and would have "
+                    f"{len(lb)}")
+        for n, (x, y) in enumerate(zip(la, lb), 1):
+            if x != y:
+                return (f"panel {i}, line {n} is {_said(x)} and would be "
+                        f"{_said(y)}")
+    return None
+
+
+def _said(kind_speaker: tuple[str, str]) -> str:
+    kind, speaker = kind_speaker
+    if not speaker:
+        return f"a {kind}"
+    return f"said by {speaker}" if kind == "speech" else f"{speaker}'s {kind}"
+
+
+def shape_message(rel: str, change: str) -> str:
+    return (f"{rel}: {change}. A form on a comic strip may change only the "
+            f"words of a balloon; the speaker, the panel and the number and "
+            f"order of its lines stay, because the balloon layout is keyed by "
+            f"them. Nothing was landed: change that line in the strip editor, "
+            f"or rule the form again.")

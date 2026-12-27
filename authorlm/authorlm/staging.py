@@ -78,13 +78,34 @@ def stage_edits(db: Database, manuscript_id: str, owner_id: str, file: str,
     ms = db.one("SELECT path FROM manuscripts WHERE id = ?", (manuscript_id,))
     if ms and ms["path"]:
         structure.decline_owner_edits(ms["path"], file, f"{verb_stem} staging")
-    units = passes.paragraphs_of(source_text)
+    # A comic strip's units are its live lines' words, hidden panels left
+    # out (`passes.file_units`); each form records its line.
+    strip = bool(ms and ms["path"]
+                 and passes.strip_hidden(ms["path"], file, source_text) is not None)
+    lines = passes.strip_lines(ms["path"], file, source_text) if strip else []
+    units = ([line["words"] for line in lines] if strip
+             else passes.paragraphs_of(source_text))
     prefix = f"{owner_id}:{file}:"
     existing = {
         r["origin_id"]: dict(r) for r in db.all(
             "SELECT * FROM doc_threads WHERE manuscript_id = ? AND "
             "origin_type = ? AND file = ? AND origin_id LIKE ?",
             (manuscript_id, origin_type, file, prefix + "%"))}
+    from . import comic
+    for entry in entries:
+        if not 1 <= entry["n"] <= len(units):
+            raise ValueError(f"{file}: unit {entry['n']} is out of range (the "
+                             f"file has {len(units)}). Nothing was staged.")
+        if strip and "\n" in entry["new"]:
+            raise ValueError(
+                f"{file}: unit {entry['n']} is a line of the comic strip and "
+                f"its new words span lines; a balloon's words stay on one "
+                f"line. Nothing was staged.")
+        if strip and comic.has_tag(entry["new"]):
+            raise ValueError(
+                f"{file}: unit {entry['n']} is a line of the comic strip and "
+                f"its new words carry a tag ([Footnote: …], [Judgment: …] and "
+                f"the like); a balloon holds only words. Nothing was staged.")
     staged: list[dict] = []
     used: set[str] = set()
     for ordinal, entry in enumerate(sorted(entries, key=lambda e: e["n"]), 1):
@@ -94,6 +115,8 @@ def stage_edits(db: Database, manuscript_id: str, owner_id: str, file: str,
         meta = {"kind": "replace", "anchor_paragraph": n,
                 "intent_id": None, "original_new": entry["new"],
                 "ref": entry.get("ref") or None, "unit": n}
+        if strip:
+            meta["strip"] = comic.line_identity(lines[n - 1])
         fields = {
             "proposed_old": old, "proposed_new": entry["new"],
             "note": entry.get("why") or "", "state": "proposed",
