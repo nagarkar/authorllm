@@ -900,10 +900,33 @@ def assemble(db: Database, manuscript: dict, name: str, file: str,
                                  "title": chosen_poem["title"],
                                  "sha": _sha(chosen_poem["text"]),
                                  "text": chosen_poem["text"]})
-    essay = _section(f"THE CHAPTER — {rel} — sha256 {_sha(text)}", text)
+    essay = _section(f"THE CHAPTER — {rel} — sha256 {_sha(text)}",
+                     strip_text(manuscript, rel, text))
     return LensPayload(law=law, inputs=inputs, targets=targets, essay=essay,
                        meta=meta, target_files=chosen, file=rel,
                        essay_sha=_sha(text))
+
+
+def strip_text(manuscript: dict, rel: str, text: str) -> str:
+    """What a lens reads of a file: the file, or for a comic strip only its
+    live lines, panel by panel, with a note that only the words after each
+    line's colon may be quoted and replaced (a finding quoting anything else
+    anchors to no unit and stages nothing)."""
+    from . import passes
+    lines = passes.strip_lines(manuscript["path"], rel, text)
+    if not lines:
+        return text
+    raw = text.split("\n")
+    rows = ["(A comic strip: these are its lines, panel by panel. Quote and "
+            "replace only the words after a line's colon; the speaker, the "
+            "panel and the number and order of the lines are fixed.)"]
+    panel = None
+    for line in lines:
+        if line["panelIndex"] != panel:
+            panel = line["panelIndex"]
+            rows.append(f"\nPanel {panel + 1}")
+        rows.append(raw[line["lineno"] - 1].strip())
+    return "\n".join(rows)
 
 
 def assemble_poems(db: Database, manuscript: dict, name: str, file: str
@@ -1129,7 +1152,7 @@ def judgment_tags(db: Database, manuscript: dict, files: dict[str, str],
     missing or unknown — a hand-written tag is still a work order)."""
     from . import directive_tags, passes
     text = files[rel]
-    units = passes.paragraphs_of(text)
+    units = passes.file_units(manuscript["path"], rel, text)
     out = []
     for tag in directive_tags.scan_text(text, "judgment"):
         m = JUDGMENT_ID.search(tag["gist"])

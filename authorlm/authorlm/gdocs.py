@@ -4994,7 +4994,8 @@ def pending_write_order(threads: list[dict]) -> list[dict]:
     )
 
 
-def _occurrence(paragraphs: list[str], n: int, needle: str) -> int:
+def _occurrence(paragraphs: list[str], n: int, needle: str,
+                within: str = "") -> int:
     """The occurrence index of unit `n`'s own text, counted in the SAME
     universe `_locate_in_tab` searches.
 
@@ -5026,6 +5027,10 @@ def _occurrence(paragraphs: list[str], n: int, needle: str) -> int:
     (design-filter-doc-settle §9.3)."""
     if n <= 0 or not needle:
         return 0
+    # `within` (a strip line's form, `comic.paragraph_at`): the text of
+    # paragraph n before the needle, so the count starts at the needle
+    # itself and not at the paragraph — a panel's paragraph holds several
+    # short lines, and the same words may be said twice in it.
     # Counted in the RENDERED universe — the tab's text has no emphasis
     # markers (see `rendered_text`), and the writer searches it for the
     # rendered needle when the raw one is not there. A plain paragraph
@@ -5034,6 +5039,8 @@ def _occurrence(paragraphs: list[str], n: int, needle: str) -> int:
     needle = rendered_text(needle)
     full = "".join(p + "\n" for p in paragraphs)
     start = sum(len(p) + 1 for p in paragraphs[: n - 1])
+    if within:
+        start += len(rendered_text(within))
     count, at = 0, full.find(needle)
     while 0 <= at < start:
         count += 1
@@ -5094,7 +5101,8 @@ def anchor_index(paragraphs: list[str], anchor_text: str,
 def _locate_form(t: dict, paragraphs: list[str], docs_service,
                  master_id: str, tab_id: str,
                  local: list[str] | None = None,
-                 to_tab: dict[int, int] | None = None
+                 to_tab: dict[int, int] | None = None,
+                 strip_at: tuple[int, str] | None = None
                  ) -> tuple[list[dict], str]:
     """The batchUpdate requests that plant thread `t`'s pending form in
     the tab as it stands now, and the old half as the tab holds it
@@ -5105,9 +5113,16 @@ def _locate_form(t: dict, paragraphs: list[str], docs_service,
     back to the paragraph number. `paragraphs` is the tab as it stands;
     when it carries other forms (`write_pending_forms(in_place=…)`),
     `local` is the file's paragraphs and `to_tab` maps a file paragraph
-    to its place among the tab's."""
+    to its place among the tab's. `strip_at` (a comic strip's line form,
+    `strip_anchors`): the file paragraph the line sits in and that
+    paragraph's text before the old words, which take the place of the
+    anchor paragraph (a strip's anchor is its line's unit, not a
+    paragraph)."""
     meta = loads(t.get("metadata"), {}) or {}
     n = meta.get("anchor_paragraph", 0) or 0
+    within = ""
+    if strip_at is not None:
+        n, within = strip_at
     local = paragraphs if local is None else local
 
     def tab_n(k: int) -> int:
@@ -5124,7 +5139,7 @@ def _locate_form(t: dict, paragraphs: list[str], docs_service,
     if t["proposed_old"]:
         old = t["proposed_old"]
         n = tab_n(n)
-        occurrence = _occurrence(paragraphs, n, old)
+        occurrence = _occurrence(paragraphs, n, old, within)
         # Exactness first — a tab holding the raw bytes (nothing
         # rendered) is the record's own text. Then the RENDERED
         # form: the importer turned the paragraph's emphasis into
@@ -5215,6 +5230,29 @@ def level_from_doc(db: Database, manuscript: dict, relpath: str, service,
     return pulled
 
 
+def strip_anchors(text: str, threads: list[dict]) -> dict[str, tuple[int, str]]:
+    """thread id → (file paragraph, text before the old words) for each
+    thread that is a comic strip line's form (`metadata.strip`), read from
+    the file as it is now; {} for a file that is not a strip. A thread
+    whose line is gone is left out: `passes.compose_marked_text`'s drift
+    check, which every producer runs before writing, has said so."""
+    from . import comic
+    if not comic.is_strip_text(text):
+        return {}
+    out = {}
+    for t in threads:
+        where = (loads(t.get("metadata"), {}) or {}).get("strip")
+        if not where:
+            continue
+        line = comic.find_line(text, where.get("panel"), int(where["n"]),
+                               where.get("panelIndex"))
+        if line is None:
+            continue
+        out[t["id"]] = comic.paragraph_at(
+            text, comic.offset_of(text, line, int(where.get("at") or 0)))
+    return out
+
+
 def write_pending_forms(db: Database, manuscript: dict, file: str,
                         threads: list[dict], service, docs_service,
                         bridge: DocBridge | None = None,
@@ -5255,6 +5293,10 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
         raise LookupError(f"'{file}' has no tab in the master Doc")
     text = (bridge.root / file).read_text(encoding="utf-8")
     paragraphs = _paragraphs(text)
+    strip_at = strip_anchors(text, threads)
+    if strip_at and in_place:
+        raise LookupError(f"'{file}' is a comic strip whose tab already has "
+                          "forms out; merge them before staging more")
     local, to_tab = None, None
     if in_place:
         local, to_tab = paragraphs, in_place["to_tab"]
@@ -5277,7 +5319,7 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
         for t in ordered:
             try:
                 _locate_form(t, paragraphs, docs_service, master_id, tab_id,
-                             local, to_tab)
+                             local, to_tab, strip_at.get(t["id"]))
             except Exception as err:  # noqa: BLE001 — collected, reported
                 misses.append((t, str(err)))
         if misses:
@@ -5292,7 +5334,7 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
         try:
             requests, tab_old = _locate_form(t, paragraphs, docs_service,
                                              master_id, tab_id, local,
-                                             to_tab)
+                                             to_tab, strip_at.get(t["id"]))
             if tab_old:
                 tab_old_of[t["id"]] = tab_old
             _execute(docs_service.documents().batchUpdate(

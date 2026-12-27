@@ -159,7 +159,10 @@ def store_findings(db: Database, manuscript: dict, session: dict, *,
 
     scope = poem["text"] if poem else file_text
     flat = " ".join(scope.split()).lower()
-    units = passes.paragraphs_of(file_text)
+    units = passes.file_units(manuscript["path"], relpath, file_text)
+    # A comic strip's units are its balloons' words: a footnote or a
+    # judgment tag has no place in one.
+    strip = passes.strip_hidden(manuscript["path"], relpath, file_text) is not None
     batch_id = new_id(batch_prefix)
     stored, dropped = [], 0
     refused_targets: list[dict] = []
@@ -229,6 +232,14 @@ def store_findings(db: Database, manuscript: dict, session: dict, *,
         if judgment:
             meta["judgment"] = judgment
         replacement = None
+        if strip and (gist or judgment):
+            reason = ("a comic strip's lines take no footnote or judgment "
+                      "tag; only a balloon's words can change")
+            meta["edit_refused"] = reason
+            refused.append({"quote": quote[:80], "reason": reason})
+            gist = judgment = None
+            meta.pop("footnote", None)
+            meta.pop("judgment", None)
         if "replacement" in f or gist:
             replacement = str(f.get("replacement") or raw_quote)
             if gist and "[footnote:" not in replacement.lower():
