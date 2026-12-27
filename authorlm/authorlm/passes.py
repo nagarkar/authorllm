@@ -869,8 +869,7 @@ def _compose_strip(text: str, threads: list[dict]) -> str:
             raise ValueError(
                 "a form on a comic strip replaces the words of one line; "
                 "this one adds text or names no line")
-        line = comic.find_line(text, where.get("panel"), int(where["n"]),
-                               where.get("panelIndex"))
+        line = comic.find_recorded(text, where)
         old = t["proposed_old"]
         at = int(where.get("at") or 0)
         if line is None or line["words"][at:at + len(old)] != old:

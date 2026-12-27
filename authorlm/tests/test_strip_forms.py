@@ -254,6 +254,69 @@ def test_staging_door_on_a_strip() -> None:
               "no longer matches" in raised, raised)
 
 
+def test_review_findings() -> None:
+    print("the edges: all panels hidden, tags in words, a renumbered line, "
+          "embeds and emphasis in placement")
+    with tempfile.TemporaryDirectory() as d:
+        ws, db, manuscript, ms, _ = _series(Path(d), "edges", doc=False)
+        layout = comic.layout_path(ms, STEM)
+        layout.write_text(json.dumps({"panels": {}, "hidden": [
+            "kitchen-dawn", "stove-lit", "two-cups"]}))
+        check("a strip with every panel hidden has no units at the door",
+              passes.file_units(ms, REL, STRIP) == [])
+        try:
+            staging.stage_edits(db, manuscript["id"], "all-hidden", REL, STRIP,
+                                [{"n": 1, "new": "x", "why": "w"}])
+            raised = ""
+        except ValueError as err:
+            raised = str(err)
+        check("...so nothing is staged on a hidden line", "out of range" in raised,
+              raised)
+        check("...and a lens reads no line, not the whole file",
+              "Take 1" not in lenses.strip_text(manuscript, REL, STRIP))
+        layout.write_text(json.dumps(LAYOUT))
+        try:
+            staging.stage_edits(db, manuscript["id"], "tag", REL, STRIP,
+                                [{"n": 1, "new": "Cold.[Footnote: a note]", "why": "w"}])
+            raised = ""
+        except ValueError as err:
+            raised = str(err)
+        check("a tag never goes into a balloon's words", "tag" in raised, raised)
+        rows = staging.stage_edits(db, manuscript["id"], "renum", REL, STRIP,
+                                   [{"n": 2, "new": "Then heat it.", "why": "w"}])
+        # BOB's line is moved above ANN's and its words given to ANN too:
+        # line 1 of the panel is now ANN saying BOB's old words.
+        moved = _in_strip("ANN: The kettle is cold.\nBOB: Then warm it.",
+                          "BOB: Then warm it.\nANN: Then warm it.")
+        try:
+            passes.compose_marked_text(moved, rows)
+            raised = ""
+        except ValueError as err:
+            raised = str(err)
+        check("a line that took the recorded line's number is not taken for it",
+              "no longer matches" in raised, raised)
+        then = api._strip_identities(manuscript, REL, STRIP)
+        run = {"filter": "f", "metadata": json.dumps({"strip_lines": then})}
+        api._stop_moved_strip_lines(manuscript, REL, STRIP, run)
+        # Hide the last panel and show the middle one: two lines either way.
+        layout.write_text(json.dumps({"panels": {}, "hidden": ["two-cups"]}))
+        check("same count, other lines",
+              len(api._strip_identities(manuscript, REL, STRIP)) == len(then))
+        try:
+            api._stop_moved_strip_lines(manuscript, REL, STRIP, run)
+            raised = ""
+        except ValueError as err:
+            raised = str(err)
+        check("a filter run whose shown lines moved stops, even at the same count",
+              "--again" in raised, raised)
+        layout.write_text(json.dumps(LAYOUT))
+    paras = ["[Illustration: x]\nANN: I *do* say do.", "BOB: do"]
+    within = "[Illustration: x]\nANN: I *do* say "
+    check("the cut is found in the whole paragraph's rendering",
+          gdocs._occurrence(paras, 1, "do", within) == 1
+          and gdocs._occurrence(paras, 2, "do", "BOB: ") == 2)
+
+
 def test_landing_that_changes_lines_is_stopped() -> None:
     print("a landing that would change a speaker or a panel's lines is stopped")
     row = {"id": "t1", "proposed_old": "Then warm it.", "proposed_new": "x",
@@ -401,6 +464,7 @@ def test_no_doc() -> None:
 
 def main() -> int:
     for t in (test_units_are_live_line_words, test_staging_door_on_a_strip,
+              test_review_findings,
               test_landing_that_changes_lines_is_stopped, test_revise_stage_scope,
               test_strip_editor_methods_and_merge, test_merge_stops_on_a_changed_speaker,
               test_no_doc):

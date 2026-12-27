@@ -913,9 +913,9 @@ def strip_text(manuscript: dict, rel: str, text: str) -> str:
     line's colon may be quoted and replaced (a finding quoting anything else
     anchors to no unit and stages nothing)."""
     from . import passes
-    lines = passes.strip_lines(manuscript["path"], rel, text)
-    if not lines:
+    if passes.strip_hidden(manuscript["path"], rel, text) is None:
         return text
+    lines = passes.strip_lines(manuscript["path"], rel, text)
     raw = text.split("\n")
     rows = ["(A comic strip: these are its lines, panel by panel. Quote and "
             "replace only the words after a line's colon; the speaker, the "

@@ -1128,6 +1128,31 @@ def find_line(text: str, panel: str | None, n: int,
     return None
 
 
+_TAG_IN_WORDS = re.compile(r"\[[A-Za-z][\w ]*:|\[/[A-Za-z]")
+
+
+def has_tag(words: str) -> bool:
+    """True when `words` carry a bracketed tag (`[Footnote: …]`,
+    `[Judgment: …]`, `[/Omit]`): a balloon holds only words."""
+    return bool(_TAG_IN_WORDS.search(words or ""))
+
+
+def find_recorded(text: str, where: dict) -> dict | None:
+    """The live line a staged form recorded (`line_identity`): its panel and
+    place, and still the same speaker and kind, so a line that took another
+    one's number (a line deleted or moved above it) is not taken for it."""
+    line = find_line(text, where.get("panel"), int(where["n"]),
+                     where.get("panelIndex"))
+    if line is None:
+        return None
+    if (where.get("speaker") is not None
+            and line["speaker"].upper() != str(where["speaker"]).upper()):
+        return None
+    if where.get("kind") and line["kind"] != where["kind"]:
+        return None
+    return line
+
+
 def line_identity(line: dict, at: int = 0) -> dict:
     """What a staged form records of its line (`metadata.strip`): enough to
     find it again and to show it (panel, speaker), and `at`, where the form's

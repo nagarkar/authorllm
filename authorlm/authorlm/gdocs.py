@@ -4994,6 +4994,9 @@ def pending_write_order(threads: list[dict]) -> list[dict]:
     )
 
 
+_CUT = "\x00"   # a marker no manuscript text holds
+
+
 def _occurrence(paragraphs: list[str], n: int, needle: str,
                 within: str = "") -> int:
     """The occurrence index of unit `n`'s own text, counted in the SAME
@@ -5035,12 +5038,21 @@ def _occurrence(paragraphs: list[str], n: int, needle: str,
     # markers (see `rendered_text`), and the writer searches it for the
     # rendered needle when the raw one is not there. A plain paragraph
     # renders to itself, so the count is unchanged where no markup is.
+    raw_paragraphs = paragraphs
     paragraphs = [rendered_text(p) for p in paragraphs]
     needle = rendered_text(needle)
     full = "".join(p + "\n" for p in paragraphs)
     start = sum(len(p) + 1 for p in paragraphs[: n - 1])
     if within:
-        start += len(rendered_text(within))
+        # Where the cut falls once the WHOLE paragraph is rendered: a cut
+        # inside `*…*` renders differently on its own (the marks would not
+        # pair), so a marker is rendered with the paragraph instead.
+        raw = raw_paragraphs[n - 1] if n <= len(raw_paragraphs) else ""
+        if raw.startswith(within):
+            shown = rendered_text(within + _CUT + raw[len(within):])
+            start += shown.index(_CUT) if _CUT in shown else len(rendered_text(within))
+        else:
+            start += len(rendered_text(within))
     count, at = 0, full.find(needle)
     while 0 <= at < start:
         count += 1
@@ -5244,8 +5256,7 @@ def strip_anchors(text: str, threads: list[dict]) -> dict[str, tuple[int, str]]:
         where = (loads(t.get("metadata"), {}) or {}).get("strip")
         if not where:
             continue
-        line = comic.find_line(text, where.get("panel"), int(where["n"]),
-                               where.get("panelIndex"))
+        line = comic.find_recorded(text, where)
         if line is None:
             continue
         out[t["id"]] = comic.paragraph_at(
@@ -5293,7 +5304,12 @@ def write_pending_forms(db: Database, manuscript: dict, file: str,
         raise LookupError(f"'{file}' has no tab in the master Doc")
     text = (bridge.root / file).read_text(encoding="utf-8")
     paragraphs = _paragraphs(text)
-    strip_at = strip_anchors(text, threads)
+    # A strip's forms are placed in the text as the tab holds it: the push
+    # strips the picture embed lines, so they must not count (a word of a
+    # file name would shift the occurrence).
+    strip_at = strip_anchors(strip_embed_lines(text), threads)
+    if strip_at:
+        paragraphs = _paragraphs(strip_embed_lines(text))
     if strip_at and in_place:
         raise LookupError(f"'{file}' is a comic strip whose tab already has "
                           "forms out; merge them before staging more")

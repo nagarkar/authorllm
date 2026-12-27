@@ -4564,6 +4564,33 @@ def filter_add(manuscript: dict, name: str, text: str) -> dict:
             "class_help": flt.CLASS_HELP[meta["class"]]}
 
 
+def _strip_identities(manuscript: dict, rel: str, text: str) -> list[str] | None:
+    """A comic strip's units as line identities (`panel#n`, hidden panels
+    left out), or None for a file that is not a strip."""
+    if passes.strip_hidden(manuscript["path"], rel, text) is None:
+        return None
+    return [f"{line['panel'] or '#' + str(line['panelIndex'])}#{line['n']}"
+            for line in passes.strip_lines(manuscript["path"], rel, text)]
+
+
+def _stop_moved_strip_lines(manuscript: dict, rel: str, text: str,
+                            run: dict) -> None:
+    """A filter run on a comic strip numbers its units by the lines shown
+    when its window opened. Hiding or showing a panel since renumbers them
+    without changing the text, so a reply's unit numbers would name other
+    lines: stop, naming the fresh run."""
+    then = (loads(run.get("metadata"), {}) or {}).get("strip_lines")
+    now = _strip_identities(manuscript, rel, text)
+    if then is None or now is None or then == now:
+        return
+    raise ValueError(
+        f"{rel} is a comic strip whose shown lines changed since this run's "
+        f"window opened (a panel was hidden or shown), so its unit numbers "
+        f"no longer name the same lines. Nothing was staged and the cursor "
+        f"did not move. Start a fresh run: 'filter run {run['filter']} {rel} "
+        f"--again'.")
+
+
 def filter_run(db: Database, manuscript: dict, config: dict, name: str,
                file: str, window: int | None = None,
                from_unit: int | None = None, again: bool = False,
@@ -4656,6 +4683,7 @@ def filter_run(db: Database, manuscript: dict, config: dict, name: str,
             warnings.append(
                 f"{rel} had {run['unit_count']} units when this run "
                 f"started and has {len(units)} now.")
+        _stop_moved_strip_lines(manuscript, rel, text, run)
 
     if run["class"] == "global" and not (run["registry"] or "").strip():
         raise ValueError(
@@ -4675,6 +4703,9 @@ def filter_run(db: Database, manuscript: dict, config: dict, name: str,
                                    origin_type=FILTER_ORIGIN)
     run_meta = loads(run["metadata"], {})
     run_meta["window"] = [start, end]
+    lines = _strip_identities(manuscript, rel, text)
+    if lines is not None:
+        run_meta["strip_lines"] = lines
     db.update("filter_runs", run["id"], {"metadata": json.dumps(run_meta)})
     run["metadata"] = json.dumps(run_meta)
     payload = fg.assemble(db, manuscript, run, body, units, (start, end),
@@ -4948,14 +4979,7 @@ def filter_record(db: Database, manuscript: dict, config: dict,
             f"move. Start a fresh run: 'filter run {run['filter']} {rel} "
             f"--again'.")
     units = passes.file_units(manuscript["path"], rel, text)
-    if run.get("unit_count") and len(units) != run["unit_count"] \
-            and passes.strip_hidden(manuscript["path"], rel, text) is not None:
-        raise ValueError(
-            f"{rel} is a comic strip whose shown lines changed since this run "
-            f"began ({run['unit_count']} then, {len(units)} now: a panel was "
-            f"hidden or shown), so the reply's unit numbers no longer name "
-            f"the same lines. Nothing was staged. Start a fresh run: "
-            f"'filter run {run['filter']} {rel} --again'.")
+    _stop_moved_strip_lines(manuscript, rel, text, run)
     window = loads(run["metadata"], {}).get("window")
     if not window:
         raise ValueError(
@@ -6894,6 +6918,11 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
         if why is None and strip and not old:
             why = ("a comic strip takes no addition: a form may change only "
                    "the words of a line (add a line in the strip editor)")
+        if why is None and strip:
+            from . import comic
+            if comic.has_tag(new):
+                why = ("a balloon holds only words: the new text carries a "
+                       "tag ([Footnote: …] and the like)")
         if why is None and old == "" and after is not None:
             hits = [n for n, p in enumerate(paragraphs, 1) if after in p]
             if anchor is not None and len(hits) > 1:

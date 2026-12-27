@@ -262,6 +262,14 @@ def store_findings(db: Database, manuscript: dict, session: dict, *,
             else:
                 judgments.append((n, judgment_tag(producer, judgment,
                                                   row["id"]), row))
+        if replacement is not None and strip:
+            from . import comic
+            if comic.has_tag(replacement):
+                meta["edit_refused"] = ("a comic strip's lines take no tag; "
+                                        "only a balloon's words can change")
+                refused.append({"quote": quote[:80],
+                                "reason": meta["edit_refused"]})
+                replacement = None
         if replacement is not None:
             entry, reason = edit_entry(units, raw_quote, replacement,
                                        note, taken_units)
