@@ -1006,6 +1006,36 @@ Every served page wears the AuthorLM icon (metalm guidelines/ui.md#brand).
 
 Comic strips (`comic.py`, `comic_page.dispatch`, `/api/comic`): a strip file from exchange to export, as the strip editor drives it.
 
+## `tests.test_comic_exchange_privacy`
+
+`authorlm/tests/test_comic_exchange_privacy.py`
+
+Direct pins for the private-exchange verbatim gate helpers.
+
+## `tests.test_comic_form_offsets`
+
+`authorlm/tests/test_comic_form_offsets.py`
+
+Direct pins for strip-form placement helpers (#761).
+
+## `tests.test_comic_sound_id`
+
+`authorlm/tests/test_comic_sound_id.py`
+
+Direct pins for Short sound identity (`comic_voices.sound_id`).
+
+## `tests.test_comic_speaker_cast`
+
+`authorlm/tests/test_comic_speaker_cast.py`
+
+Direct pins for speaker→cast mapping and balloon staging order.
+
+## `tests.test_comic_youtube_body`
+
+`authorlm/tests/test_comic_youtube_body.py`
+
+Direct pins for YouTube Short metadata helpers (`comic_youtube`).
+
 ## `tests.test_comment_context`
 
 `authorlm/tests/test_comment_context.py`
