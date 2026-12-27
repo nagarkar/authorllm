@@ -904,7 +904,8 @@ def _same_old_half(form_old: str, proposed_old: str) -> bool:
 
 def final_text_from_marked(marked: str,
                            written: list[dict] | None = None,
-                           kinds: tuple[str, ...] = ("replace", "insert")
+                           kinds: tuple[str, ...] = ("replace", "insert"),
+                           local: str | None = None
                            ) -> tuple[str, list[dict]]:
     """Resolve: written forms keep their CURRENT {{new}} half (author
     post-edits win); any other pending REPLACE form on the tab (e.g. an
@@ -914,6 +915,11 @@ def final_text_from_marked(marked: str,
     `kinds` restricts which forms are CONSIDERED, and defaults to both,
     so the critique pass can settle insertions. The local settle
     transport passes `("replace",)`: a filter never stages an insertion.
+
+    `local` is the file as it is on disk, for a resolve that read `marked`
+    from the Doc: a comic strip's landing must keep the file's lines, so
+    an edit typed straight into the tab (a speaker changed, a line added)
+    is stopped as surely as one made through a form.
 
     Insertions come from `form_grammar.pending_forms`, which lists own-line
     forms only — inline author `{{title}}` / `{{a, b}}` are not forms.
@@ -927,7 +933,9 @@ def final_text_from_marked(marked: str,
         # strip_replacements over strip_pending so a stray unmatched
         # own-line `{{…}}` the author typed as its own paragraph is not
         # deleted when nothing was staged to approve.
-        return form_grammar.strip_replacements(marked)[0], []
+        text = form_grammar.strip_replacements(marked)[0]
+        _stop_strip_change(marked, text, local)
+        return text, []
     unmatched = list(written)
     critique_forms = []
     keep_new: set[tuple[int, int]] = set()
@@ -968,18 +976,23 @@ def final_text_from_marked(marked: str,
         span = (form["start"], form["end"])
         replacement = (form["new"] if span in keep_new else form["old"])
         text = text[:form["start"]] + replacement + text[form["end"]:]
-    _stop_strip_change(marked, text)
+    _stop_strip_change(marked, text, local)
     return text, critique_forms
 
 
-def _stop_strip_change(marked: str, final: str) -> None:
+def _stop_strip_change(marked: str, final: str,
+                       local: str | None = None) -> None:
     """A comic strip's landing keeps every line (`comic.shape_change`): a
     form whose words would add a line, empty one, or change a speaker is
-    stopped here, before any caller writes the text."""
+    stopped here, before any caller writes the text. With `local` (the
+    file on disk) the landing is held to the file's lines, so a change
+    made in the tab outside any form is stopped too."""
     from . import comic
-    if not comic.is_strip_text(marked):
+    if not (comic.is_strip_text(marked)
+            or (local is not None and comic.is_strip_text(local))):
         return
-    before = form_grammar.strip_replacements(marked)[0]
+    before = (local if local is not None
+              else form_grammar.strip_replacements(marked)[0])
     change = comic.shape_change(before, final)
     if change:
         raise ValueError(comic.shape_message("The strip", change))

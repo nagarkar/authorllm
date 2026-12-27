@@ -493,6 +493,11 @@ def _reconcile_gdocs(db: Database, manuscript: dict, args) -> None:
             f"— untouched. Reconcile by hand (doc open {relpath} + local "
             f"editor), or 'doc pull {relpath} --force' to take the Doc's side."
         ))
+    for relpath in report.get("strip_unparsable", []):
+        print(ui.yellow(
+            f"HELD: {relpath} is a comic strip whose tab came back with its "
+            f"panels run together — not pulled. 'doc push {relpath}' mends "
+            f"the tab."))
     if report.get("ignored_tabs"):
         print(ui.dim("Ignoring non-manuscript tab(s): "
                      + ", ".join(report["ignored_tabs"])))
@@ -9684,6 +9689,15 @@ def _cmd_doc(args):
                         f"Pulling would discard the resolve. Finalize it "
                         f"('filter resolve {relpath}') or put the original "
                         f"text back ('filter unmark {relpath}')."))
+                for relpath in result.get("strip_unparsable", []):
+                    print(ui.yellow(
+                        f"HELD: the tab for {relpath} came back with the "
+                        f"comic strip's panels run together (fewer panels, "
+                        f"or a panel with no lines), so pulling it would "
+                        f"break the strip. Untouched, and --force does not "
+                        f"reach past this. Push the file again to mend the "
+                        f"tab ('doc push {relpath}'), and add or remove "
+                        f"panels and lines in the strip editor."))
                 for relpath in result.get("sidecar_unparsable", []):
                     print(ui.yellow(
                         f"REFUSED: the tab for {relpath} came back with no "
@@ -9698,7 +9712,8 @@ def _cmd_doc(args):
                 elif (not result["conflicts"] and not result["missing"]
                       and not result.get("local_ahead")
                       and not result.get("marked")
-                      and not result.get("sidecar_unparsable")):
+                      and not result.get("sidecar_unparsable")
+                      and not result.get("strip_unparsable")):
                     scope = (f"Tab for {args.name}" if args.name
                              else "All tabs")
                     print(f"{scope} identical to local files — clean round "

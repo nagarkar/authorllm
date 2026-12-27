@@ -1242,7 +1242,8 @@ def land_conflict(db: Database, manuscript: dict, file: str, key: str | None,
         "unchanged", [])
     if not landed_pull:
         why = [k for k in ("conflicts", "missing", "marked", "unterminated",
-                           "sidecar_unparsable") if rel in report.get(k, [])]
+                           "sidecar_unparsable", "strip_unparsable")
+               if rel in report.get(k, [])]
         return stop("pull", f"the forced pull of {rel} did not come down "
                             f"({', '.join(why) or 'no reason given'}); "
                             f"nothing was written or pushed")

@@ -1882,6 +1882,12 @@ The [Signature: uri] tag: plain text in the files, a signature block (image, aut
 
 `hygiene.stale_suggestions` marks pending bridge / prerequisite guidance moot when collect later realizes the concept or closes the gap.
 
+## `tests.test_strip_doc_round_trip`
+
+`authorlm/tests/test_strip_doc_round_trip.py`
+
+A comic strip file round-trips through its Doc tab byte for byte.
+
 ## `tests.test_strip_forms`
 
 `authorlm/tests/test_strip_forms.py`

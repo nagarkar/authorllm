@@ -173,7 +173,10 @@ def _comic(ws: Path, fake, method: str, **params):
 
 
 def _tab(fake) -> str:
-    return next(t["body"] for t in fake.tabs if t["id"] == "tab-2")
+    """The tab's text with each line break inside a paragraph (U+000B,
+    how a strip's lines sit in the Doc) shown as a newline."""
+    return next(t["body"] for t in fake.tabs
+                if t["id"] == "tab-2").replace("\x0b", "\n")
 
 
 REVISIONS = [

@@ -235,6 +235,14 @@ class _SurgicalDocFake:
 
     # -- the text model ------------------------------------------------
     def _paras(self, markdown: str) -> list[str]:
+        # A hard break (`\` at a line's end) imports as a line break
+        # inside the paragraph, U+000B as the Docs API gives it, and the
+        # escape that kept the next line from reading as a block goes.
+        markdown = self._re.sub(r"\\\n", "\x0b", markdown)
+        markdown = self._re.sub(r"\x0b([ \t]*)\\(?=[#>|+*=-])", "\x0b\\1",
+                                markdown)
+        markdown = self._re.sub(r"\x0b([ \t]*\d+)\\(?=[.)])", "\x0b\\1",
+                                markdown)
         return [p.strip() for p in self._re.split(r"\n\s*\n", markdown)
                 if p.strip()]
 
@@ -349,7 +357,8 @@ class _SurgicalDocFake:
                 out.append(r["mark"])
             if i <= len(body):
                 out.append(body[i - 1])
-        return "".join(out)
+        # A line break inside a paragraph exports as a hard break.
+        return "".join(out).replace("\x0b", "\\\n")
 
     def _tab(self, tab_id: str) -> dict | None:
         return next((t for t in self.tabs if t["id"] == tab_id), None)
@@ -361,7 +370,9 @@ class _SurgicalDocFake:
 
     def _content(self, body: str) -> list[dict]:
         out, index = [], 1
-        for seg in body.splitlines(keepends=True):
+        # Split on paragraph ends only: `splitlines` would also split at a
+        # line break inside a paragraph (U+000B).
+        for seg in self._re.findall(r"[^\n]*\n|[^\n]+$", body):
             end = index + len(seg)
             out.append({
                 "startIndex": index, "endIndex": end,

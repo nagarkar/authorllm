@@ -38,7 +38,8 @@ from .illus import (ILLUS_DIR, PROMPTS_SUBDIR, capture_embeds,
                     join_prompt_embeds, reembed, snapshot_prompts,
                     split_prompt_embeds)
 from .normalize import (DISPLAY_MATH, INLINE_MATH, clamp, flatten_whitespace,
-                        math_positions, normalize_markdown, strip_dangling)
+                        is_strip_markdown, math_positions, normalize_markdown,
+                        strip_dangling)
 from .revisions import is_placeholder, iter_manuscript_paths, strip_embed_lines
 
 SCOPES = ["https://www.googleapis.com/auth/drive.file"]
@@ -271,6 +272,40 @@ def separate_tag_lines(markdown: str) -> str:
     for i, line in enumerate(lines):
         if (i and _TAG_LINE.match(line) and _TAG_LINE.match(lines[i - 1])):
             out.append("")
+        out.append(line)
+    return "\n".join(out)
+
+
+# A line that markdown would open a block with (a heading, a list item, a
+# quote, a table row): in a strip file it is a plain line of the file, so
+# its first mark is escaped on import.
+_BLOCK_OPENER = re.compile(r"^([ \t]*)([#>|+*=-]|\d+(?=[.)]))")
+
+
+def strip_line_breaks(markdown: str, strip: bool | None = None) -> str:
+    """A comic strip file's single line breaks as hard breaks, for bytes
+    handed to a markdown import. Google reads a single newline as a space,
+    so a panel's picture tag and its lines landed as one paragraph and no
+    export could give them back (Herdsman, 2026-12-24). As hard breaks each
+    stays its own line in the tab; the export gives them back as hard
+    breaks, which `normalize_markdown` reads as newlines again in a strip
+    file. A line markdown would read as a block (`## Exchange`, `- A: …`)
+    has its first mark escaped, so it stays a line of text; the export's
+    escapes are taken off by the normalizer as always. Blank lines (the
+    paragraph breaks between panels and sections) are left as they are.
+    Any other file is returned unchanged; `strip=True` says the bytes
+    are part of a strip file (a surgical push's changed paragraphs, which
+    need not hold the `[Strip: …]` line). Apply ONLY to import bytes."""
+    if not (strip if strip is not None else is_strip_markdown(markdown)):
+        return markdown
+    lines = markdown.split("\n")
+    out: list[str] = []
+    for i, line in enumerate(lines):
+        if i and line.strip() and lines[i - 1].strip():
+            out[-1] += "\\"
+            line = _BLOCK_OPENER.sub(
+                lambda m: m.group(1) + (m.group(2) + "\\" if m.group(2)[0].isdigit()
+                                        else "\\" + m.group(2)), line, count=1)
         out.append(line)
     return "\n".join(out)
 
@@ -1306,7 +1341,8 @@ def tab_anchors(tab_doc: dict | None) -> dict[str, TabAnchor]:
             for el in body:
                 para = el.get("paragraph", {})
                 text = _plain("".join(r.get("textRun", {}).get("content", "")
-                                      for r in para.get("elements", [])))
+                                      for r in para.get("elements", [])),
+                              heading_marks=False)
                 if not text:
                     continue
                 named = para.get("paragraphStyle", {}).get(
@@ -1328,10 +1364,17 @@ def tab_anchors(tab_doc: dict | None) -> dict[str, TabAnchor]:
     return out
 
 
-def _plain(line: str) -> str:
+def _plain(line: str, heading_marks: bool = True) -> str:
     """A markdown line as the words a reader sees: heading marks, emphasis,
-    escapes and spacing gone, for matching against Docs API text."""
-    t = re.sub(r"^\s*#+\s*", "", line)
+    escapes and spacing gone, for matching against Docs API text.
+
+    `heading_marks=False` is for the Docs API's own paragraph text, which
+    carries no markdown heading marks: a leading `#` there is a word of the
+    heading itself (a comic strip's title, `#1 · …`), which the export
+    keeps, escaped (`# **\\#1 · …**`). Stripping it on the API side only
+    made the strip's opening heading match no export line, and its tab
+    read as missing from the Doc."""
+    t = re.sub(r"^\s*#+\s*", "", line) if heading_marks else line
     t = t.replace("\\", "")
     t = re.sub(r"[*_`]", "", t)
     return " ".join(t.split())
@@ -2556,9 +2599,14 @@ def push_doc(db: Database, manuscript: dict, query: str,
     entry = meta[bridge.meta_key][relpath]
     tab_id = entry["tab_id"]
 
+    # A strip's lines go as hard breaks, which already keep its tag lines
+    # apart; spacing them out as well would add a paragraph break the file
+    # does not have.
     _rewrite_tab(service, docs_service, master_id, tab_id,
                  escape_math(escape_footnotes(
-                     separate_tag_lines(normalized))),
+                     strip_line_breaks(normalized, strip=True)
+                     if is_strip_markdown(normalized)
+                     else separate_tag_lines(normalized))),
                  f"authorlm-temp-{Path(relpath).stem}")
     apply_tab_spacing(docs_service, master_id, tab_id,
                       doc_spacing(manuscript))
@@ -2890,6 +2938,27 @@ def _sidecar_would_be_emptied(relpath: str, incoming: str,
     if not (current or "").strip():
         return False
     return bool(pron.parse(current)[0]) and not pron.parse(incoming)[0]
+
+
+def strip_would_be_lost(incoming: str, current: str) -> bool:
+    """True when writing the Doc's `incoming` over a comic strip file would
+    lose its structure: the strip block gone, fewer panels, or a panel
+    whose lines all vanished. That is what an export that ran a panel's
+    lines together into one paragraph looks like, and it is a loss, not an
+    edit: panels and lines are added and removed in the strip editor,
+    which keeps the balloon layout keyed to them. A changed word, or a
+    line added or removed inside a panel that keeps lines, is an edit and
+    passes."""
+    from . import comic
+    if not comic.is_strip_text(current or ""):
+        return False
+    if not comic.is_strip_text(incoming or ""):
+        return True
+    before, after = comic.shape(current), comic.shape(incoming)
+    if len(after) < len(before):
+        return True
+    return any(lines and not dict(after).get(key)
+               for key, lines in before)
 
 
 def classify_tabs(tabs: list[tuple[str, str]], links: dict,
@@ -3931,6 +4000,12 @@ def pull_doc(db: Database, manuscript: dict, query: str | None = None,
         if _sidecar_would_be_emptied(relpath, text, current_raw):
             report.setdefault("sidecar_unparsable", []).append(relpath)
             continue
+        # The same guard for a comic strip, and for the same reason: a
+        # strip whose panels came back run together is a loss, and
+        # `--force` does not reach past it.
+        if strip_would_be_lost(text, current_raw):
+            report.setdefault("strip_unparsable", []).append(relpath)
+            continue
         # The bridge's canonical text is embed-free: illustration embed
         # lines are local derived machinery, so every comparison strips
         # them and a pull re-inserts them (the prior pick wins).
@@ -4294,6 +4369,9 @@ def reconcile(db: Database, manuscript: dict, service,
                     entry["pushed_hash"] = local_hash
                     dirty = True
                 report["in_sync"].append(relpath)
+            elif base and local_hash == base and strip_would_be_lost(
+                    doc_text, local_raw):
+                report.setdefault("strip_unparsable", []).append(relpath)
             elif base and local_hash == base:
                 path.write_text(reembed(doc_text, Path(manuscript["path"]),
                                         capture_embeds(local_raw)),
@@ -5211,6 +5289,8 @@ _LEVEL_HOLDS = (
                 "gone"),
     ("marked", "carries pending forms on disk (mid-settle)"),
     ("sidecar_unparsable", "came back from the Doc unparsable"),
+    ("strip_unparsable", "is a comic strip whose panels came back from the "
+                         "Doc run together"),
     ("unterminated", "has a form in its tab that lost a marker (<<, >>, "
                      "{{ or }}); mend or remove it in the Doc first"),
 )
@@ -6669,6 +6749,7 @@ def diff_push(db: Database, manuscript: dict, relpath: str,
                                             master_id, margin)
         return {c["comment_id"] for c in anchors}
 
+    strip_file = is_strip_markdown(local_md)
     for attempt in (1, 2):
         orphan_holds.clear()
         tab_md, doc_paras, tab_paras, healed = read_tab_healed(
@@ -6787,6 +6868,8 @@ def diff_push(db: Database, manuscript: dict, relpath: str,
                     "endIndex": end}}})
             if tag in ("replace", "insert") and j2 > j1:
                 chunk = "\n\n".join(target[j1:j2]) + "\n"
+                if strip_file:
+                    chunk = strip_line_breaks(chunk, strip=True)
                 chunk = escape_math(escape_footnotes(chunk))
                 media = MediaInMemoryUpload(chunk.encode("utf-8"),
                                             mimetype=MARKDOWN_MIME)
