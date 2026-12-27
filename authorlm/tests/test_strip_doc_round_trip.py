@@ -44,6 +44,15 @@ speakers:
 1. a numbered note
 [/Omit]
 
+[Omit: all]
+## Review
+
+- panel 1: the cold is clear.
+- panel 2: the shout lands.
+  - a nested note
+verdict: keep it.
+[/Omit]
+
 [Strip: The Kettle | number: 1]
 [Illustration: A kitchen at dawn. ⇢ kitchen-dawn.md | cast: ann, bob]
 ANN: The kettle is *cold*.
@@ -60,7 +69,16 @@ def _google_export(imported: str, backslash: bool = False) -> str:
     """What Google's export gives back for the import bytes: each hard
     break as two trailing spaces (or a backslash), brackets, pipes and
     exclamation marks escaped, an escaped leading mark kept escaped."""
-    text = imported.replace("\\\n", "\\\n" if backslash else "  \n")
+    paras = []
+    for para in imported.split("\n\n"):
+        # A paragraph that opens with a list item is a list; a line after a
+        # hard break inside it is the item's continuation, which Google
+        # exports indented under the item.
+        if re.match(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]", para):
+            para = para.replace("\\\n", "\\\n  ")
+        paras.append(para)
+    text = "\n\n".join(paras)
+    text = text.replace("\\\n", "\\\n" if backslash else "  \n")
     return re.sub(r"(?<!\\)([\[\]|!])", r"\\\1", text)
 
 
@@ -99,6 +117,19 @@ def test_push_bytes_round_trip() -> None:
           == "[Illustration: Two cups. ⇢ two-cups.md]\\\nANN: No.\n")
     check("...and not when the file is not a strip",
           gdocs.strip_line_breaks(chunk, strip=False) == chunk)
+
+
+def test_list_paragraph() -> None:
+    print("a paragraph that opens with a list stays a list")
+    out = gdocs.strip_line_breaks(STRIP)
+    check("its items stay native list items, nested one too",
+          "- panel 1: the cold is clear.\n- panel 2: the shout lands.\n"
+          "  - a nested note\\\n" in out, out)
+    check("a line after the list is a hard-broken line",
+          "\nverdict: keep it.\\\n[/Omit]" in out, out)
+    check("the continuation indent the export adds is not read back",
+          normalize_markdown("[Strip: X]\n\n- a\\\n  b\n") == "[Strip: X]\n\n- a\nb\n",
+          repr(normalize_markdown("[Strip: X]\n\n- a\\\n  b\n")))
 
 
 def test_round_trip() -> None:
@@ -155,6 +186,7 @@ def test_resolve_holds_to_the_file() -> None:
 def main() -> int:
     test_import_bytes()
     test_round_trip()
+    test_list_paragraph()
     test_push_bytes_round_trip()
     test_pull_guard()
     test_resolve_holds_to_the_file()

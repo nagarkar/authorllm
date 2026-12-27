@@ -279,6 +279,7 @@ def separate_tag_lines(markdown: str) -> str:
 # A line that markdown would open a block with (a heading, a list item, a
 # quote, a table row): in a strip file it is a plain line of the file, so
 # its first mark is escaped on import.
+_LIST_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]")
 _BLOCK_OPENER = re.compile(r"^([ \t]*)([#>|+*=-]|\d+(?=[.)]))")
 
 
@@ -300,12 +301,24 @@ def strip_line_breaks(markdown: str, strip: bool | None = None) -> str:
         return markdown
     lines = markdown.split("\n")
     out: list[str] = []
+    native_list = False
     for i, line in enumerate(lines):
-        if i and line.strip() and lines[i - 1].strip():
-            out[-1] += "\\"
-            line = _BLOCK_OPENER.sub(
-                lambda m: m.group(1) + (m.group(2) + "\\" if m.group(2)[0].isdigit()
-                                        else "\\" + m.group(2)), line, count=1)
+        if not (i and line.strip() and lines[i - 1].strip()):
+            # A paragraph that opens with a list item is a list in the
+            # Doc: its items stay native list items, since a hard break
+            # would make each a continuation of the first, which the
+            # export gives back indented, as a nested list.
+            native_list = bool(_LIST_LINE.match(line))
+            out.append(line)
+            continue
+        if native_list and _LIST_LINE.match(line):
+            out.append(line)
+            continue
+        native_list = False
+        out[-1] += "\\"
+        line = _BLOCK_OPENER.sub(
+            lambda m: m.group(1) + (m.group(2) + "\\" if m.group(2)[0].isdigit()
+                                    else "\\" + m.group(2)), line, count=1)
         out.append(line)
     return "\n".join(out)
 
