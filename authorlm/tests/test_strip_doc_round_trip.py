@@ -125,8 +125,19 @@ def test_list_paragraph() -> None:
     check("its items stay native list items, nested one too",
           "- panel 1: the cold is clear.\n- panel 2: the shout lands.\n"
           "  - a nested note\\\n" in out, out)
-    check("a line after the list is a hard-broken line",
-          "\nverdict: keep it.\\\n[/Omit]" in out, out)
+    check("a line after the list is its last item's continuation",
+          "  - a nested note\\\nverdict: keep it.\\\n[/Omit]" in out, out)
+    wrapped = gdocs.strip_line_breaks(
+        "[Strip: X]\n\n- one\nwraps on\n- two\n", strip=True)
+    check("an item after a wrapped one is still a native item",
+          wrapped == "[Strip: X]\n\n- one\\\nwraps on\n- two\n", repr(wrapped))
+    check("the surgical push counts one unit per item, as the Doc does",
+          gdocs._md_units("[Strip: X]\n\n- one\nwraps on\n- two\n")
+          == ["[Strip: X]", "- one\nwraps on", "- two"],
+          gdocs._md_units("[Strip: X]\n\n- one\nwraps on\n- two\n"))
+    check("outside a list, what follows a break is kept",
+          normalize_markdown("[Strip: X]\n\nANN: a\\\n  b\n") == "[Strip: X]\n\nANN: a\n  b\n",
+          repr(normalize_markdown("[Strip: X]\n\nANN: a\\\n  b\n")))
     check("the continuation indent the export adds is not read back",
           normalize_markdown("[Strip: X]\n\n- a\\\n  b\n") == "[Strip: X]\n\n- a\nb\n",
           repr(normalize_markdown("[Strip: X]\n\n- a\\\n  b\n")))

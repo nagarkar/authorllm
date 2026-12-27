@@ -314,7 +314,14 @@ def strip_line_breaks(markdown: str, strip: bool | None = None) -> str:
         if native_list and _LIST_LINE.match(line):
             out.append(line)
             continue
-        native_list = False
+        if native_list:
+            # Any other line in a list is its item's continuation: a hard
+            # break inside the item's paragraph, which Google exports
+            # indented and `normalize_markdown` reads back unindented. The
+            # list goes on: a later item stays a native item.
+            out[-1] += "\\"
+            out.append(line.lstrip(" \t"))
+            continue
         out[-1] += "\\"
         line = _BLOCK_OPENER.sub(
             lambda m: m.group(1) + (m.group(2) + "\\" if m.group(2)[0].isdigit()
@@ -6273,7 +6280,21 @@ def _md_units(markdown: str) -> list[str]:
     unit and goes in as its own paragraph (picture-story.md,
     2026-10-25)."""
     out: list[str] = []
+    strip = is_strip_markdown(markdown)
     for block in _md_paragraphs(markdown):
+        if strip and _LIST_ITEM.match(block):
+            # A comic strip's list (`strip_line_breaks`): one Doc paragraph
+            # per item, an item's continuation lines inside it.
+            items: list[str] = []
+            for line in block.split("\n"):
+                if not line.strip():
+                    continue
+                if _LIST_ITEM.match(line) or not items:
+                    items.append(line)
+                else:
+                    items[-1] += "\n" + line
+            out.extend(items)
+            continue
         # Blank lines are not lines here: the file's last block ends in
         # its trailing newline, and an empty last line kept a closing
         # list (a references list) whole (#427).
