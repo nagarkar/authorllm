@@ -31,6 +31,8 @@ _THEMATIC_BREAK = re.compile(
 _HEADING = re.compile(r"^(#{1,6})[ \t]+", re.MULTILINE)
 _TABLE_DELIM = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$", re.M)
 _EMPTY_HEADING = re.compile(r"^#{1,6}$\n?", re.MULTILINE)
+_STRIP_LIST = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]")
+_STRIP_BREAK = re.compile(r"(?<=\S)(?:\\| {2,})\n[ \t]*(?=\S)")
 _HARD_BREAK = re.compile(r"(?<=\S) {2,}\n(?=[^\s#>|*\-\[])(?!\d+[.)]\s)")
 # A comic strip file (it has a `[Strip: …]` block line): its lines are
 # separated by single newlines, which the push sends as hard breaks
@@ -264,6 +266,14 @@ def normalize_markdown(text: str) -> str:
     # BEFORE trailing whitespace is stripped. Only a break followed by a
     # continuation line counts: spaces before a blank line or a block
     # opener (heading, list, table, quote, tag) are churn, as before.
+    if is_strip_markdown(text):
+        # Inside a list (a paragraph that opens with an item), the indent
+        # Google puts after a hard break is the export's, not the file's:
+        # the push sends a continuation line unindented. Elsewhere what
+        # follows a break is kept as it is.
+        text = "\n\n".join(
+            _STRIP_BREAK.sub("\n", para) if _STRIP_LIST.match(para) else para
+            for para in text.split("\n\n"))
     text = _HARD_BREAK.sub("\\\\\n", text)
     text = "\n".join(line.rstrip() for line in text.split("\n"))
     if is_strip_markdown(text):

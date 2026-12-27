@@ -279,6 +279,7 @@ def separate_tag_lines(markdown: str) -> str:
 # A line that markdown would open a block with (a heading, a list item, a
 # quote, a table row): in a strip file it is a plain line of the file, so
 # its first mark is escaped on import.
+_LIST_LINE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]")
 _BLOCK_OPENER = re.compile(r"^([ \t]*)([#>|+*=-]|\d+(?=[.)]))")
 
 
@@ -300,12 +301,31 @@ def strip_line_breaks(markdown: str, strip: bool | None = None) -> str:
         return markdown
     lines = markdown.split("\n")
     out: list[str] = []
+    native_list = False
     for i, line in enumerate(lines):
-        if i and line.strip() and lines[i - 1].strip():
+        if not (i and line.strip() and lines[i - 1].strip()):
+            # A paragraph that opens with a list item is a list in the
+            # Doc: its items stay native list items, since a hard break
+            # would make each a continuation of the first, which the
+            # export gives back indented, as a nested list.
+            native_list = bool(_LIST_LINE.match(line))
+            out.append(line)
+            continue
+        if native_list and _LIST_LINE.match(line):
+            out.append(line)
+            continue
+        if native_list:
+            # Any other line in a list is its item's continuation: a hard
+            # break inside the item's paragraph, which Google exports
+            # indented and `normalize_markdown` reads back unindented. The
+            # list goes on: a later item stays a native item.
             out[-1] += "\\"
-            line = _BLOCK_OPENER.sub(
-                lambda m: m.group(1) + (m.group(2) + "\\" if m.group(2)[0].isdigit()
-                                        else "\\" + m.group(2)), line, count=1)
+            out.append(line.lstrip(" \t"))
+            continue
+        out[-1] += "\\"
+        line = _BLOCK_OPENER.sub(
+            lambda m: m.group(1) + (m.group(2) + "\\" if m.group(2)[0].isdigit()
+                                    else "\\" + m.group(2)), line, count=1)
         out.append(line)
     return "\n".join(out)
 
@@ -6260,7 +6280,21 @@ def _md_units(markdown: str) -> list[str]:
     unit and goes in as its own paragraph (picture-story.md,
     2026-10-25)."""
     out: list[str] = []
+    strip = is_strip_markdown(markdown)
     for block in _md_paragraphs(markdown):
+        if strip and _LIST_ITEM.match(block):
+            # A comic strip's list (`strip_line_breaks`): one Doc paragraph
+            # per item, an item's continuation lines inside it.
+            items: list[str] = []
+            for line in block.split("\n"):
+                if not line.strip():
+                    continue
+                if _LIST_ITEM.match(line) or not items:
+                    items.append(line)
+                else:
+                    items[-1] += "\n" + line
+            out.extend(items)
+            continue
         # Blank lines are not lines here: the file's last block ends in
         # its trailing newline, and an empty last line kept a closing
         # list (a references list) whole (#427).
