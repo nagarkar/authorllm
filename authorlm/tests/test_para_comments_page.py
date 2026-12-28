@@ -100,7 +100,7 @@ out.lgtmLines = ["merging", "held", "landed"].map(state => P.lgtmLine({ state, w
 out.lgtmStopped = P.lgtmLine({ state: "stopped", why: "it changed." });
 out.formLines = [P.formLine(F({})), P.formLine(F({ formWaiting: false })), P.formLine(F({ lgtm: { state: "held", why: "" } })), P.formLine(F({ lgtm: { state: "stopped", why: "x" } }))];
 const L = state => ({ threads: [F({ lgtm: { state, why: "" } })] });
-out.landed = [P.landed(L("merging"), L("landed")), P.landed(L("landed"), L("landed")), P.landed(L("merging"), L("held")), P.landed(null, L("landed"))];
+out.landed = [P.landed(L("merging"), L("landed")), P.landed(L("landed"), L("landed")), P.landed(L("merging"), L("held")), P.landed(null, L("landed")), P.landed(L("held"), L("landed")), P.landed({ threads: [F({})] }, L("landed"))];
 console.log(JSON.stringify(out));
 """
 
@@ -179,7 +179,7 @@ def main() -> None:
           and "merged" in r["lgtmLines"][2]
           and all("Thread closed." in x for x in r["lgtmLines"]), r["lgtmLines"])
     check("a form that landed between two reads has the chapter read again, once",
-          r["landed"] == [True, False, False, False], r["landed"])
+          r["landed"] == [True, False, False, False, True, True], r["landed"])
     check("a merge that stopped says why", r["lgtmStopped"] == "Accepted, but not merged: it changed.")
     check("an answer says its form waits only while it does",
           r["formLines"][0] == "" and "settled" in r["formLines"][1]

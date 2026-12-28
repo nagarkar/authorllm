@@ -746,14 +746,15 @@ def lgtm(s, db: Database, thread_id: str) -> dict:
         raise ValueError("this thread has no form waiting; it was already "
                          "settled on the Merge forms page")
     for _row, form in waiting:
-        if (forms_page.ruling_of(form) or {}).get("verdict") in ("edit", "delete"):
-            raise ValueError("you already reworded this form on the Merge forms "
-                             "page; merge it there, or take that edit back first")
+        if (forms_page.ruling_of(form) or {}).get("verdict") not in (None, "accept"):
+            raise ValueError("you already ruled on this form on the Merge forms "
+                             "page; merge it there, or take that ruling back first")
     at = _dismissed(rows) or now_iso()
     with db.transaction():
         for row, form in waiting:
-            forms_page.decide(db, s.manuscript, form["id"], "accept",
-                              form.get("proposed_new") or "")
+            if not forms_page.ruling_of(form):      # accepted there: keep it
+                forms_page.decide(db, s.manuscript, form["id"], "accept",
+                                  form.get("proposed_new") or "")
             _set_lgtm(db, row, "merging")
         for r in rows:
             db.update("paragraph_comments", r["id"], {"dismissed_at": at})

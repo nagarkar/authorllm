@@ -766,8 +766,18 @@ def check_lgtm(s) -> None:
             said = str(err)
         view = thread_of(call("comments", stem=STEM), thread)
         check("an edit already made on Merge forms is not overwritten",
-              "already reworded" in said and view["dismissedAt"] is None
+              "already ruled" in said and view["dismissedAt"] is None
               and view["lgtm"] is None, said)
+        audiobook_forms.decide(s.db, s.manuscript, form, "decline", new)
+        try:
+            call("commentLgtm", thread=thread)
+            said = ""
+        except ValueError as err:
+            said = str(err)
+        check("nor a form already declined there", "already ruled" in said
+              and audiobook_forms.ruling_of(dict(s.db.one(
+                  "SELECT * FROM doc_threads WHERE id = ?", (form,))))["verdict"]
+              == "decline", said)
         audiobook_forms.decide(s.db, s.manuscript, form, "clear", None)
         # The server went down between the LGTM and the end of its merge.
         row = dict(s.db.one("SELECT * FROM paragraph_comments WHERE thread_id = ?",

@@ -859,6 +859,31 @@ def queue_runs_one_merge_at_a_time(_root: Path) -> None:
     check("and hears of the merge that began after it, not the one under way",
           ended == [(6, "landed")] and len(seen) == 6, (ended, seen))
 
+    # The same, while the file waits to land a settled conflict: the merge
+    # follows that landing, and is what the LGTM hears of.
+    def landing(ok: bool):
+        def call(file: str) -> dict:
+            seen.append("conflict")
+            return {"file": file, "stopped": None if ok else "conflict",
+                    "message": "conflict landed" if ok else "still differs"}
+        call.conflict = True
+        return call
+
+    for ok, told, ran in ((True, "landed", ["conflict", "c.md"]),
+                          (False, "still differs", ["conflict"])):
+        ended.clear()
+        del seen[:]
+        forms_page.enqueue(key, "c.md", landing(ok), start=False)
+        forms_page.enqueue(key, "c.md", run_one,
+                           after=lambda r: ended.append((len(seen), r["message"])))
+        for _ in range(100):
+            if ended:
+                break
+            time.sleep(0.05)
+        check("a waiting conflict lands first, then the merge" if ok else
+              "a conflict that does not land stops there, with its reason",
+              seen == ran and ended == [(len(ran), told)], (seen, ended))
+
 
 # ---------------------------------------------------------- filter forms
 # Forms a filter pass wrote into a tab (`filter push`) are ruled and

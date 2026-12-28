@@ -1337,7 +1337,8 @@ def enqueue(key: tuple, file: str, run_one, start: bool = True,
     `run_one(file)` does one merge on the worker's thread. `after(result)`
     is called there when a merge that began after this call has ended: a
     file being merged at this moment is then queued once more, since that
-    merge may have read its rulings already."""
+    merge may have read its rulings already, and a file waiting to land its
+    conflict is merged right after it lands."""
     with _QLOCK:
         q = _queue(key)
         if after is not None:
@@ -1349,12 +1350,27 @@ def enqueue(key: tuple, file: str, run_one, start: bool = True,
             # Each entry runs the call it was queued with (a forms merge
             # or a conflict landing), on the one worker.
             q.setdefault("calls", {})[file] = run_one
+        elif after is not None and file in q["pending"]:
+            calls = q.setdefault("calls", {})
+            first = calls.get(file)
+            if getattr(first, "conflict", False):
+                calls[file] = _then(first, run_one)
         if start and q["thread"] is None:
             q["thread"] = threading.Thread(
                 target=_run_queue, args=(key, run_one), daemon=True,
                 name=f"merge-forms-{key[1]}")
             q["thread"].start()
     return queue_status(key)
+
+
+def _then(first, second):
+    """One queue call that runs `first`, and `second` when it landed."""
+    def run_one(file: str) -> dict:
+        result = first(file)
+        if result.get("stopped") or result.get("error"):
+            return result
+        return second(file)
+    return run_one
 
 
 def merge_call(session, conflict: bool = False, seen_key: str | None = None):
@@ -1373,6 +1389,7 @@ def merge_call(session, conflict: bool = False, seen_key: str | None = None):
         finally:
             # A merge changes the tab and the forms: read again.
             kick((session.workspace, session.manuscript["name"]))
+    run_one.conflict = conflict     # `enqueue` merges after it, not instead
     return run_one
 
 

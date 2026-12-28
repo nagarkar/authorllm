@@ -174,10 +174,11 @@ export function settled(before: Comments | null, after: Comments): CommentItem[]
   return after.threads.flatMap(t => t.items).filter(i => was.has(i.id) && i.state !== "running");
 }
 
-// Whether an accepted form landed between two reads, so the chapter is read
-// again and the card shows its new words.
+// Whether an accepted form landed between two reads (from merging, from
+// held, or accepted and landed between them), so the chapter is read again
+// and the card shows its new words.
 export function landed(before: Comments | null, after: Comments): boolean {
-  const was = new Set((before?.threads || []).filter(t => t.lgtm?.state === "merging").map(t => t.id));
+  const was = new Set((before?.threads || []).filter(t => t.lgtm?.state !== "landed").map(t => t.id));
   return after.threads.some(t => was.has(t.id) && t.lgtm?.state === "landed");
 }
 
