@@ -131,7 +131,14 @@ def supersede(db: Database, manuscript: dict, file: str, old: str,
     """The author put other words over the paragraph `old`: `origin`'s open
     forms that replace that same text can never land beside them (a merge
     stops on the paragraph), so they are marked as overtaken. Local only;
-    `retire_superseded` takes them out of the tab. Returns their ids."""
+    `retire_superseded` takes them out of the tab. Returns their ids. None
+    is marked when the file, read before the edit, has those words in two
+    paragraphs: the form may be the other one's."""
+    path = Path(manuscript["path"]) / file
+    same = [b for b in _BREAK.split(path.read_text(encoding="utf-8"))
+            if b.strip() == old.strip()]
+    if len(same) > 1:
+        return []
     out = []
     for t in open_threads(db, manuscript, file).get(file, []):
         meta = _meta(t)

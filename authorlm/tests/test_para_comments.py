@@ -947,6 +947,13 @@ def check_push_with_forms(s) -> None:
     with _doc(s):
         # The served page: Push waits for the merge on Merge forms' queue.
         thread, new, form = _formed(s, 5, " Queued.")
+        path, before = Path(s.manuscript["path"]) / FILE, text_of(s)
+        old = new.removesuffix(" Queued.")
+        path.write_text(before + "\n" + old + "\n", encoding="utf-8")
+        check("words that stand in two paragraphs overtake neither's form",
+              audiobook_forms.supersede(s.db, s.manuscript, FILE, old,
+                                        pc.ORIGIN) == [])
+        path.write_text(before, encoding="utf-8")
         audiobook_forms.decide(s.db, s.manuscript, form, "accept", new)
         s.inline = False
         real_db = s._thread_db
