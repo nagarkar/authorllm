@@ -1312,6 +1312,12 @@ The Merge forms page's Conflicts (`forms_page.settle`, `forms_page.land_conflict
 
 The Merge forms page (`forms_page.dispatch`, `/api/forms`): every open outside revision listed as the Doc holds it, ruled on the page, and merged one file at a time.
 
+## `tests.test_forms_paragraph_helpers`
+
+`authorlm/tests/test_forms_paragraph_helpers.py`
+
+`forms_page._paragraph_around` / `_paragraph_before`: the Merge-forms card places a ruling relative to the blank-line paragraph around a form span, reading every other form in that paragraph as its old half.
+
 ## `tests.test_gallery`
 
 `authorlm/tests/test_gallery.py`
@@ -1618,6 +1624,12 @@ Fenced code must survive normalize_markdown byte-for-byte.
 
 `api._normalize_isbn13` / `_validate_format_isbns` are the catalog identity door for every paperback/hardcover ISBN the CLI and MCP accept.
 
+## `tests.test_normalize_strip_list`
+
+`authorlm/tests/test_normalize_strip_list.py`
+
+`normalize_markdown` on a comic strip: only a list paragraph drops the continuation indent Google puts after a hard break (#763). A non-list paragraph keeps that indent; a non-strip file is unchanged by this rule.
+
 ## `tests.test_normalize_thematic_break`
 
 `authorlm/tests/test_normalize_thematic_break.py`
@@ -1737,6 +1749,12 @@ Lazy-preview stamp and orphan sweep (#227).
 `authorlm/tests/test_pronunciation_param_diff.py`
 
 `generation.pronunciation_diff` / `param_diff` flag a stale take for re-render.
+
+## `tests.test_push_forms_messages`
+
+`authorlm/tests/test_push_forms_messages.py`
+
+`audiobook._forms_message` / `_changes`: Push and save hold messages name how many forms wait and what to press (undecided vs ruled vs foreign).
 
 ## `tests.test_read_list`
 
@@ -1918,6 +1936,12 @@ Workspace style defaults: `library/style-defaults.toml` is the lowest layer of e
 
 The Style laws page (`style_page.dispatch`, `/api/style`) and the verbs it shares with the CLI: edit in place, retire with a reason, un-retire, copy, move, history, and the near-duplicate warning on add.
 
+## `tests.test_style_page_helpers`
+
+`authorlm/tests/test_style_page_helpers.py`
+
+`style_page._text` / `_files` / `_law`: param coercion for writes, the file list the levels view shows, and the card fields a law row carries (sent channels, readonly default, retired replacement hook).
+
 ## `tests.test_style_snapshots`
 
 `authorlm/tests/test_style_snapshots.py`
@@ -1929,6 +1953,12 @@ Named snapshots of the style laws (`style_snapshots`, `style snapshot`).
 `authorlm/tests/test_summaries.py`
 
 Essay summaries (critique-pass design §4; summary-hierarchy design §3.4): reading order, autoregressive conditioning, composition from the section summaries, mark-don't-cascade staleness, rebuild semantics.
+
+## `tests.test_summary_freshness`
+
+`authorlm/tests/test_summary_freshness.py`
+
+`workflow_page.summary_freshness`: the Refresh summaries button only rebuilds essays on the instance's Aware list that are not also Reference, Voice, Also-edit, or the essay under edit (those are sent whole).
 
 ## `tests.test_summary_hierarchy`
 
