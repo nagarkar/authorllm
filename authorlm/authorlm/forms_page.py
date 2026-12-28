@@ -60,6 +60,7 @@ import json
 import re
 import threading
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -1306,6 +1307,7 @@ def _run_queue(key: tuple, run_one) -> None:
             file = q["pending"].pop(0)
             q["running"] = file
             fn = q.setdefault("calls", {}).pop(file, run_one)
+            after = q.setdefault("after", {}).pop(file, [])
         try:
             result = fn(file)
         except Exception as err:  # noqa: BLE001 — reported on the page
@@ -1322,25 +1324,73 @@ def _run_queue(key: tuple, run_one) -> None:
             q = _queue(key)
             q["results"][file] = result
             q["running"] = None
+        for call in after:
+            try:
+                call(result)
+            except Exception:  # noqa: BLE001 — the queue goes on; logged
+                traceback.print_exc()
 
 
-def enqueue(key: tuple, file: str, run_one, start: bool = True) -> dict:
+def enqueue(key: tuple, file: str, run_one, start: bool = True,
+            after=None) -> dict:
     """Add `file` to the queue (once) and start the worker if it is idle.
-    `run_one(file)` does one merge on the worker's thread."""
+    `run_one(file)` does one merge on the worker's thread. `after(result)`
+    is called there when a merge that began after this call has ended: a
+    file being merged at this moment is then queued once more, since that
+    merge may have read its rulings already, and a file waiting to land its
+    conflict is merged right after it lands."""
     with _QLOCK:
         q = _queue(key)
-        if file != q["running"] and file not in q["pending"]:
+        if after is not None:
+            q.setdefault("after", {}).setdefault(file, []).append(after)
+        if (file != q["running"] or after is not None) \
+                and file not in q["pending"]:
             q["pending"].append(file)
             q["results"].pop(file, None)
             # Each entry runs the call it was queued with (a forms merge
             # or a conflict landing), on the one worker.
             q.setdefault("calls", {})[file] = run_one
+        elif after is not None and file in q["pending"]:
+            calls = q.setdefault("calls", {})
+            first = calls.get(file)
+            if getattr(first, "conflict", False):
+                calls[file] = _then(first, run_one)
         if start and q["thread"] is None:
             q["thread"] = threading.Thread(
                 target=_run_queue, args=(key, run_one), daemon=True,
                 name=f"merge-forms-{key[1]}")
             q["thread"].start()
     return queue_status(key)
+
+
+def _then(first, second):
+    """One queue call that runs `first`, and `second` when it landed."""
+    def run_one(file: str) -> dict:
+        result = first(file)
+        if result.get("stopped") or result.get("error"):
+            return result
+        return second(file)
+    return run_one
+
+
+def merge_call(session, conflict: bool = False, seen_key: str | None = None):
+    """The queue's `run_one` for a page session's manuscript: one file's
+    merge (or, with `conflict`, the landing of its settled conflict) on the
+    worker's own thread, with its own database connection."""
+    def run_one(file: str) -> dict:
+        db = session._thread_db()
+        config, service, docs_service = session._doc_services()
+        try:
+            if conflict:
+                return land_conflict(db, session.manuscript, file, seen_key,
+                                     service, docs_service, config)
+            return merge(db, session.manuscript, file, service, docs_service,
+                         config)
+        finally:
+            # A merge changes the tab and the forms: read again.
+            kick((session.workspace, session.manuscript["name"]))
+    run_one.conflict = conflict     # `enqueue` merges after it, not instead
+    return run_one
 
 
 # --------------------------------------------------------------- accept all
@@ -1766,23 +1816,9 @@ def dispatch(method: str, params: dict[str, Any],
                 kick((workspace, manuscript["name"]))
         key = (workspace, manuscript["name"])
         if method == "enqueue":
-            seen_key = params.get("key")
-            conflict = bool(params.get("conflict"))
-
-            def run_one(file: str) -> dict:
-                # The worker's own thread: its own database connection.
-                tdb = session._thread_db()
-                config, service, docs_service = session._doc_services()
-                try:
-                    if conflict:
-                        return land_conflict(tdb, manuscript, file, seen_key,
-                                             service, docs_service, config)
-                    return merge(tdb, manuscript, file, service,
-                                 docs_service, config)
-                finally:
-                    # A merge changes the tab and the forms: read again.
-                    kick(key)
-            return enqueue(key, str(params["file"]), run_one)
+            return enqueue(key, str(params["file"]),
+                           merge_call(session, bool(params.get("conflict")),
+                                      params.get("key")))
         if method == "queue":
             return queue_status(key)
     except (LookupError, ValueError, KeyError) as err:

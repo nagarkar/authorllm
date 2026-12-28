@@ -15,6 +15,8 @@ dive."). The page's methods (`METHODS`, reached through
     commentRetry {comment}                -> the same comment, running again
     commentApply {comment}                -> its proposed wording, applied
     commentDismiss {thread}               -> the thread hidden (not deleted)
+    commentLgtm {thread}                  -> its form accepted, the thread
+                                             hidden, the file's merge queued
     commentRestore {thread}               -> a dismissed thread shown again
 
 **One row per comment** (`paragraph_comments`, db.py): the author's words,
@@ -53,6 +55,15 @@ rest by read request), the chapter, the paragraph and the thread so far.
   to the source, a restructure). No edit, no form: one sentence of why and
   a ready prompt for a Claude session.
 
+**LGTM** (`lgtm`): the answer shows the proposed wording, so the author can
+accept it there. The form is ruled accepted as Merge forms would (`decide`,
+on the wording the thread shows), the thread is hidden, and the file's
+merge joins that page's queue. What became of it is kept on the comment's
+row (`detail.lgtm`): `merging`; `held` when another form of the file has no
+ruling yet, since a merge lands every form in the tab, so this one lands
+with them; `stopped` with the reason when the merge could not land it, and
+the thread is then shown again, so a failure is never hidden with it.
+
 **Finding the paragraph again** (`threads`). A paragraph's id hashes its
 text, so an edit gives it a new one. A thread keeps the id and the spoken
 text of its paragraph and is matched by id, else by exact text, else (an
@@ -82,7 +93,7 @@ from . import api, reference
 from .db import Database, ko_fields, loads, now_iso
 
 METHODS = ("comments", "comment", "commentRetry", "commentApply",
-           "commentDismiss", "commentRestore")
+           "commentDismiss", "commentRestore", "commentLgtm")
 ORIGIN = "paragraph-comment"
 OUTCOMES = ("answer", "form", "inline", "chat")
 PROMPT_FILE = Path(__file__).resolve().parent / "prompts" / "paragraph-comment.md"
@@ -650,15 +661,22 @@ def _dismissed(rows: list[dict]) -> str | None:
     return rows[0].get("dismissed_at") or None
 
 
-def _form_waiting(db: Database, rows: list[dict]) -> bool:
-    """Whether a form this thread staged still waits on Merge forms."""
+def _open_forms(db: Database, rows: list[dict]) -> list[tuple[dict, dict]]:
+    """The forms this thread staged that still wait on Merge forms, each
+    with the comment's row it came from: [(row, doc_threads row)]."""
+    out = []
     for r in rows:
         form = loads(r["detail"], {}).get("form") or {}
         if form.get("staged") and form.get("id"):
-            hit = db.one("SELECT state FROM doc_threads WHERE id = ?", (form["id"],))
+            hit = db.one("SELECT * FROM doc_threads WHERE id = ?", (form["id"],))
             if hit is not None and hit["state"] == "written":
-                return True
-    return False
+                out.append((r, dict(hit)))
+    return out
+
+
+def _form_waiting(db: Database, rows: list[dict]) -> bool:
+    """Whether a form this thread staged still waits on Merge forms."""
+    return bool(_open_forms(db, rows))
 
 
 def _thread_rows(s, db: Database, thread_id: str) -> list[dict]:
@@ -693,6 +711,119 @@ def dismiss(s, db: Database, thread_id: str) -> dict:
             "note": FORM_STAYS if waiting else ""}
 
 
+LGTM_CUT_OFF = ("the server stopped before the merge finished. The form is "
+                "still accepted: press LGTM again to merge it")
+
+
+def _set_lgtm(db: Database, row: dict, state: str, why: str = "") -> None:
+    detail = loads(row["detail"], {})
+    detail["lgtm"] = {"state": state, "why": plain_words(why), "owner": OWNER}
+    row["detail"] = json.dumps(detail, ensure_ascii=False)
+    db.update("paragraph_comments", row["id"], {"detail": row["detail"]})
+
+
+def _show_again(db: Database, rows: list[dict]) -> None:
+    for r in rows:
+        if r.get("dismissed_at"):
+            db.update("paragraph_comments", r["id"], {"dismissed_at": None})
+            r["dismissed_at"] = None
+
+
+def lgtm(s, db: Database, thread_id: str) -> dict:
+    """Accept the thread's form and close the thread at once (owner,
+    2026-12-27: "a button in addition to dismiss, say LGTM, which accepts
+    the merge form and closes the comment at the same time"). The ruling is
+    on the wording the thread shows: a form reworded in the Doc since stops
+    the merge, which shows the thread again."""
+    from . import forms_page
+
+    rows = _thread_rows(s, db, thread_id)
+    if any(r["state"] == "running" for r in rows):
+        raise ValueError("the agent is still answering this thread; accept "
+                         "its change when the answer is here")
+    waiting = _open_forms(db, rows)
+    if not waiting:
+        raise ValueError("this thread has no form waiting; it was already "
+                         "settled on the Merge forms page")
+    for _row, form in waiting:
+        if (forms_page.ruling_of(form) or {}).get("verdict") not in (None, "accept"):
+            raise ValueError("you already ruled on this form on the Merge forms "
+                             "page; merge it there, or take that ruling back first")
+    at = _dismissed(rows) or now_iso()
+    with db.transaction():
+        for row, form in waiting:
+            # Accepted on Merge forms: that ruling stands. One an earlier
+            # LGTM left when its merge stopped is made again.
+            again = bool(loads(row["detail"], {}).get("lgtm"))
+            if again or not forms_page.ruling_of(form):
+                forms_page.decide(db, s.manuscript, form["id"], "accept",
+                                  form.get("proposed_new") or "")
+            _set_lgtm(db, row, "merging")
+        for r in rows:
+            db.update("paragraph_comments", r["id"], {"dismissed_at": at})
+    for file in dict.fromkeys(form["file"] for _row, form in waiting):
+        _merge(s, db, thread_id, file)
+    return {"thread": thread_id, "dismissedAt": at}
+
+
+def _merge(s, db: Database, thread_id: str, file: str) -> None:
+    """The file's merge on Merge forms' own queue, its outcome written on
+    the thread; in the caller for an inline session (tests)."""
+    from . import forms_page
+
+    if s.inline:
+        config, service, docs_service = s._doc_services()
+        _settle_lgtm(s, db, thread_id, file, forms_page.merge(
+            db, s.manuscript, file, service, docs_service, config))
+        return
+    forms_page.enqueue(
+        (s.workspace, s.manuscript["name"]), file, forms_page.merge_call(s),
+        after=lambda result: _settle_lgtm(s, s._thread_db(), thread_id, file,
+                                          result))
+
+
+def _settle_lgtm(s, db: Database, thread_id: str, file: str, result: dict) -> None:
+    rows = _thread_rows(s, db, thread_id)
+    still = {r["id"] for r, form in _open_forms(db, rows) if form["file"] == file}
+    landed = False
+    for r in rows:
+        mark = loads(r["detail"], {}).get("lgtm") or {}
+        form = loads(r["detail"], {}).get("form") or {}
+        if mark.get("state") != "merging" or form.get("file") != file:
+            continue
+        if r["id"] not in still:
+            _set_lgtm(db, r, "landed")
+            landed = True
+        elif result.get("stopped") == "undecided":
+            _set_lgtm(db, r, "held")
+        else:
+            _set_lgtm(db, r, "stopped", result.get("message") or
+                      "the merge ended without landing it")
+            _show_again(db, rows)
+    if landed:      # the card shows the new words at once, as after an edit
+        s.enqueue("refresh", stem=_stem_now(s, rows[-1]))
+
+
+def _lgtm_now(db: Database, rows: list[dict]) -> dict | None:
+    """What became of the thread's LGTM: {state, why}, or None. A form
+    merged since (from the Merge forms page, or with a later LGTM) has
+    landed; a merge a gone server was running shows the thread again."""
+    marked = [(r, loads(r["detail"], {}).get("lgtm")) for r in rows]
+    marked = [(r, m) for r, m in marked if m]
+    if not marked:
+        return None
+    still = {r["id"] for r, _form in _open_forms(db, rows)}
+    row, mark = next(((r, m) for r, m in reversed(marked) if r["id"] in still),
+                     marked[-1])
+    if row["id"] not in still:
+        return {"state": "landed", "why": ""}
+    if mark["state"] == "merging" and mark.get("owner") != OWNER:
+        _set_lgtm(db, row, "stopped", LGTM_CUT_OFF)
+        _show_again(db, rows)
+        return {"state": "stopped", "why": LGTM_CUT_OFF}
+    return {"state": mark["state"], "why": mark.get("why") or ""}
+
+
 def restore(s, db: Database, thread_id: str) -> dict:
     """Bring a dismissed thread back where it was."""
     for r in _thread_rows(s, db, thread_id):
@@ -704,7 +835,8 @@ def restore(s, db: Database, thread_id: str) -> dict:
 def threads(s, db: Database, stem: str) -> dict:
     """The chapter's threads as the page paints them, oldest first: each
     `{id, sectionId (None: on an earlier wording), found, paragraphText,
-    dismissedAt (None: shown), formWaiting, items}`; and the engine a new comment would run on."""
+    dismissedAt (None: shown), formWaiting, lgtm (None, or {state, why}),
+    items}`; how many are `merging`; and the engine a new comment would run on."""
     chapter, speech = _chapter(s, stem)
     by_thread: dict[str, list[dict]] = {}
     for row in _rows(db, s, chapter["file"]):
@@ -712,16 +844,20 @@ def threads(s, db: Database, stem: str) -> dict:
     out = []
     for thread_id, rows in by_thread.items():
         section_id, how = _anchor(db, rows, speech)
+        accepted = _lgtm_now(db, rows)      # may show the thread again
         out.append({"id": thread_id, "sectionId": section_id, "found": how,
                     "paragraphText": rows[-1]["paragraph_text"],
                     "dismissedAt": _dismissed(rows),
                     "formWaiting": _form_waiting(db, rows),
+                    "lgtm": accepted,
                     "items": [_item(r) for r in rows]})
     name, _model = engine_choice()
     ref = reference.load(s.manuscript)
     return {"stem": stem, "threads": out,
             "running": sum(1 for t in out for i in t["items"]
                            if i["state"] == "running"),
+            "merging": sum(1 for t in out
+                           if (t["lgtm"] or {}).get("state") == "merging"),
             "engine": {"name": name, "billed": name in BILLED},
             "generated": _generated_note(ref),
             "referenceProblems": list(ref.problems)}
@@ -844,6 +980,8 @@ def dispatch(s, method: str, params: dict[str, Any]) -> dict:
         return apply_inline(s, db, str(params.get("comment") or ""))
     if method == "commentDismiss":
         return dismiss(s, db, str(params.get("thread") or ""))
+    if method == "commentLgtm":
+        return lgtm(s, db, str(params.get("thread") or ""))
     if method == "commentRestore":
         return restore(s, db, str(params.get("thread") or ""))
     raise ValueError(f"unknown comment method {method!r}")

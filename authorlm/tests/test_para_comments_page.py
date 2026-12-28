@@ -48,7 +48,7 @@ P.saveCommentDraft("Course", "04-verbs", null);
 out.cleared = P.loadCommentDraft("Course", "04-verbs");
 store.set("authorlm.commentDraft.Course.broken", "{not json");
 out.broken = P.loadCommentDraft("Course", "broken");
-const T = (t) => ({ dismissedAt: null, formWaiting: false, ...t });
+const T = (t) => ({ dismissedAt: null, formWaiting: false, lgtm: null, ...t });
 const item = (id, state, extra = {}) => ({ id, state, comment: "q", progress: {}, elapsed: 12.4, applied: null, ...extra });
 const threads = [
   T({ id: "pc-1", sectionId: a, found: "id", paragraphText: "A", items: [item("pc-1", "done")] }),
@@ -93,6 +93,14 @@ out.openKept = [P.loadDismissedOpen("Course", "04-verbs"), P.loadDismissedOpen("
 P.saveDismissedOpen("Course", "04-verbs", false);
 out.openClosed = [P.loadDismissedOpen("Course", "04-verbs"), store.has("authorlm.dismissedOpen.Course.04-verbs")];
 out.lines = [P.dismissedLine(""), P.dismissedLine("This thread's form is still waiting on the Merge forms page; it stays there.")];
+const F = (t, state = "done") => T({ id: "pc-8", sectionId: a, items: [item("pc-8", state)], formWaiting: true, ...t });
+out.canLgtm = [F({}), F({ formWaiting: false }), F({}, "running"), F({ lgtm: { state: "merging", why: "" } }),
+  F({ lgtm: { state: "held", why: "" } }), F({ lgtm: { state: "stopped", why: "x" } })].map(P.canLgtm);
+out.lgtmLines = ["merging", "held", "landed"].map(state => P.lgtmLine({ state, why: "" }));
+out.lgtmStopped = P.lgtmLine({ state: "stopped", why: "it changed." });
+out.formLines = [P.formLine(F({})), P.formLine(F({ formWaiting: false })), P.formLine(F({ lgtm: { state: "held", why: "" } })), P.formLine(F({ lgtm: { state: "stopped", why: "x" } }))];
+const L = state => ({ threads: [F({ lgtm: { state, why: "" } })] });
+out.landed = [P.landed(L("merging"), L("landed")), P.landed(L("landed"), L("landed")), P.landed(L("merging"), L("held")), P.landed(null, L("landed")), P.landed(L("held"), L("landed")), P.landed({ threads: [F({})] }, L("landed"))];
 console.log(JSON.stringify(out));
 """
 
@@ -163,6 +171,19 @@ def main() -> None:
     check("the line left behind says the thread was dismissed, and that a waiting form stays",
           r["lines"][0] == "Thread dismissed." and r["lines"][1].startswith("Thread dismissed. ")
           and "Merge forms" in r["lines"][1], r["lines"])
+    check("LGTM shows only when a form waits: not with none, nor while an answer or its "
+          "merge is on its way, nor once accepted; again after a merge that stopped",
+          r["canLgtm"] == [True, False, False, False, False, True], r["canLgtm"])
+    check("the line left behind says the change is merging, held for the others, or merged",
+          "Merging" in r["lgtmLines"][0] and "other forms" in r["lgtmLines"][1]
+          and "merged" in r["lgtmLines"][2]
+          and all("Thread closed." in x for x in r["lgtmLines"]), r["lgtmLines"])
+    check("a form that landed between two reads has the chapter read again, once",
+          r["landed"] == [True, False, False, False, True, True], r["landed"])
+    check("a merge that stopped says why", r["lgtmStopped"] == "Accepted, but not merged: it changed.")
+    check("an answer says its form waits only while it does",
+          r["formLines"][0] == "" and "settled" in r["formLines"][1]
+          and r["formLines"][2].startswith("Accepted") and r["formLines"][3] == "", r["formLines"])
     print(f"\nAll {PASSED} checks passed.")
 
 
