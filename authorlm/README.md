@@ -107,6 +107,19 @@ For a one-off command against another workspace, `-w DIR` overrides the
 `.env` setting. Precedence is `-w`, then `AUTHORLM_WORKSPACE` (shell
 environment or `.env`), then home.
 
+**A workspace on another machine.** Set `AUTHORLM_REMOTE=<user>@<host>`
+in the checkout's `.env` (see `env.example`). Then `authorlm` and
+`authorlm-mcp` run on that machine over `ssh` (key login only): stdin,
+stdout and the exit status pass through; paths in arguments name files
+there; a verb that opens a browser or serves a page does so there.
+Unset (the default) keeps the workspace local. Always local even when
+the key is set: `setup`, `doctor`, and any call with `-w`. Only the two
+installed commands forward — `python -m authorlm.cli` and in-process API
+calls stay on this machine (so tests never reach the remote). A
+forwarding-only install needs `pip install -e . --no-deps`.
+`authorlm doctor` reports whether the named host answers and has the
+commands. Module: `authorlm/remote.py`.
+
 ## Quick start — the shell workflow (recommended)
 
 Register your manuscript once, then work in the interactive shell with your
@@ -199,8 +212,11 @@ outstanding questions.
 | `manuscript show/set` | Inspect or update canonical publication identity (`--author`, `--copyright-owner`, ISBN-13 fields, `--extraction on\|off`); the CLI and MCP tools share this record |
 | `export pdf [--print-ready]` | Export a PDF; confidential review notice, footer, and watermark are on by default, while `--print-ready` omits all three |
 | `export <fmt> … --upload [--as-doc] [--drive-id ID]` | Also put the written file on Google Drive (the manuscript's folder); re-exporting replaces the same Drive file in place. `--as-doc` converts a DOCX to a Google Doc; `--drive-id` adopts a file already on Drive |
+| `export docx/epub/pdf --publishing-format NAME` | Lay out by a named stylesheet (`shunn`, `chicago`, `resume` in `authorlm/publication/formats/`). Layout only — the words are untouched. The flag wins over the manuscript's own format (`export set publishing_format NAME`). Flagged output is named `<title> - <format>`; a manuscript-owned format keeps the plain file name. Print PDF needs `--print-ready` (or a format with `clean_copy`) |
+| `export md/docx/epub/pdf --as-of YYYY-MM-DD` | The manuscript as it stood when that day ended, from version history (past TOC and listed files; today's export settings and pictures). Written beside today's export under a dated name; with `--upload --as-doc`, its own Google Doc (`<title> as of <day>` unless `--doc-name`). Not for `teleprompter`. Module: `as_of.py` |
 | `export teleprompter --file F` | The passages the author reads on camera (clips marked `voice: author`) as a large-type `_exports/<stem>.teleprompter.docx` and `.txt`, labelled Intro / Outro |
 | `audio init/export/check` | The audiobook (docs/audiobook-pipeline-design.md): seed `_audio/audiobook.toml` and `cast.md` once; compile `audiobook.json` and `chapters/*.json` for the audiostation app (only what changed is rewritten; section ids hash text, voice and pronunciations so a change regenerates exactly what it touched); the readiness report from sources to generated state |
+| `audio serve [--port 8792] [--no-open]` | Local review page on loopback (default 8792; phone via Tailscale). Modes: Browse, Narration, Audio (pronunciation workbench), Dev edit, Merge forms, Filters, Style, Workflows, Boards. Built from `web/audiobook/` into `authorlm/audiobook_dist/`. Design: docs/audiobook-review-design.md |
 | `audio voices/audition/cast set` | Free voice discovery with preview clips into an audition gallery (`--library` for the shared library); paid auditions on the book's own words (`--file F --paragraphs N-M`; states the cost, and `--live` spends it); write one row of `cast.md` |
 | `audio dictionary push [--dry-run \| --live]` | Shows the plan from `pronunciations.md` to the ElevenLabs dictionary named in `audiobook.toml`; `--live` applies it, append-only with replacement |
 | `audio say <term> [--say S,S] [--cast K] [--dictionary] [--settle] [--dry-run \| --live]` | The fast pronunciation loop from the terminal: the word's own sentence, in the voice that says it, with each respelling substituted inline as the alias rule would (no push); states the cost, and `--live` renders and plays the clips; `--settle --live` writes the row |
@@ -363,6 +379,51 @@ locally. Every terminal verdict lands as evidence; explained verdicts
 decline-by-default distiller.
 Design: docs/margin-threads-design.md. Agent protocol:
 `.claude/skills/authorlm/SKILL.md`.
+
+## Publishing formats
+
+`export docx|epub|pdf --publishing-format NAME` applies a stylesheet from
+`authorlm/publication/formats/NAME.toml` (`shunn`, `chicago`, `resume`).
+It changes how the text is set, never what it says. Docx and a print PDF
+take the full sheet; epub takes type and paragraph rules and warns about
+the rest. `--format` keys on the line win over the stylesheet.
+
+A manuscript makes one format its own with `export set publishing_format
+NAME` (`_exports/settings.toml`; empty = none): `export docx` and
+`export pdf` then use it without the flag and keep their plain names,
+and `doc push` sets each Doc tab in it (page, margins, font, sizes,
+spacing, list indent). A format named on the command still wins.
+`resume` is the one-page resume sheet (Letter, Calibri, dense spacing,
+no page numbers; PDF always clean). `authorlm doctor` checks every
+format TOML loads. Module: `publishing_format.py`.
+
+## Export as of a past day
+
+`export md|docx|epub|pdf --as-of YYYY-MM-DD` rebuilds the manuscript from
+the newest version recorded before that day ended on this machine's
+clock (`as_of.py` → `revisions.py`). Only files the TOC listed then are
+included; a listed file the version does not hold is named in the
+report. Today's export settings and pictures still apply. Output sits
+beside today's under a dated name.
+
+**Pitfall:** a Google Doc edit reaches version history only when it is
+pulled. An edit made before the day and pulled after it is missing from
+that day's version; the report's next-version time shows how wide the
+gap is.
+
+## Boards (audiobook review page)
+
+`authorlm audio serve` hosts **Boards** at `#<manuscript>/boards`
+(`boards.py`, `/api/boards`): one essay's current text beside one or two
+past versions from history, frozen when the board is made. "Match
+topics" is one billed model call (`[boards] model`, default
+`anthropic/claude-sonnet-5`, effort `low`), run in the background; the
+page shows the estimate and asks again above the `[usage] expensive_usd`
+line (0.50 by default). Paragraphs then colour green (a topic another
+version shares), blue (only in this version), or plain. Done ticks live
+in the workspace database (`board_marks`), so they follow between
+devices. A board changes no manuscript file. Agent notes:
+`.claude/skills/authorlm/SKILL.md` §"The Boards page".
 
 ## How learning works
 
