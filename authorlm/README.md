@@ -346,6 +346,27 @@ untouched.
 - **Outside revisions.** `revise stage` / `revise resolve --origin NAME`:
   an emptied green half is declined; a rewritten green half is
   **modified** (author wording wins), not declined.
+- **Push with forms in the tab** (audiobook page, 2026-12-27). When
+  every Merge-forms producer form on the file is ruled, **Push** merges
+  them (Merge forms' own queue) and pushes; when one still needs a
+  ruling it names how many and links Merge forms. A push after a saved
+  inline edit never merges on its own — Push is the author's word to
+  land. Forms overtaken by an inline edit on that paragraph are marked
+  superseded and dropped from the tab on the next push or merge.
+- **Paragraph-comment LGTM** (audiobook Browse cards, 2026-12-27). A
+  thread whose staged form still waits has **✓ LGTM**: accepts the
+  newest wording the thread shows, closes the thread, and queues that
+  file's merge. A merge lands every ruled form of the file, so while
+  another form there has no ruling the accepted one is held and lands
+  with the last of them. If the merge stops, the thread reappears with
+  the reason. This is the page's own accept path — distinct from a
+  margin-thread "lgtm" keyword in the Doc (below). Agent detail:
+  `.claude/skills/authorlm/SKILL.md` (paragraph comments).
+- **Comic strip tabs.** A strip file's single newlines push as hard
+  breaks so panels and balloons round-trip; merge forms sit on balloon
+  *words* only and refuse a landing that would change a speaker or a
+  panel's line count. See
+  [docs/comic-strip-doc-and-forms.md](docs/comic-strip-doc-and-forms.md).
 
 ### Margin threads (Doc comment conversations)
 
@@ -395,9 +416,23 @@ are native):
 # AuthorLM configuration
 [llm]
 enabled = true
-model = "gemini/gemini-2.5-flash"
+# One model, or a list: the next is tried only when the one before is
+# out of credits or has had too many calls (never for other errors).
+# claude-cli/<model> and codex/<model> ride the Claude / ChatGPT
+# subscriptions (no API charge).
+model = ["gemini/gemini-2.5-flash", "claude-cli/claude-haiku-5-5"]
 ```
 
+**Model lists and subscriptions.** Anywhere a chat model is set
+(`[llm]`, `[critique]`, `[summaries]`, `[extraction]`, and the same
+shape in purpose sections), the value may be one string or a list of
+them. llmlm walks the list only when the current model is out of
+credits or over its call budget; each switch is printed on stderr and
+the usage record names the model that answered. `claude-cli/…` runs on
+the Claude subscription and `codex/…` on the ChatGPT one. `[writing]`
+still refuses to fall back to `[llm] model` — beat drafting keeps its
+own pinned model (or stays off). See `config.toml` comments and
+`llm.py` (`LLMClient`, "A model list").
 
 **Reading order & the TOC.** A `toc.toml` in the manuscript root is
 structural, not prose: its ordered `[[chapter]]` tables define the

@@ -452,6 +452,23 @@ chapters on the same one queue (§3), so the guards of §5 hold unchanged.
 The rules of a batch (what blocks it, what a stop or a failure keeps)
 are in `narration.py`'s docstring.
 
+**2026-12-15 / 2026-12-27. Paragraph comments, LGTM, and Push with
+forms.** Browse cards take a comment answered by an agent
+(`para_comments.py`): answer, staged form (default for a change),
+inline edit when asked, or a ready prompt for a deeper chat. **✓ LGTM**
+on a thread whose form still waits accepts the newest wording the
+thread shows, closes the thread, and queues that file's merge on Merge
+forms' queue (`commentLgtm`). A merge lands every ruled form of the
+file, so an accepted form whose siblings still wait is held until the
+last ruling; a stopped merge brings the thread back with the reason.
+**Push** from the chapter line does the same merge when every form is
+ruled (`audiobook._job_push` / `_push_forms`); undecided forms block
+the push and link Merge forms. An inline edit over a waiting form marks
+it superseded (`forms_page.supersede`); the next push or merge retires
+it from the tab. Not the Doc margin "lgtm" keyword (that path stays
+`doc propose` / pull). Full agent protocol:
+`.claude/skills/authorlm/SKILL.md`.
+
 ## 11. Open questions
 
 - Whether the served page should also host the pronunciation workbench
