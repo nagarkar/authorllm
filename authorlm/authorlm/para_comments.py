@@ -413,7 +413,18 @@ def _edit(s, row: dict, proposed: str) -> dict:
         raise LookupError("this paragraph is not one block of the file (a tag "
                           "the audio strips, or a list read item by item): "
                           "edit it in the file")
-    done = s.edit(row["stem"], row["section_id"], proposed)
+    from . import forms_page
+
+    # A form still waiting on this paragraph is overtaken by these words;
+    # marked before the edit, whose own push then finds it out of the way.
+    db = s.db if s.inline else s._thread_db()
+    overtaken = ([] if proposed == found["markdown"] else forms_page.supersede(
+        db, s.manuscript, found["file"], found["markdown"], ORIGIN))
+    try:
+        done = s.edit(row["stem"], row["section_id"], proposed)
+    except Exception:
+        forms_page.unsupersede(db, overtaken)
+        raise
     return {"old": found["markdown"], "new": proposed, "file": found["file"],
             "line": found["line"], "changed": bool(done["changed"]),
             "ordinal": gen.ordinal_of(chapter, row["section_id"]),
@@ -665,13 +676,17 @@ def _dismissed(rows: list[dict]) -> str | None:
 
 def _open_forms(db: Database, rows: list[dict]) -> list[tuple[dict, dict]]:
     """The forms this thread staged that still wait on Merge forms, each
-    with the comment's row it came from: [(row, doc_threads row)]."""
+    with the comment's row it came from: [(row, doc_threads row)]. One
+    overtaken by an inline edit no longer waits."""
+    from . import forms_page
+
     out = []
     for r in rows:
         form = loads(r["detail"], {}).get("form") or {}
         if form.get("staged") and form.get("id"):
             hit = db.one("SELECT * FROM doc_threads WHERE id = ?", (form["id"],))
-            if hit is not None and hit["state"] == "written":
+            if hit is not None and hit["state"] == "written" \
+                    and not forms_page.is_superseded(dict(hit)):
                 out.append((r, dict(hit)))
     return out
 

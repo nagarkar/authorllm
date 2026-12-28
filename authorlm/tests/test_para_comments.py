@@ -38,6 +38,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -871,6 +872,96 @@ def check_lgtm(s) -> None:
     check("an answer with no form has nothing to accept", "no form waiting" in said, said)
 
 
+def _push(s) -> dict:
+    """The page's Push of the chapter, and the job it leaves."""
+    return s.enqueue("push", stem=STEM)
+
+
+def check_push_with_forms(s) -> None:
+    """The author, 2026-12-27, every form ruled and Push failing: "push
+    doesn't seem to work. And I checked the merge forms page, and there are
+    no forms to merge"."""
+    with _doc(s) as fake:
+        one, new_one, form_one = _formed(s, 1, " Push one.")
+        two, new_two, form_two = _formed(s, 2, " Push two.")
+        call("commentLgtm", thread=one)
+        job = _push(s)
+        check("Push with a form still to rule changes nothing, says how many, "
+              "and links Merge forms",
+              job["state"] == "done" and job.get("held") and job.get("link")
+              and "1 change you have not decided on" in job["message"]
+              and new_one not in text_of(s) and _state(s, form_one) == "written", job)
+        # The last one is ruled on Merge forms, which merges nothing itself.
+        audiobook_forms.decide(s.db, s.manuscript, form_two, "edit", new_two,
+                               text=new_two + " Mine.")
+        check("a ruling on Merge forms does not merge", new_one not in text_of(s))
+        job = _push(s)
+        view = call("comments", stem=STEM)
+        check("Push with every form ruled merges them and pushes",
+              job["state"] == "done" and not job.get("held")
+              and job["message"].startswith("merged 2 changes into ")
+              and new_one in text_of(s) and new_two + " Mine." in text_of(s)
+              and gdocs.forms_pending(s.db, s.manuscript["id"], FILE) is None
+              and gdocs.unchanged_since_push(s.db, s.manuscript, FILE), job)
+        check("the LGTM that was held has landed",
+              thread_of(view, one)["lgtm"]["state"] == "landed", thread_of(view, one))
+        check("and the cards show the merged words",
+              any(x["text"].endswith("Push two. Mine.") for x in sections(s)))
+        check("a second Push has nothing to do",
+              _push(s)["message"].startswith("nothing to push"))
+
+    with _doc(s):
+        # The incident: the form accepted, then a newer wording applied over
+        # the same paragraph by an inline edit. The newer words win.
+        thread, new, form = _formed(s, 3, " Older offer.")
+        other, new_other, form_other = _formed(s, 4, " Another.")
+        audiobook_forms.decide(s.db, s.manuscript, form, "accept", new)
+        para = paragraph(s, 3)
+        newest = new.replace(" Older offer.", " Applied words.")
+        FAKE.queue.append({"outcome": "form", "text": "Simpler.",
+                           "proposed": newest, "reason": "simpler"})
+        call("comment", stem=STEM, id=para["id"], text="Simpler.", thread=thread)
+        item = thread_of(call("comments", stem=STEM), thread)["items"][-1]
+        with mock.patch.object(s, "edit", side_effect=LookupError("moved")):
+            try:
+                call("commentApply", comment=item["id"])
+            except LookupError:
+                pass
+        check("an inline edit that was not made leaves the form waiting",
+              thread_of(call("comments", stem=STEM), thread)["formWaiting"])
+        call("commentApply", comment=item["id"])
+        view = thread_of(call("comments", stem=STEM), thread)
+        check("an applied edit takes the paragraph's older form out of the way",
+              newest in text_of(s) and _state(s, form) == "withdrawn"
+              and view["formWaiting"] is False, (view, _state(s, form)))
+        check("and leaves the other paragraph's form waiting",
+              _state(s, form_other) == "written")
+        audiobook_forms.decide(s.db, s.manuscript, form_other, "accept", new_other)
+        job = _push(s)
+        check("the file then merges and pushes, with the applied words",
+              job["message"].startswith("merged 1 change into ")
+              and newest in text_of(s) and new_other in text_of(s)
+              and "Older offer." not in text_of(s)
+              and gdocs.unchanged_since_push(s.db, s.manuscript, FILE), job)
+
+    with _doc(s):
+        # The served page: Push waits for the merge on Merge forms' queue.
+        thread, new, form = _formed(s, 5, " Queued.")
+        audiobook_forms.decide(s.db, s.manuscript, form, "accept", new)
+        s.inline = False
+        real_db = s._thread_db
+        s._thread_db = lambda: api.open_db(WS)
+        job = {"stem": STEM, "kind": "push", "state": "running"}
+        try:
+            said = s._job_push(job)
+        finally:
+            s.inline = True
+            s._thread_db = real_db
+        check("on the page Push returns when the queue's merge has landed",
+              said.startswith("merged 1 change into ") and new in text_of(s)
+              and _state(s, form) != "written", said)
+
+
 def check_dismiss_column_added(s) -> None:
     """A database made before the column gains it, keeping its rows."""
     import sqlite3
@@ -1141,6 +1232,7 @@ def main() -> None:
         check_dismiss(s)
         check_dismiss_keeps_what_was_done(s)
         check_lgtm(s)
+        check_push_with_forms(s)
         check_dismiss_column_added(s)
     finally:
         audiobook._SESSIONS.clear()

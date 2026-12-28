@@ -2688,6 +2688,14 @@ unless the author asks: the page's agent does.
   stops (the form was reworded in the Doc, the file and its tab conflict,
   the server went down), the thread is shown again with the reason and a
   link to Merge forms. Method: `commentLgtm` (`{thread}`).
+- *An inline edit over a waiting form* (2026-12-27): the applied words win.
+  The paragraph's own comment form is marked overtaken
+  (`doc_threads.metadata.superseded_at`) and the next push or merge of the
+  file takes it out of the tab.
+- *Push with forms in the tab* (2026-12-27): when every form of the file is
+  ruled, **Push** merges them and pushes; when one still needs a ruling it
+  says how many and links Merge forms. The push after a saved edit never
+  merges.
 - *Engine*: `[engines] comment_engine` in `authorlm/config.toml` (global;
   default `claude-headless`, the subscription) and `[engines]
   comment_model` (default: that engine's own model). On a billed engine

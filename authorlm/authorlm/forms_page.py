@@ -70,6 +70,8 @@ from .normalize import clamp, normalize_markdown
 from .revisions import EMBED_LINE, strip_embed_lines
 
 RULING_KEY = "page_ruling"
+# When the author put other words over the form's paragraph (`supersede`).
+SUPERSEDED_KEY = "superseded_at"
 # The producers whose forms are ruled and merged here: outside callers
 # (`revise stage`), filter passes on the Doc road (`filter push`) and
 # lenses (`lens push`). Every file with an open form from any of them is
@@ -122,6 +124,63 @@ def _meta(thread: dict) -> dict:
 def ruling_of(thread: dict) -> dict | None:
     """The page's held ruling on a thread: {verdict, text, seen, at}."""
     return _meta(thread).get(RULING_KEY)
+
+
+def supersede(db: Database, manuscript: dict, file: str, old: str,
+              origin: str) -> list[str]:
+    """The author put other words over the paragraph `old`: `origin`'s open
+    forms that replace that same text can never land beside them (a merge
+    stops on the paragraph), so they are marked as overtaken. Local only;
+    `retire_superseded` takes them out of the tab. Returns their ids."""
+    out = []
+    for t in open_threads(db, manuscript, file).get(file, []):
+        meta = _meta(t)
+        if (t["origin_type"] == api.EXTERNAL_ORIGIN and t["origin"] == origin
+                and (t.get("proposed_old") or "").strip() == old.strip()
+                and not meta.get(SUPERSEDED_KEY)):
+            meta[SUPERSEDED_KEY] = now_iso()
+            db.update("doc_threads", t["id"], {"metadata": json.dumps(meta)})
+            out.append(t["id"])
+    return out
+
+
+def unsupersede(db: Database, ids: list[str]) -> None:
+    """Take the mark back: the edit that overtook these forms was not made."""
+    for i in ids:
+        meta = _meta(dict(db.one("SELECT * FROM doc_threads WHERE id = ?", (i,))))
+        meta.pop(SUPERSEDED_KEY, None)
+        db.update("doc_threads", i, {"metadata": json.dumps(meta)})
+
+
+def is_superseded(thread: dict) -> bool:
+    return bool(_meta(thread).get(SUPERSEDED_KEY))
+
+
+def retire_superseded(db: Database, manuscript: dict, file: str,
+                      services) -> int:
+    """Take the file's overtaken forms out of its tab, form and record
+    together, keeping the old text there (the push brings the author's
+    words). `services()` gives the two Google services, and is not called
+    when there is none. Returns how many went."""
+    groups: dict[str, list[str]] = {}
+    for t in open_threads(db, manuscript, file).get(file, []):
+        if is_superseded(t):
+            groups.setdefault(t["origin"], []).append(t["id"])
+    if not groups:
+        return 0
+    service, docs_service = services()
+    return sum(len(api.withdraw_revisions(db, manuscript, file, origin, service,
+                                          docs_service, ids=ids))
+               for origin, ids in groups.items())
+
+
+def waiting(db: Database, manuscript: dict, file: str) -> dict[str, int]:
+    """How the file's open forms stand, from the records alone: `ruled`,
+    `undecided`, and `others` (forms not ruled on this page)."""
+    threads = open_threads(db, manuscript, file).get(file, [])
+    ruled = sum(1 for t in threads if ruling_of(t))
+    return {"ruled": ruled, "undecided": len(threads) - ruled,
+            "others": sum(_other_forms(db, manuscript, file).values())}
 
 
 def _other_forms(db: Database, manuscript: dict, file: str) -> dict[str, int]:
@@ -677,6 +736,7 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
     undecided, changed, strip, stale, pull, resolve) and is None when it did. A
     conflict also carries `diff`, the two sides of `doc diff`."""
     rel = file
+    retire_superseded(db, manuscript, rel, lambda: (service, docs_service))
     threads = open_threads(db, manuscript, rel).get(rel, [])
     links = gdocs.doc_status(db, manuscript)
     tab = (links.get(rel) or {}).get("tab_id") if isinstance(
