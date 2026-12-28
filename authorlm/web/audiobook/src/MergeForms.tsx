@@ -331,9 +331,12 @@ function FileCard({ g, merging, queued, onDecide, onAcceptAll, onLand, onSettle 
   // As on the Dev edit page: a ruled form moves to Decided, where its
   // status shows and Undo or a new ruling sends it back. A form the tab
   // no longer holds goes under Invalid: it takes no ruling here. A file
-  // changed on both sides opens on Conflicts.
+  // changed on both sides opens on Conflicts, and one whose forms are all
+  // ruled on Decided: an empty To rule read as "nothing to merge". The view
+  // is not kept across a reload: it follows what the file needs next.
   const conflict = g.state === "conflict";
-  const [view, setView] = useState<"open" | "decided" | "invalid" | "conflicts">(conflict ? "conflicts" : "open");
+  const [view, setView] = useState<"open" | "decided" | "invalid" | "conflicts">(conflict ? "conflicts"
+    : g.forms.some(f => f.found && !f.ruling) || !g.forms.some(f => f.found && f.ruling) ? "open" : "decided");
   const decided = g.forms.filter(f => f.found && f.ruling);
   const open = g.forms.filter(f => f.found && !f.ruling);
   const invalid = g.forms.filter(f => !f.found);
@@ -371,7 +374,7 @@ function FileCard({ g, merging, queued, onDecide, onAcceptAll, onLand, onSettle 
       </div>
       {view === "conflicts" && <ConflictPanel g={g} merging={merging} queued={queued} onLand={onLand} onSettle={onSettle} />}
       {view !== "conflicts" && (view === "open" ? open : view === "decided" ? decided : invalid).map(f => <FormCard key={f.id} f={f} onDecide={onDecide} />)}
-      {view === "open" && open.length === 0 && <div className="muted">{decided.length ? "Every form in this tab is ruled. Check them under Decided, then Merge." : "Nothing here to rule: every form is under Invalid."}</div>}
+      {view === "open" && open.length === 0 && <div className="muted">{decided.length ? "Every form in this tab is ruled, and none is merged yet. Check them under Decided, then press Merge this tab." : "Nothing here to rule: every form is under Invalid."}</div>}
       {view === "decided" && decided.length === 0 && <div className="muted">Nothing ruled yet in this tab.</div>}
       {view === "invalid" && invalid.length === 0 && <div className="muted">Every form is still in the tab.</div>}
     </section>

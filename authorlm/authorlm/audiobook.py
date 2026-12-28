@@ -620,7 +620,10 @@ class Session:
         """`authorlm doc push <chapter file>` from the page: each file of
         the chapter to its tab, never opening a consent browser ('doc
         auth' is the one doorway). The stamp push_doc leaves is what the
-        "pushed <when>" line shows next."""
+        "pushed <when>" line shows next. A file whose forms are all ruled
+        is merged, which pushes it; one with a form still to rule is left
+        alone and named (the author, 2026-12-27, with every form ruled:
+        "push doesn't seem to work ... there are no forms to merge")."""
         from . import gdocs
 
         _chapter, names = self._chapter_files(job["stem"])
@@ -630,7 +633,13 @@ class Session:
         urls: list[str] = []
         held = 0
         sent: list[str] = []
+        said: list[str] = []
         for i, name in enumerate(names):
+            line = self._push_forms(db, name, job)
+            if line is not None:
+                said.append(line)
+                self._set(job, done=i + 1)
+                continue
             if gdocs.unchanged_since_push(db, self.manuscript, name):
                 self._set(job, done=i + 1)
                 continue
@@ -651,11 +660,55 @@ class Session:
             held += len(result.get("held") or [])
             self._set(job, done=i + 1)
         if not sent:
-            return "nothing to push: the Doc has every file as it is"
+            return " · ".join(said) or ("nothing to push: the Doc has every "
+                                        "file as it is")
         self.doc = {**self.doc, "state": "pushed from the page",
                     "detail": urls[-1] if urls else ""}
         return (f"pushed {', '.join(sent)} to the Doc"
-                + (f" · {held} paragraph(s) held under open comments" if held else ""))
+                + (f" · {held} paragraph(s) held under open comments" if held else "")
+                + "".join(f" · {line}" for line in said))
+
+    def _push_forms(self, db: Any, name: str, job: dict) -> str | None:
+        """Push's answer for a file with forms in its tab, or None when it
+        has none and pushes as it is. The merge runs on Merge forms' own
+        queue, so it never crosses one started there."""
+        from . import forms_page
+
+        forms_page.retire_superseded(db, self.manuscript, name,
+                                     lambda: self._doc_services()[1:])
+        wait = forms_page.waiting(db, self.manuscript, name)
+        if not any(wait.values()):
+            return None
+        if wait["undecided"] or wait["others"]:
+            return self._hold(name, "forms", _forms_message(name, wait), job)
+        self._set(job, message=f"merging {_changes(wait['ruled'])} into {name}")
+        if self.inline:
+            config, service, docs_service = self._doc_services()
+            result = forms_page.merge(db, self.manuscript, name, service,
+                                      docs_service, config)
+        else:
+            ended = threading.Event()
+            box: list[dict] = []
+            forms_page.enqueue(
+                (self.workspace, self.manuscript["name"]), name,
+                forms_page.merge_call(self),
+                after=lambda r: (box.append(r), ended.set()))
+            ended.wait()
+            result = box[0]
+        if result.get("stopped") == "none":     # merged elsewhere meanwhile
+            return None
+        landed = not result.get("stopped")
+        if landed:      # the cards show the merged words
+            self.enqueue("refresh", stem=job["stem"])
+        if not landed or not result.get("pushed"):
+            why = "; ".join([result.get("message") or "the merge did not finish",
+                             *(result.get("warnings") or [])[-1:]])
+            return self._hold(name, "forms", f"did not push {name}: {why}", job)
+        self._clear_hold(name)
+        self.doc = {**self.doc, "state": "pushed from the page",
+                    "detail": result.get("url") or ""}
+        n = sum(result.get(k) or 0 for k in ("accepted", "modified", "declined"))
+        return f"merged {_changes(n)} into {name} and pushed it"
 
     def _doc_services(self) -> tuple[dict, Any, Any]:
         """The config and the two Google services, never opening a
@@ -725,16 +778,19 @@ class Session:
         forms not yet merged, is left alone and named, with the Merge
         forms page to settle it. Asked per tab the cheap way first
         (gdocs.doc_side_state). `checkSecs` and `secs` on the job are how
-        long the check and the whole job took."""
-        from . import gdocs
+        long the check and the whole job took. Ruled forms are not merged
+        here: a save is not the author's word to merge, Push is."""
+        from . import forms_page, gdocs
 
         started = time.monotonic()
         name = job["file"]
         db = self._thread_db()
         try:
-            origin = gdocs.forms_pending(db, self.manuscript["id"], name)
-            if origin:
-                return self._hold(name, "forms", _forms_message(name), job)
+            forms_page.retire_superseded(db, self.manuscript, name,
+                                         lambda: self._doc_services()[1:])
+            wait = forms_page.waiting(db, self.manuscript, name)
+            if any(wait.values()):
+                return self._hold(name, "forms", _forms_message(name, wait), job)
             _config, service, docs_service = self._doc_services()
             self._set(job, message=f"checking {name}'s tab")
             side = gdocs.doc_side_state(db, self.manuscript, name, service,
@@ -796,9 +852,21 @@ def _moved_message(name: str) -> str:
             "versions on the Merge forms page.")
 
 
-def _forms_message(name: str) -> str:
-    return (f"did not push {name}: its tab has forms waiting. Merge the "
-            "forms first on the Merge forms page, then push.")
+def _changes(n: int) -> str:
+    return f"{n} change{'' if n == 1 else 's'}"
+
+
+def _forms_message(name: str, wait: dict[str, int]) -> str:
+    """Why a file with forms in its tab did not go up, and what to press."""
+    if wait["undecided"]:
+        return (f"did not push {name}: its tab has {_changes(wait['undecided'])} "
+                "you have not decided on. Decide on the Merge forms page, then "
+                "press Push.")
+    if wait["others"]:
+        return (f"did not push {name}: its tab has forms waiting that the "
+                "Merge forms page does not rule. Settle them first, then push.")
+    return (f"did not push {name} yet: {_changes(wait['ruled'])} you decided on "
+            "will merge when you press Push.")
 
 
 def pull_summary(pulled: list[str], matched: list[str], ahead: list[str],
