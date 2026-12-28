@@ -57,7 +57,9 @@ rest by read request), the chapter, the paragraph and the thread so far.
 
 **LGTM** (`lgtm`): the answer shows the proposed wording, so the author can
 accept it there. The form is ruled accepted as Merge forms would (`decide`,
-on the wording the thread shows), the thread is hidden, and the file's
+on the newest wording the thread shows: a later answer's rewrite of the same
+paragraph, which could not be a second form while the first was open, is
+ruled as that form's edit), the thread is hidden, and the file's
 merge joins that page's queue. What became of it is kept on the comment's
 row (`detail.lgtm`): `merging`; `held` when another form of the file has no
 ruling yet, since a merge lands every form in the tab, so this one lands
@@ -729,6 +731,21 @@ def _show_again(db: Database, rows: list[dict]) -> None:
             r["dismissed_at"] = None
 
 
+def _newer_wording(rows: list[dict], row: dict) -> str:
+    """The last rewrite of the paragraph `row`'s form replaces that a later
+    answer in the thread proposed and could not stage; "" when the form's
+    own wording is the newest."""
+    was = loads(row["detail"], {}).get("was")
+    newest = ""
+    for later in rows[[r["id"] for r in rows].index(row["id"]) + 1:]:
+        detail = loads(later["detail"], {})
+        if (later["outcome"] == "form" and detail.get("proposed")
+                and detail.get("was") == was
+                and not (detail.get("form") or {}).get("staged")):
+            newest = detail["proposed"]
+    return newest
+
+
 def lgtm(s, db: Database, thread_id: str) -> dict:
     """Accept the thread's form and close the thread at once (owner,
     2026-12-27: "a button in addition to dismiss, say LGTM, which accepts
@@ -745,8 +762,8 @@ def lgtm(s, db: Database, thread_id: str) -> dict:
     if not waiting:
         raise ValueError("this thread has no form waiting; it was already "
                          "settled on the Merge forms page")
-    for _row, form in waiting:
-        if (forms_page.ruling_of(form) or {}).get("verdict") not in (None, "accept"):
+    for row, form in waiting:
+        if not loads(row["detail"], {}).get("lgtm") and (forms_page.ruling_of(form) or {}).get("verdict") not in (None, "accept"):
             raise ValueError("you already ruled on this form on the Merge forms "
                              "page; merge it there, or take that ruling back first")
     at = _dismissed(rows) or now_iso()
@@ -755,7 +772,11 @@ def lgtm(s, db: Database, thread_id: str) -> dict:
             # Accepted on Merge forms: that ruling stands. One an earlier
             # LGTM left when its merge stopped is made again.
             again = bool(loads(row["detail"], {}).get("lgtm"))
-            if again or not forms_page.ruling_of(form):
+            newer = _newer_wording(rows, row)
+            if newer:
+                forms_page.decide(db, s.manuscript, form["id"], "edit",
+                                  form.get("proposed_new") or "", text=newer)
+            elif again or not forms_page.ruling_of(form):
                 forms_page.decide(db, s.manuscript, form["id"], "accept",
                                   form.get("proposed_new") or "")
             _set_lgtm(db, row, "merging")

@@ -739,6 +739,25 @@ def check_lgtm(s) -> None:
               == ["landed", "landed"] and view["merging"] == 0, view)
 
     with _doc(s):
+        # The author asks for another wording: a paragraph takes one open
+        # form, so the second rewrite is shown in the thread and not staged.
+        thread, new, form = _formed(s, 1, " Older wording.")
+        para = paragraph(s, 1)
+        newest = new.replace(" Older wording.", " Newest wording.[^9]")
+        FAKE.queue.append({"outcome": "form", "text": "Simpler.",
+                           "proposed": newest, "reason": "simpler"})
+        call("comment", stem=STEM, id=para["id"], text="Simpler.", thread=thread)
+        view = thread_of(call("comments", stem=STEM), thread)
+        check("a second wording cannot be a second form",
+              view["items"][-1]["proposed"] == newest
+              and not view["items"][-1]["formStaged"], view["items"][-1])
+        call("commentLgtm", thread=thread)
+        view = thread_of(call("comments", stem=STEM), thread)
+        check("LGTM lands the newest wording in the thread, not the older form's",
+              newest in text_of(s) and "Older wording." not in text_of(s)
+              and view["lgtm"]["state"] == "landed", (view["lgtm"], text_of(s)))
+
+    with _doc(s):
         thread, new, form = _formed(s, 4, " Lgtm four.")
         # Reworded in the Doc since: what the thread shows is not what waits.
         s.db.update("doc_threads", form, {"proposed_new": new + " Older."})
@@ -819,7 +838,7 @@ def check_lgtm(s) -> None:
               thread_of(view, thread)["lgtm"]["state"] == "landed"
               and new in text_of(s), thread_of(view, thread))
 
-    para = paragraph(s, 6)
+    para = paragraph(s, 5)
     FAKE.queue.append({"outcome": "answer", "text": "Words only."})
     out = call("comment", stem=STEM, id=para["id"], text="Why?")
     try:
