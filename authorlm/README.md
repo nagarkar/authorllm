@@ -200,7 +200,12 @@ outstanding questions.
 | `export pdf [--print-ready]` | Export a PDF; confidential review notice, footer, and watermark are on by default, while `--print-ready` omits all three |
 | `export <fmt> … --upload [--as-doc] [--drive-id ID]` | Also put the written file on Google Drive (the manuscript's folder); re-exporting replaces the same Drive file in place. `--as-doc` converts a DOCX to a Google Doc; `--drive-id` adopts a file already on Drive |
 | `export teleprompter --file F` | The passages the author reads on camera (clips marked `voice: author`) as a large-type `_exports/<stem>.teleprompter.docx` and `.txt`, labelled Intro / Outro |
+| `export preflight [--chapters …]` | Checks on the book before it is published (`preflight.py`): builds the ebook of the selection and reports each check as `ok`, `problem`, or `not checked` (exit 1 on any problem). No model call. See [Before publishing](#before-publishing-preflight-and-service-exports) |
+| `export graphics [--chapters …]` | Zip for a designer (`service_exports.py`): cover + every printed picture at stored size, with `contents.md` / `contents.docx`, written under `_exports/` |
+| `export proofread [--chapters …]` | Proofreading Word copy + style sheet under `_exports/` (Times New Roman 12, double-spaced by default; `--format` / `--publishing-format` / `--watermark` apply). Style sheet is `_exports/style-sheet.md` when the author wrote one, else measured from the text |
 | `audio init/export/check` | The audiobook (docs/audiobook-pipeline-design.md): seed `_audio/audiobook.toml` and `cast.md` once; compile `audiobook.json` and `chapters/*.json` for the audiostation app (only what changed is rewritten; section ids hash text, voice and pronunciations so a change regenerates exactly what it touched); the readiness report from sources to generated state |
+| `audio serve [--port 8792] [--no-open]` | Local review page (default port 8792): chapters, narration, pronunciation workbench, Merge, Filters, Boards, and for a comic series the Strips editor (`/api/comic`) |
+| `comic list/new/draft/review/pick/render/check/publish` | Comic strips (docs/comic-strips-design.md): same dispatch as the Strips editor. `new "<title>" <exchange.txt>`; `draft`/`review`/`check`/`publish` take a stem; `pick <stem> <n>`; `render <stem> <panel>` (1-based). Balloons and PNG export are page-only; `publish` defaults to a dry-run plan (`--live` opens the site PR) |
 | `audio voices/audition/cast set` | Free voice discovery with preview clips into an audition gallery (`--library` for the shared library); paid auditions on the book's own words (`--file F --paragraphs N-M`; states the cost, and `--live` spends it); write one row of `cast.md` |
 | `audio dictionary push [--dry-run \| --live]` | Shows the plan from `pronunciations.md` to the ElevenLabs dictionary named in `audiobook.toml`; `--live` applies it, append-only with replacement |
 | `audio say <term> [--say S,S] [--cast K] [--dictionary] [--settle] [--dry-run \| --live]` | The fast pronunciation loop from the terminal: the word's own sentence, in the voice that says it, with each respelling substituted inline as the alias rule would (no push); states the cost, and `--live` renders and plays the clips; `--settle --live` writes the row |
@@ -709,6 +714,47 @@ grep -l 'wu-3f0c9a12e4b7' ~/.claude/projects/-Users-you-repos-authorllm/*.jsonl
 It is silent when the transcript has been deleted or the work was done
 from the bare CLI. That is the whole technique, and the stamp does not
 replace it.
+
+## Before publishing (preflight and service exports)
+
+`authorlm export preflight -m <manuscript> [--chapters …]` is the
+standardised checklist before a build is handed over as final: Doc match,
+tags/math, notes, ebook build warnings, epubcheck, leftover editor marks,
+identity, contents coverage, and spelling pairs. States are `ok`,
+`problem`, or `not checked` (never treat skipped as pass). Judgment work
+(facts, references, a human proofread) stays separate.
+
+For outside services, same selection flags as other exports, both write
+into `_exports/` (also listed on the Files page):
+
+- `export graphics` — `<title> - graphics.zip` for a designer (originals,
+  not the ebook's shrunk copies).
+- `export proofread` — `<title> - proofreading copy.docx` plus
+  `<title> - style sheet.docx`. Author notes in `_exports/style-sheet.md`
+  become the style sheet alone when that file exists (the tool never
+  writes that notes file).
+
+Neither verb calls a model. Deep agent protocol:
+`.claude/skills/authorlm/SKILL.md` (Publication identity section).
+
+## Comic strips
+
+A comic series is a manuscript with `series.toml` at its root (plus
+usually `illustration_cast.md`). Each strip is one `NNN-slug.md` Doc tab:
+exchange → drafted takes and an independent review → pick → panel art
+via `illus` → balloons lettered in the Strips editor → export PNGs →
+publish as a PR into `[publish].site_repo` (never merges).
+
+Open the editor with `authorlm audio serve`, pick the series (listed
+beside audio manuscripts), and work under Strips
+(`#<manuscript>/comic[:<stem>]`). Layout and hidden panels live in
+`_illustrations/<stem>.comic.json` and never enter the Doc. Word-free art;
+rewriting dialogue does not need a re-render. CLI mirrors the API for
+agents and terminals (`authorlm comic …`); lettering and flattened export
+images still need the page.
+
+Design and pitfalls: [docs/comic-strips-design.md](docs/comic-strips-design.md).
+Tests: `python3 tests/test_comic.py`.
 
 ## Data
 
