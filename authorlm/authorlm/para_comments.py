@@ -717,9 +717,14 @@ LGTM_CUT_OFF = ("the server stopped before the merge finished. The form is "
                 "still accepted: press LGTM again to merge it")
 
 
-def _set_lgtm(db: Database, row: dict, state: str, why: str = "") -> None:
+def _set_lgtm(db: Database, row: dict, state: str, why: str = "",
+              ruled: str = "") -> None:
+    """`ruled` is when LGTM made the form's ruling, which tells it from one
+    the author made on Merge forms since."""
     detail = loads(row["detail"], {})
-    detail["lgtm"] = {"state": state, "why": plain_words(why), "owner": OWNER}
+    ruled = ruled or (detail.get("lgtm") or {}).get("ruled") or ""
+    detail["lgtm"] = {"state": state, "why": plain_words(why), "owner": OWNER,
+                      "ruled": ruled}
     row["detail"] = json.dumps(detail, ensure_ascii=False)
     db.update("paragraph_comments", row["id"], {"detail": row["detail"]})
 
@@ -762,24 +767,37 @@ def lgtm(s, db: Database, thread_id: str) -> dict:
     if not waiting:
         raise ValueError("this thread has no form waiting; it was already "
                          "settled on the Merge forms page")
+    own: dict[str, bool] = {}
     for row, form in waiting:
-        if not loads(row["detail"], {}).get("lgtm") and (forms_page.ruling_of(form) or {}).get("verdict") not in (None, "accept"):
+        held = forms_page.ruling_of(form)
+        mark = loads(row["detail"], {}).get("lgtm") or {}
+        # One an earlier LGTM left when its merge stopped is made again;
+        # one made on Merge forms stands.
+        own[form["id"]] = not held or held.get("at") == mark.get("ruled")
+        if "\n" in _newer_wording(rows, row):
+            raise ValueError("the newest wording has line breaks, which would "
+                             "split the paragraph; put it in with Edit on the "
+                             "Merge forms page")
+        if held and not own[form["id"]] and held.get("verdict") != "accept":
             raise ValueError("you already ruled on this form on the Merge forms "
                              "page; merge it there, or take that ruling back first")
     at = _dismissed(rows) or now_iso()
     with db.transaction():
         for row, form in waiting:
-            # Accepted on Merge forms: that ruling stands. One an earlier
-            # LGTM left when its merge stopped is made again.
-            again = bool(loads(row["detail"], {}).get("lgtm"))
             newer = _newer_wording(rows, row)
-            if newer:
-                forms_page.decide(db, s.manuscript, form["id"], "edit",
-                                  form.get("proposed_new") or "", text=newer)
-            elif again or not forms_page.ruling_of(form):
-                forms_page.decide(db, s.manuscript, form["id"], "accept",
-                                  form.get("proposed_new") or "")
-            _set_lgtm(db, row, "merging")
+            ruled = ""
+            if own[form["id"]]:
+                forms_page.decide(
+                    db, s.manuscript, form["id"], "edit" if newer else "accept",
+                    form.get("proposed_new") or "", text=newer or None)
+                ruled = forms_page.ruling_of(dict(db.one(
+                    "SELECT * FROM doc_threads WHERE id = ?",
+                    (form["id"],))))["at"]
+            elif newer:
+                raise ValueError("you already accepted this form on the Merge "
+                                 "forms page, and a newer wording came after; "
+                                 "take that ruling back first, or merge it there")
+            _set_lgtm(db, row, "merging", ruled=ruled)
         for r in rows:
             db.update("paragraph_comments", r["id"], {"dismissed_at": at})
     for file in dict.fromkeys(form["file"] for _row, form in waiting):
