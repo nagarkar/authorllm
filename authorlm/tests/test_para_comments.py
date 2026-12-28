@@ -778,6 +778,12 @@ def check_lgtm(s) -> None:
               and audiobook_forms.ruling_of(dict(s.db.one(
                   "SELECT * FROM doc_threads WHERE id = ?", (form,))))["verdict"]
               == "decline", said)
+        audiobook_forms.decide(s.db, s.manuscript, form, "accept", new + " As the tab reads.")
+        call("commentLgtm", thread=thread)
+        check("and one accepted there keeps the wording it was accepted on",
+              audiobook_forms.ruling_of(dict(s.db.one(
+                  "SELECT * FROM doc_threads WHERE id = ?", (form,))))["seen"]
+              == new + " As the tab reads.")
         audiobook_forms.decide(s.db, s.manuscript, form, "clear", None)
         # The server went down between the LGTM and the end of its merge.
         row = dict(s.db.one("SELECT * FROM paragraph_comments WHERE thread_id = ?",

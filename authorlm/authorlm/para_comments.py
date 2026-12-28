@@ -752,7 +752,10 @@ def lgtm(s, db: Database, thread_id: str) -> dict:
     at = _dismissed(rows) or now_iso()
     with db.transaction():
         for row, form in waiting:
-            if not forms_page.ruling_of(form):      # accepted there: keep it
+            # Accepted on Merge forms: that ruling stands. One an earlier
+            # LGTM left when its merge stopped is made again.
+            again = bool(loads(row["detail"], {}).get("lgtm"))
+            if again or not forms_page.ruling_of(form):
                 forms_page.decide(db, s.manuscript, form["id"], "accept",
                                   form.get("proposed_new") or "")
             _set_lgtm(db, row, "merging")
