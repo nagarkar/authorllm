@@ -2680,7 +2680,8 @@ unless the author asks: the page's agent does.
   threads out, and a dismissed thread takes no reply until restored.
   Methods: `commentDismiss`, `commentRestore` (`{thread}`).
 - *LGTM* (2026-12-27): a thread whose form still waits also has **✓ LGTM**.
-  It accepts the form on the wording the thread shows, closes the thread
+  It accepts the newest wording the thread shows (a later answer's rewrite
+  lands as the open form's edit), closes the thread
   and queues the file's merge on Merge forms' own queue. A merge lands
   every ruled form of the file, so while another form there has no ruling
   the accepted one is held and lands with the last of them. When the merge
