@@ -862,6 +862,12 @@ Drive the Doc-road failure scenarios (test_doc_road_failures.py) against the LIV
 
 The one way to run the whole test suite.
 
+## `tests.test_after_wrapup`
+
+`authorlm/tests/test_after_wrapup.py`
+
+`workflow_page._after_wrapup`: place accepted wrap-up items into the construction text, or name them unplaced.
+
 ## `tests.test_alias_canonical_conflict`
 
 `authorlm/tests/test_alias_canonical_conflict.py`
@@ -951,6 +957,12 @@ Beat-by-beat repetition: the drafter is shown what earlier essays already say ab
 `authorlm/tests/test_boards.py`
 
 Merge boards (`boards.py`, `/api/boards`): an essay beside one or two past versions of it, coloured by the topics the versions share.
+
+## `tests.test_boards_reap`
+
+`authorlm/tests/test_boards_reap.py`
+
+`boards._reap`: a match left `running` by a dead server is failed.
 
 ## `tests.test_book_changes`
 
@@ -1113,6 +1125,12 @@ Doc-road verbs from the 2026-10-17 tool harvest (session 220066de): `doc diff`, 
 `authorlm/tests/test_document_identity.py`
 
 A document's identity is its `dc-` id; its relpath is a display name with history (docs.py). These tests enforce the owner's ruling that a chapter can be renamed cheaply: every record keyed by the file's name follows it, whether the rename is the `doc rename` verb or a rename in Finder or Obsidian that the next collect detects.
+
+## `tests.test_docx_field_runs`
+
+`authorlm/tests/test_docx_field_runs.py`
+
+`docx_style._field_runs` / `running_header_paragraph`: the PAGE field OOXML that publishing headers embed.
 
 ## `tests.test_drive_doc_gone`
 
@@ -1431,6 +1449,12 @@ The lens library: a lens promoted from one book is seen, listed and run on anoth
 `authorlm/tests/test_lint_checks.py`
 
 Individual `lint.check_*` helpers encode ratified style laws that `write propose` can refuse as errors.
+
+## `tests.test_lint_meta_helpers`
+
+`authorlm/tests/test_lint_meta_helpers.py`
+
+Lint-page meta helpers: Doc sync metadata, toc.toml read, owner-only gate.
 
 ## `tests.test_lint_page`
 
@@ -1875,6 +1899,12 @@ The [Signature: uri] tag: plain text in the files, a signature block (image, aut
 `authorlm/tests/test_split_tabbed_export.py`
 
 `gdocs.split_tabbed_export` cuts a whole-master markdown export into per-tab bodies.
+
+## `tests.test_stale_ahead`
+
+`authorlm/tests/test_stale_ahead.py`
+
+`workflow_page._stale_ahead`: why a finished draft ahead must not be adopted.
 
 ## `tests.test_stale_suggestions`
 
