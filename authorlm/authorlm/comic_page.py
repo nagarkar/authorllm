@@ -1421,7 +1421,9 @@ def _words_per_panel(data: dict) -> list[int]:
 def _short_parts(manuscript: dict, stem: str) -> dict:
     """What a Short is made from, checked: the export's frames, the strip,
     each panel's least time, the site target, and `made_from` (frames plus
-    sound), which names the video."""
+    sound), which names the video. The frame bytes are taken here: a later
+    export that overwrites the same paths must not change a Short already
+    being made (or the id it will record)."""
     root = _root(manuscript)
     series = comic.load_series(root)
     shots = comic_youtube.frames(root, stem, "short")
@@ -1434,13 +1436,16 @@ def _short_parts(manuscript: dict, stem: str) -> dict:
     if len(words) != len(shots):
         raise ValueError("export the strip again: its Short frames do not match its panels")
     tgt = _site_target(manuscript, stem)
-    made_from = comic_youtube.export_id(shots) + comic_voices.sound_id(root, series, data, tgt["number"], stem)
+    shot_bytes = comic_youtube.frame_bytes(shots)
+    made_from = (comic_youtube.export_id_of(shot_bytes)
+                 + comic_voices.sound_id(root, series, data, tgt["number"], stem))
     if comic_voices.sound_mode(series) in ("voices+music", "voices"):
         missing = comic_voices.missing_voices(root, series, data)
         if missing:
             raise LookupError(f"pick a voice for {', '.join(missing)} in the Voices card first")
-    return {"root": root, "series": series, "shots": shots, "data": data, "tgt": tgt,
-            "made_from": made_from, "seconds": [comic_youtube.seconds_for(w) for w in words]}
+    return {"root": root, "series": series, "shots": shots, "shot_bytes": shot_bytes,
+            "data": data, "tgt": tgt, "made_from": made_from,
+            "seconds": [comic_youtube.seconds_for(w) for w in words]}
 
 
 PREVIEW_DIR = "comic/previews"   # under _audio/: one video per strip, the newest
@@ -1453,7 +1458,9 @@ def _preview_path(root: Path, stem: str, made_from: str) -> Path:
 def _make_short(k: dict, stem: str) -> tuple[Path, dict]:
     """The Short's video, made once per `made_from` and kept, so the preview
     the owner watched is the file that is uploaded. Older previews of the
-    strip are removed."""
+    strip are removed. Frames come from `shot_bytes` (taken with
+    `made_from`), not from the live export paths — voicing takes long enough
+    that a second Export can overwrite those files before ffmpeg runs."""
     out = _preview_path(k["root"], stem, k["made_from"])
     info = out.with_suffix(".json")
     if not (out.exists() and info.exists()):
@@ -1461,9 +1468,16 @@ def _make_short(k: dict, stem: str) -> tuple[Path, dict]:
         for old in out.parent.glob(f"{stem}-*"):
             old.unlink()
         with tempfile.TemporaryDirectory(prefix="comic-short-") as folder:
+            frozen = Path(folder) / "frames"
+            frozen.mkdir()
+            shots = []
+            for i, blob in enumerate(k["shot_bytes"]):
+                dest = frozen / f"{i + 1}.png"
+                dest.write_bytes(blob)
+                shots.append(dest)
             sound, held, what = comic_voices.soundtrack(k["root"], k["series"], k["data"], k["tgt"]["number"],
                                                         k["seconds"], Path(folder), stem)
-            comic_youtube.make_video(k["shots"], held, out, sound)
+            comic_youtube.make_video(shots, held, out, sound)
         info.write_text(json.dumps({"seconds": round(sum(held), 1), "sound": what}), encoding="utf-8")
     return out, json.loads(info.read_text(encoding="utf-8"))
 

@@ -47,8 +47,9 @@ def check(label: str, cond: bool, detail: object = "") -> None:
     PASSED += 1
 
 
-def png(w: int = 4, h: int = 4) -> bytes:
-    raw = b"".join(b"\x00" + b"\xff\xff\xff" * w for _ in range(h))
+def png(w: int = 4, h: int = 4, rgb: tuple[int, int, int] = (255, 255, 255)) -> bytes:
+    pixel = bytes(rgb)
+    raw = b"".join(b"\x00" + pixel * w for _ in range(h))
 
     def chunk(t: bytes, d: bytes) -> bytes:
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
@@ -1185,6 +1186,78 @@ def emphasis_and_breaks_letter_but_are_not_spoken(root: Path) -> None:
         check("a balloon is voiced in plain words", said and said[0][1] == "He is risen indeed.", said)
 
 
+def short_keeps_the_export_it_started_from(root: Path) -> None:
+    """A re-export while the Short is being voiced must not bake the new
+    frames into a video named for the earlier export."""
+    from authorlm import comic_voices, comic_youtube
+
+    ws, db, manuscript, ms, site = _series(root, "short-race")
+    with (ms / comic.SERIES_FILE).open("a", encoding="utf-8") as fh:
+        fh.write('\n[youtube]\nsound = "silent"\n')
+    comic_page.ENGINE_FACTORY = lambda: FakeEngine([TAKES])
+    comic_page.RENDER = fake_render
+    try:
+        stem = _call(ws, "newStrip", title="Race", exchange=EXCHANGE)["stem"]
+        _call(ws, "draft", stem=stem)
+        _call(ws, "pickTake", stem=stem, take=1)
+        for i in range(4):
+            _call(ws, "render", stem=stem, panel=i, count=1)
+        site.mkdir(exist_ok=True)
+        subprocess.run(["git", "init", "-q", "-b", "main"], cwd=site, check=True)
+        red = "data:image/png;base64," + base64.b64encode(png(10, 18, (220, 20, 20))).decode()
+        blue = "data:image/png;base64," + base64.b64encode(png(10, 18, (20, 20, 220))).decode()
+        flat = "data:image/png;base64," + base64.b64encode(png(8, 4)).decode()
+        _call(ws, "export", stem=stem, images={"row": flat, "stack": flat, "panels": [flat] * 4,
+                                               "short": [red] * 4, "post": [flat] * 4})
+        k = comic_page._short_parts(manuscript, stem)
+        started = list(k["shot_bytes"])
+        check("the Short takes the export's bytes with its made_from id",
+              len(started) == 4 and comic_youtube.export_id_of(started) == k["made_from"][:16])
+        _call(ws, "export", stem=stem, images={"row": flat, "stack": flat, "panels": [flat] * 4,
+                                               "short": [blue] * 4, "post": [flat] * 4})
+        check("a second export overwrites the live Short frame files",
+              comic_youtube.frame_bytes(comic_youtube.frames(ms, stem, "short")) != started)
+        seen: list[bytes] = []
+        real_sound = comic_voices.soundtrack
+        real_make = comic_youtube.make_video
+
+        def sound_then_overwrite(*args, **kwargs):
+            # Stand in for a long ElevenLabs turn: the author exports again
+            # while voicing is still running.
+            for p in comic_youtube.frames(ms, stem, "short"):
+                p.write_bytes(png(10, 18, (20, 20, 220)))
+            return real_sound(*args, **kwargs)
+
+        def capture(images, seconds, out, sound=None):
+            seen.extend(Path(p).read_bytes() for p in images)
+            return real_make(images, seconds, out, sound)
+
+        comic_voices.soundtrack = sound_then_overwrite
+        comic_youtube.make_video = capture
+        try:
+            path, info = comic_page._make_short(k, stem)
+        finally:
+            comic_voices.soundtrack = real_sound
+            comic_youtube.make_video = real_make
+        check("the Short is baked from the click-time frames, not the later export",
+              seen == started and path.exists() and info["sound"] == "silent",
+              (len(seen), path.name, info))
+        if __import__("shutil").which("ffmpeg"):
+            # Centre pixel of frame 0 (edges are the white pad from make_video).
+            raw = subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", str(path), "-vframes", "1",
+                 "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                capture_output=True, check=True).stdout
+            # 1080x1920 rgb24; centre ≈ (540, 960).
+            at = (960 * 1080 + 540) * 3
+            r, g, b = raw[at:at + 3]
+            check("the finished video's first frame is still the earlier (red) export",
+                  r > 180 and g < 80 and b < 80, (r, g, b))
+    finally:
+        comic_page.ENGINE_FACTORY = None
+        comic_page.RENDER = None
+
+
 def main() -> None:
     root = Path(tempfile.mkdtemp(prefix="comic-"))
     for fn in (emphasis_and_breaks_letter_but_are_not_spoken, lines_parse_every_kind, series_defaults_and_cast,
@@ -1196,6 +1269,7 @@ def main() -> None:
                alt_text_reads_like_a_description, every_image_render_is_traced, a_flush_refreshes_the_days_spend,
                a_new_line_keeps_its_box_on_an_unplaced_panel,
                summaries_are_written_with_their_content,
+               short_keeps_the_export_it_started_from,
                server_routes_api_comic):
         print(f"{fn.__name__}:")
         fn(root)
