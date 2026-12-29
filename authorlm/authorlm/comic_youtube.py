@@ -69,12 +69,23 @@ def frames(root: Path, stem: str, kind: str) -> list[Path]:
     return sorted(found, key=lambda p: int(p.stem.rsplit("-", 1)[1]))
 
 
-def export_id(paths: list[Path]) -> str:
-    """Which export a set of images is: a hash of their bytes."""
+def frame_bytes(paths: list[Path]) -> list[bytes]:
+    """Each frame's bytes, read once. A Short that starts from these keeps
+    them even when a later export overwrites the same paths on disk."""
+    return [p.read_bytes() for p in paths]
+
+
+def export_id_of(blobs: list[bytes]) -> str:
+    """Which export a set of image bytes is: a hash of those bytes."""
     h = hashlib.sha1()
-    for p in paths:
-        h.update(p.read_bytes())
+    for b in blobs:
+        h.update(b)
     return h.hexdigest()[:16]
+
+
+def export_id(paths: list[Path]) -> str:
+    """Which export a set of images is: a hash of their bytes on disk now."""
+    return export_id_of(frame_bytes(paths))
 
 
 def seconds_for(words: int) -> float:
