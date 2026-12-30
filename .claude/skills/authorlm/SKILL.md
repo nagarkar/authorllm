@@ -3262,11 +3262,15 @@ run the CLI via Bash:
 - outside revisions:
   `authorlm revise stage <file> --origin NAME < revisions.json` (a JSON list of
   {old, new, note} for a replacement, {old: "", new, note, after} for an added
-  paragraph) puts them in the tab as pending forms and prints what was staged
+  paragraph, {old, cut: true, note} to propose taking text out) puts them in the tab as pending forms and prints what was staged
   and what failed, with reasons; after the author rules in the tab,
   `authorlm revise resolve <file> --origin NAME` lands them (accepted /
   modified / declined, plus warnings). `--json` on either prints the result
   as JSON.
+  - **A cut** shows as the old text struck, beside the words "✂ cut". The
+    author accepts it on the Merge forms page (untouched in the tab it is
+    open; its green half emptied, it is declined). Accepting it takes the
+    text out, and the line when nothing else is left on it.
   - **Place an addition by words, never by number.** `after` is some words of
     the paragraph the addition follows, enough to be in exactly one paragraph
     (a failure names the paragraphs it matched; quote more). `anchor_paragraph`

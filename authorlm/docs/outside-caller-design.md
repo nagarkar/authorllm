@@ -163,6 +163,11 @@ Each revision is `{"old", "new", "note", "after", "anchor_paragraph"}`.
 - **Replacement** (`old` non-empty): that exact text, inside one
   paragraph of the file. `anchor_paragraph` names the paragraph;
   omitted, the text must occur in exactly one.
+- **Cut** (`old`, `"cut": true`, no `new`): the old text is proposed for
+  removal. An emptied green half declines, so the form carries
+  `form_grammar.CUT_MARK` there; on accepting, the text goes, and its line
+  when only a number, bullet or heading marks are left. It lands only when
+  no other caller's forms are in the tab.
 - **Addition** (`old == ""`): a paragraph of its own after the
   paragraph containing `after` (words found in exactly one paragraph;
   `anchor_paragraph` picks among several, or names the paragraph by

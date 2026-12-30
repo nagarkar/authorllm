@@ -57,6 +57,47 @@ def _unstrike(old: str) -> str:
     return _STRIKE_AT_BREAK.sub(r"\1", old)
 
 
+# The green half of a proposed CUT. An emptied green half declines, so a cut
+# needs words of its own; accepting it takes them out with the old text
+# (`take_out_cuts`). It is never left in a file.
+CUT_MARK = "\u2702 cut"
+_CUT = re.compile(r"(?P<before>[ \t]*)(?P<em>[*_]{0,3})" + CUT_MARK
+                  + r"(?P=em)(?P<after>[ \t]*)(?P<next>.?)")
+_BARE_LINE = re.compile(r"[ \t]*(?:#{1,6}|[-*+]|\d+[.)])?[ \t*_]*")
+
+
+def _joined(m: re.Match) -> str:
+    """What stands where a cut stood inside a line: one space when it had
+    one on both sides, none before punctuation or a closing mark."""
+    space = m["before"] and m["after"] and m["next"] not in ".,;:!?*_"
+    return (" " if space else "" if m["next"] in ".,;:!?*_"
+            else m["before"]) + m["next"]
+
+
+def take_out_cuts(text: str) -> str:
+    """`text` with every accepted cut's mark gone. A line left with only its
+    list number, bullet or heading marks goes too, and a paragraph left
+    empty goes with its blank line."""
+    if CUT_MARK not in text:
+        return text
+    out: list[str] = []
+    for line in text.split("\n"):
+        if CUT_MARK not in line:
+            if not (line == "" and out and out[-1] == "\0"):
+                out.append(line)
+            continue
+        rest = _CUT.sub(_joined, line)      # with the emphasis it empties
+        if _BARE_LINE.fullmatch(rest):
+            # The blank line after it goes only when one stands before it:
+            # an item cut from the middle of a list keeps the list whole.
+            if not out or out[-1] == "":
+                out.append("\0")
+            continue
+        out.append(rest.rstrip())
+    final = "\n".join(line for line in out if line != "\0")
+    return final.rstrip("\n") + "\n" if text.endswith("\n") else final
+
+
 _RESERVED_MARKERS = ("<<", ">>", "{{", "}}")
 
 

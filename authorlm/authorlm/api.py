@@ -6775,6 +6775,9 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
       paragraph's own line, so on a file that has text the addition goes
       after paragraph 1 or later.
     - `new` is one paragraph on one line, free of the reserved markers.
+    - `cut: true` with `old` and no `new`: a CUT. It shows as the old
+      text struck beside `form_grammar.CUT_MARK`; accepting it takes the
+      old text out, with its line when nothing else is left on it.
     - `note` is the one-line why, kept on the thread.
 
     `origin` is the caller's name ("ytlm"). The threads are
@@ -6899,13 +6902,23 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
         anchor = rev.get("anchor_paragraph")
         after = rev.get("after")
         why = None
+        cut = rev.get("cut") is True
+        if form_grammar.CUT_MARK in old + new + (text if cut else ""):
+            why = (f"the file or the revision holds the words "
+                   f"'{form_grammar.CUT_MARK}', which mark a cut")
+        elif cut and (new or not old.strip() or strip):
+            why = ("a cut names the old text and gives no new text"
+                   if not strip else "a comic strip takes no cut: a form may "
+                   "change only the words of a line")
+        elif cut:
+            new = form_grammar.CUT_MARK
         try:
             form_grammar.assert_no_pending_markers(old, new)
         except ValueError as err:
-            why = str(err)
+            why = why or str(err)
         if why is None and not new.strip():
-            why = ("new text is empty — a deletion cannot be shown as a "
-                   "revision")
+            why = ("new text is empty — to propose taking the old text "
+                   "out, give \"cut\": true")
         if why is None and "\n" in new:
             why = ("new text spans lines — one paragraph, on one line, "
                    "per revision")
@@ -6994,6 +7007,8 @@ def stage_revisions(db: Database, manuscript: dict, file: str,
         meta.update(kind="replace" if old else "insert",
                     anchor_paragraph=anchor, anchor_heading=heading,
                     original_new=new, origin=origin, index=index)
+        if cut:
+            meta["cut"] = True
         if strip:
             from . import comic
             meta["strip"] = comic.line_identity(
@@ -7183,7 +7198,7 @@ def foreign_records(db: Database, manuscript_id: str, rel: str,
 
     own = {t["id"] for t in threads}
     return [dict(r) for r in db.all(
-        "SELECT id, origin_type, proposed_old, proposed_new, metadata "
+        "SELECT id, origin_type, proposed_old, proposed_new, metadata, state "
         "FROM doc_threads WHERE manuscript_id = ? AND file = ? AND state IN "
         f"({','.join('?' * len(gdocs.FORM_RECORD_STATES))}) "
         "ORDER BY created_at, id",
@@ -7413,6 +7428,11 @@ def resolve_revisions(db: Database, manuscript: dict, file: str,
     they folded it into other prose and it cannot be located), else
     None.
 
+    A cut (`stage_revisions`) that is accepted leaves the text with the
+    line it empties. While another caller's forms are in the tab nothing
+    lands for a caller with a cut out: those forms keep the tab from being
+    rebuilt, and settling in place would leave the cut's mark in it.
+
     `rulings` (thread id → text) are rulings made somewhere other than the
     tab (the Merge forms page): before anything is read for landing, each
     named form's green half is taken as that text, exactly as if the
@@ -7483,6 +7503,12 @@ def resolve_revisions(db: Database, manuscript: dict, file: str,
     inserts = [t for t in written if not t["proposed_old"]]
     foreign = foreign_records(db, mid, rel, written)
     marked, known = fetched["marked"], None
+    cuts = any(meta_of(t).get("cut") for t in written)
+    if cuts and any(r["state"] == "written" for r in foreign):
+        result["warnings"].append(
+            f"'{rel}' has another caller's forms out beside a proposed cut; "
+            f"settle those first, then resolve again. Nothing was landed.")
+        return result
     if rulings:
         try:
             marked, known = rule_forms_in_marked(marked, written, rulings,
@@ -7512,6 +7538,8 @@ def resolve_revisions(db: Database, manuscript: dict, file: str,
     except ValueError as err:
         result["warnings"].append(str(err))
         return result
+    # The record is matched against the text with the cut marks in it.
+    landing = form_grammar.take_out_cuts(final) if cuts else final
 
     # Snapshot whatever is on disk before it is overwritten (ambient:
     # an uncollected local edit predates this verb and is the author's).
@@ -7541,7 +7569,7 @@ def resolve_revisions(db: Database, manuscript: dict, file: str,
                              origin_type=EXTERNAL_ORIGIN,
                              evidence_type=EXTERNAL_EVIDENCE,
                              final_text=final, threads=replaces)
-    gdocs._write_resolved_text(path, Path(manuscript["path"]), final)
+    gdocs._write_resolved_text(path, Path(manuscript["path"]), landing)
     # NO episode: landing staged revisions is not work toward whatever
     # goal the author happens to have open (filter-pass design §1.8).
     with contextlib.redirect_stdout(io.StringIO()):
@@ -7595,8 +7623,11 @@ def resolve_revisions(db: Database, manuscript: dict, file: str,
         result["tab_still_marked"] = False
         return result
     try:
-        faults = gdocs.settle_forms_in_tab(db, manuscript, rel, outcomes,
-                                           docs_service)
+        # In place, an accepted cut would leave its mark as text; its form
+        # stays in the tab until the push that takes it out.
+        faults = (["a cut is taken out by a push only"] if cuts else
+                  gdocs.settle_forms_in_tab(db, manuscript, rel, outcomes,
+                                            docs_service))
     except Exception as err:                            # noqa: BLE001
         faults = [str(err)]
     if others:

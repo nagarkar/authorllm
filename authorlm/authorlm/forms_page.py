@@ -826,7 +826,13 @@ def merge(db: Database, manuscript: dict, file: str, service, docs_service,
         key = ((api.LENS_ORIGIN, "lens") if t["origin_type"] == api.LENS_ORIGIN
                else (t["origin_type"], t["origin"]))
         by_origin.setdefault(key, []).append(t)
-    for (producer, origin), group in by_origin.items():
+
+    def has_cut(entry) -> bool:
+        return any((loads(t.get("metadata"), {}) or {}).get("cut")
+                   for t in entry[1])
+    # A cut lands only once no other caller's form is in the tab, so a
+    # caller with one out goes last (`api.resolve_revisions`).
+    for (producer, origin), group in sorted(by_origin.items(), key=has_cut):
         rulings = {t["id"]: _landing_text(ruling_of(t)) for t in group
                    if t["id"] in pairs}
         if producer == api.FILTER_ORIGIN:
