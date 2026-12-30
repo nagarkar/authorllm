@@ -4729,6 +4729,12 @@ def cmd_revise(args):
                                            rulings=rulings)
     except (LookupError, ValueError) as err:
         sys.exit(f"error: {err}")
+    if args.json:
+        if args.action == "stage":
+            result["failed"] = [{"revision": revision, "reason": reason}
+                                for revision, reason in result["failed"]]
+        print(_json.dumps(result, ensure_ascii=False))
+        return
     if args.action == "stage":
         print(f"{result['file']}: {len(result['written'])} staged, "
               f"{len(result['failed'])} failed (origin {result['origin']}).")
@@ -9128,6 +9134,58 @@ def _doc_road_verb(db, manuscript: dict, args) -> None:
                      "the base into a draft."))
 
 
+def _doc_read(db, manuscript: dict, args) -> None:
+    """`doc read <file>`: one tab as it stands in the Doc, as JSON, for a
+    tool that reaches AuthorLM through its command line
+    (docs/outside-caller-design.md §3). It is `gdocs.read_manuscript`'s
+    entry for the file, plus `versions`: the collected versions in which
+    the file's text changed, oldest first. `--at N` prints the file's text
+    at version N instead, with no Google call. Writes nothing."""
+    import json as _json
+
+    from . import docs as _docs
+    from . import gdocs
+
+    if not args.name:
+        sys.exit("error: no file named. authorlm doc read <file>")
+    try:
+        rel = api._resolve_relpath(manuscript, args.name)
+    except LookupError as err:
+        sys.exit(f"error: {err}")
+    if args.at is not None:
+        version = _revisions.version_by_number(db, manuscript["id"], args.at)
+        text = (_revisions._version_text(db, version["id"], rel)
+                if version else None)
+        if text is None:
+            sys.exit(f"error: version {args.at} holds no {rel}. authorlm "
+                     f"doc read {rel} lists the versions that do")
+        print(_json.dumps({"file": rel, "version": args.at, "text": text},
+                          ensure_ascii=False))
+        return
+    config = _load_config(args)
+    try:
+        report = gdocs.read_manuscript(
+            db, manuscript,
+            gdocs.get_service(config, args.workspace, interactive=False),
+            gdocs.get_docs_service(config, args.workspace,
+                                   interactive=False))
+    except ValueError as err:
+        sys.exit(f"error: {err}")
+    versions, last = [], None
+    # Under every name the file has carried, so a rename loses no version.
+    history = {number: digest
+               for name in _docs.names_of(db, manuscript["id"], rel)
+               for number, digest in _revisions.file_history(
+                   db, manuscript["id"], name)}
+    for number, digest in sorted(history.items()):
+        if digest != last:
+            versions.append(number)
+        last = digest
+    print(_json.dumps({"file": rel, **report["files"][rel],
+                       "comments_error": report["comments_error"],
+                       "versions": versions}, ensure_ascii=False))
+
+
 def _print_toc_pairs(pairs: dict, limit: int = 10) -> None:
     """The (file, parent) pairs one side has and the other lacks, at
     most `limit` per side."""
@@ -9455,6 +9513,10 @@ def _cmd_doc(args):
 
     if args.action in ("diff", "merge", "resolve-comments"):
         _doc_road_verb(db, manuscript, args)
+        return
+
+    if args.action == "read":
+        _doc_read(db, manuscript, args)
         return
 
     if args.action in ("push", "pull"):
@@ -9790,10 +9852,28 @@ def _cmd_doc(args):
         sys.exit(f"usage: doc {args.action} <name>")
     try:
         if args.action == "add":
+            text = None
+            if args.stdin:
+                text = _stdin_text()
+                if not (text or "").lstrip().startswith("# "):
+                    sys.exit("error: doc add --stdin reads the whole file, "
+                             "its first line a '# ' heading. authorlm doc "
+                             f"add {args.name} --stdin < file.md")
+                if args.title:
+                    sys.exit("error: --title names a scaffold's heading; "
+                             "with --stdin the text carries its own")
             path = docs.add_doc(manuscript, args.name, title=args.title,
-                                after=getattr(args, "doc_after", None))
+                                after=getattr(args, "doc_after", None),
+                                text=text)
+            if text is not None:
+                # Kept as a version at once: what a caller wrote is what
+                # its later comparisons start from (`doc read --at`).
+                with contextlib.redirect_stdout(io.StringIO()):
+                    api.collect(db, manuscript, _load_config(args),
+                                source="doc-add")
             print(f"Created {path.relative_to(manuscript['path'])} "
-                  + ui.dim("(scaffold only — the writing is yours)"))
+                  + ui.dim("(scaffold only — the writing is yours)"
+                           if text is None else "(text from stdin)"))
             hint = docs.about_the_book_hint(args.name)
             if hint:
                 print(ui.yellow(hint))
@@ -11915,6 +11995,10 @@ def build_parser() -> argparse.ArgumentParser:
                "  doc pull                    pull every tab\n"
                "  doc bind <doc-id-or-url>    adopt an existing master Doc "
                "(fresh workspace); then doc pull fills the folder\n"
+               "  doc add guest.md --stdin < guest.md   a new chapter with "
+               "its text\n"
+               "  doc read becker.md          the tab as it stands in the "
+               "Doc, as JSON (writes nothing); --at 12: the text at v12\n"
                "  doc diff becker.md          base→Doc and base→local diffs "
                "and the three-way state (writes nothing)\n"
                "  doc merge becker.md         three-way merge into "
@@ -11932,7 +12016,7 @@ def build_parser() -> argparse.ArgumentParser:
                                       "bind", "create-manuscript", "threads",
                                       "propose", "decide", "diff", "merge",
                                       "resolve-comments", "share",
-                                      "access"])
+                                      "access", "read"])
     p.add_argument("name", nargs="?", help="file name (add) or name fragment "
                                            "(retire/revive/push/pull/diff/"
                                            "merge); bind: the Doc id or URL; "
@@ -11976,6 +12060,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "access: check that this reader is a commenter")
     p.add_argument("--json", action="store_true",
                    help="share, access: print the sharing report as JSON")
+    p.add_argument("--stdin", action="store_true",
+                   help="add: the new file's whole text, heading included, "
+                        "on stdin")
+    p.add_argument("--at", type=int, metavar="N",
+                   help="read: the file's text at collected version N")
     p.add_argument("--no-comments", action="store_true",
                    help="pull: skip harvesting open Doc comments (default: "
                         "ingest new ones and leave them open as margin "
@@ -12671,7 +12760,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--id", dest="ids", action="append", metavar="ID",
                    help="withdraw: only this record (repeatable)")
     p.add_argument("--json", action="store_true",
-                   help="reconcile: the report as JSON")
+                   help="stage, resolve, reconcile: the result as JSON")
     p.set_defaults(func=cmd_revise)
 
     p = sub.add_parser(

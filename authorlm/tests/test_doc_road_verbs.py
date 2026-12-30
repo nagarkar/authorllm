@@ -296,6 +296,66 @@ def revise_verbs(root: Path) -> None:
     check("--origin is required", code != 0, err)
 
 
+def caller_verbs(root: Path) -> None:
+    """The road of a tool that has only the command line: a new file with
+    its text, the tab as JSON, an older text, and JSON from `revise`."""
+    print("C2. doc add --stdin, doc read, revise --json:")
+    ws, db, manuscript, ms, fake = _fixture(root, "caller-ws", OUTSIDE)
+    w = ["--workspace", str(ws)]
+    text = "# Guest\n\n## At a glance\n\nNine in the morning.\n"
+    code, out, err = _run([*w, "doc", "add", "guest", "--stdin"], stdin=text)
+    check("doc add --stdin writes the text as given",
+          code == 0 and (ms / "guest.md").read_text() == text, out + err)
+    code, out, err = _run([*w, "doc", "add", "guest", "--stdin"], stdin=text)
+    check("a second doc add of the name leaves the file alone",
+          code == 1 and "already exists" in err
+          and (ms / "guest.md").read_text() == text, err)
+    code, out, err = _run([*w, "doc", "add", "other", "--stdin"],
+                          stdin="no heading")
+    check("text with no heading writes nothing",
+          code == 1 and "error:" in err and not (ms / "other.md").exists(),
+          err)
+    fake.edit("tab-2", "Alpha stays as it is.", "Alpha, edited in the Doc.")
+    before = (ms / "solo.md").read_text()
+    with _google(fake):
+        code, out, err = _run([*w, "doc", "read", "solo.md"])
+    got = json.loads(out)
+    check("doc read prints the tab's text and state, and writes nothing",
+          code == 0 and "Alpha, edited in the Doc." in got["settled"]
+          and got["state"] == "changed" and got["forms"] == []
+          and (ms / "solo.md").read_text() == before, out + err)
+    check("doc read lists the versions in which the text changed",
+          got["versions"] == [1], out)
+    code, out, err = _run([*w, "doc", "read", "solo.md", "--at", "1"])
+    check("doc read --at prints that version's text",
+          code == 0 and json.loads(out)["text"] == OUTSIDE, out + err)
+    code, out, err = _run([*w, "doc", "read", "solo.md", "--at", "99"])
+    check("doc read --at an unknown version is an error",
+          code == 1 and "error:" in err, err)
+    with _google(fake):
+        code, out, err = _run(
+            [*w, "revise", "stage", "solo.md", "--origin", "c", "--json"],
+            stdin=json.dumps([
+                {"old": "Beta is to be replaced.", "new": "Beta, new.",
+                 "note": "n"},
+                {"old": "Nowhere.", "new": "x", "note": "n"}]))
+    got = json.loads(out)
+    check("revise stage --json gives the written and the failed",
+          code == 0 and len(got["written"]) == 1
+          and got["failed"][0]["revision"]["old"] == "Nowhere."
+          and got["failed"][0]["reason"], out + err)
+    fake.edit("tab-2", "{{Beta, new.}}", "{{Beta, mine.}}")
+    with _google(fake):
+        code, out, err = _run([*w, "revise", "resolve", "solo.md",
+                               "--origin", "c", "--json"])
+    got = json.loads(out)
+    check("revise resolve --json gives the verdicts; the Doc edit is kept",
+          code == 0 and got["modified"] == 1
+          and "Beta, mine." in (ms / "solo.md").read_text()
+          and "Alpha, edited in the Doc." in (ms / "solo.md").read_text(),
+          out + err)
+
+
 # ------------------------------------------------------------------ D
 
 
@@ -1764,6 +1824,7 @@ def main_test() -> None:
         doc_diff(root)
         doc_merge(root)
         revise_verbs(root)
+        caller_verbs(root)
         footnote_from_json(root)
         resolve_comments(root)
         divergence(root)

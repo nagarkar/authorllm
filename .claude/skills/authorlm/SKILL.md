@@ -3252,6 +3252,10 @@ run the CLI via Bash:
   divergent paragraph; when Google's export joined two paragraphs with a hard
   line break (an illustration tag directly above a `[^XX]:` definition), it says
   where to add the blank line in the Doc.
+- read: `authorlm doc read <file>` prints one tab as it stands in the Doc as
+  JSON (text, open forms, comments, state, and the versions its text changed
+  in); `--at N` prints its text at version N. It writes nothing. It is for
+  other tools; for the author use `doc diff`.
 - diff: `authorlm doc diff <file>` prints base→Doc and base→local unified diffs
   and the three-way state (unchanged / local_ahead / doc_ahead / conflict).
   Read-only; run it before any merge or pull on a contested file.
@@ -3261,7 +3265,8 @@ run the CLI via Bash:
   paragraph) puts them in the tab as pending forms and prints what was staged
   and what failed, with reasons; after the author rules in the tab,
   `authorlm revise resolve <file> --origin NAME` lands them (accepted /
-  modified / declined, plus warnings).
+  modified / declined, plus warnings). `--json` on either prints the result
+  as JSON.
   - **Place an addition by words, never by number.** `after` is some words of
     the paragraph the addition follows, enough to be in exactly one paragraph
     (a failure names the paragraphs it matched; quote more). `anchor_paragraph`
@@ -3371,7 +3376,7 @@ run the CLI via Bash:
   reader load, point them to that tab; never edit it.
 - state: `authorlm doc list -m <manuscript>` shows link/checkout status.
 - add: `authorlm doc add <name>` scaffolds a chapter file and registers
-  it in toc.toml. Only for files that are PART of the book: a synopsis,
+  it in toc.toml; with `--stdin` the file's whole text comes on stdin. Only for files that are PART of the book: a synopsis,
   pitch, market or audience notes, positioning, a style or perspective
   sheet, or a series charter is about the book, so propose a profile (or
   a style element for voice rules) and register it (see Profiles)

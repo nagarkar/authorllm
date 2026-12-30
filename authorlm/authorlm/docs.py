@@ -236,12 +236,14 @@ def about_the_book_hint(name: str) -> str | None:
 
 
 def add_doc(manuscript: dict, name: str, title: str | None = None,
-            after: str | None = None) -> Path:
+            after: str | None = None, text: str | None = None) -> Path:
     """Scaffold a new essay file and, when the manuscript has a toc.toml,
     register it there: after `after` (a listed file, or 'start' for the
     head), else at the end. Without the toc entry the next Doc push adds
     a tab that toc.toml does not list, and the pull reads that as a TOC
-    order conflict. An `after` that names no listed file writes nothing."""
+    order conflict. An `after` that names no listed file writes nothing.
+    `text` is the whole file, its heading included, in place of the
+    scaffold."""
     from .structure import TOC_FILENAME, _toc_chapters, insert_toc_entry
 
     root = Path(manuscript["path"])
@@ -266,7 +268,8 @@ def add_doc(manuscript: dict, name: str, title: str | None = None,
             raise LookupError(f"--after {after}: not a file in {TOC_FILENAME}")
         new_toc = outcome[0]
     heading = title or target.stem.replace("-", " ").replace("_", " ").strip()
-    target.write_text(f"# {heading}\n\n", encoding="utf-8")
+    target.write_text(f"# {heading}\n\n" if text is None
+                      else text.rstrip("\n") + "\n", encoding="utf-8")
     if new_toc is not None:
         toc_path.write_text(new_toc, encoding="utf-8")
     return target
