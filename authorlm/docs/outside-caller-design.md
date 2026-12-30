@@ -380,8 +380,12 @@ api.outside_callers(db, manuscript) -> [origin, ...]
 
 ## 7. Boundaries
 
-- No command-line verb and no MCP tool for staging or resolving. The
-  caller is a library caller.
+- No MCP tool for staging or resolving. A caller uses the library, or
+  the command line where the workspace is on another machine (podlm's
+  guest-episode briefs): `doc add <file> --stdin` for a new file with its
+  text, `doc read <file>` for `read_manuscript`'s entry of one file as
+  JSON (`--at N`: its text at a collected version), and
+  `revise stage|resolve <file> --origin NAME --json`.
 - No structure changes: splitting, merging and reordering tabs are not
   revisions.
 - No model call, and no belief learning from these verdicts beyond the
