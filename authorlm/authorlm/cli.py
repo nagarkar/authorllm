@@ -9172,13 +9172,20 @@ def _doc_read(db, manuscript: dict, args) -> None:
     except ValueError as err:
         sys.exit(f"error: {err}")
     versions, last = [], None
-    # Under every name the file has carried, so a rename loses no version.
-    history = {number: digest
-               for name in _docs.names_of(db, manuscript["id"], rel)
-               for number, digest in _revisions.file_history(
-                   db, manuscript["id"], name)}
-    for number, digest in sorted(history.items()):
-        if digest != last:
+    # Each version under the name the file had then, so a rename loses no
+    # version and another file's text under a reused name is not counted.
+    held: dict[int, dict[str, str]] = {}
+    for name in _docs.names_of(db, manuscript["id"], rel):
+        for number, digest in _revisions.file_history(
+                db, manuscript["id"], name):
+            held.setdefault(number, {})[name] = digest
+    for number in sorted(held):
+        recorded = _revisions.version_by_number(
+            db, manuscript["id"], number)["created_at"]
+        digest = next((held[number][name] for name in _docs.names_at(
+            db, manuscript["id"], rel, recorded) if name in held[number]),
+            None)
+        if digest not in (None, last):
             versions.append(number)
         last = digest
     print(_json.dumps({"file": rel, **report["files"][rel],

@@ -879,16 +879,17 @@ def marker_present(text: str) -> bool:
 def _version_text(db: Database, version_id: str | None,
                   file: str) -> str | None:
     """The text a version holds for the document now called `file`, under
-    whichever name it had when the version was recorded (`docs.names_of`,
-    current name first). None when there is no such version or it holds
+    whichever name it had when the version was recorded
+    (`docs.names_at`). None when there is no such version or it holds
     none of the document's names."""
     version = version_by_id(db, version_id)
     if not version:
         return None
-    from .docs import names_of
+    from .docs import names_at
 
     manifest = manifest_at(db, version["id"])
-    for name in names_of(db, version["manuscript_id"], file):
+    for name in names_at(db, version["manuscript_id"], file,
+                         version["created_at"]):
         if name in manifest:
             return text_of(db, manifest[name])
     return None

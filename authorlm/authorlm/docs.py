@@ -525,6 +525,33 @@ def names_of(db: Database, manuscript_id: str, relpath: str) -> list[str]:
     return names
 
 
+def names_at(db: Database, manuscript_id: str, relpath: str,
+             moment: str) -> list[str]:
+    """`names_of` for a version recorded at `moment` (an ISO time, as
+    `created_at`): only the names that were this document's then, the one
+    it had first. A name can pass from one document to another. It was the
+    document's that had taken it last by then, or, when none had yet, the
+    first to take it after: a new file's version is recorded a moment
+    before its document is."""
+    own = _row_named(db, manuscript_id, relpath)
+    if own is None:
+        return [relpath]
+    took: dict[str, list[tuple[str, str]]] = {}
+    for row in _document_rows(db, manuscript_id):
+        for e in _history(row):
+            if e.get("to") is None or moment < e["to"]:
+                took.setdefault(e["relpath"], []).append(
+                    (e["from"], row["id"]))
+    mine = []
+    for name in names_of(db, manuscript_id, relpath):
+        before = [t for t in took.get(name, []) if t[0] <= moment]
+        holder = (max(before) if before
+                  else min(took.get(name, []), default=None))
+        if holder and holder[1] == own["id"]:
+            mine.append((not before, holder[0], name))
+    return [name for *_, name in sorted(mine)]
+
+
 def snapshot_text(db: Database, manuscript_id: str, files: dict[str, str],
                   relpath: str) -> str | None:
     """The text of the document now called `relpath` in an old snapshot
