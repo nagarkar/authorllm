@@ -357,9 +357,52 @@ def cut_forms(root: Path) -> None:
     check("a heading and a last line can be cut",
           take(f"A.\n\n## **{mark}**\n\nB.\n\n{mark}\n") == "A.\n\nB.\n",
           repr(take(f"A.\n\n## **{mark}**\n\nB.\n\n{mark}\n")))
+    for line, want in ((f"A **{mark}** b.", "A b."), (f"A *{mark}*.", "A."),
+                       (f"**Bold {mark}** b.", "**Bold** b."),
+                       (f"**{mark} bold** b.", "**bold** b."),
+                       (f"**Label:** {mark} rest ...", "**Label:** rest ..."),
+                       (f"{mark} Second.", "Second."),
+                       (f"First. {mark}", "First."),
+                       (f"1. {mark} Kept.", "1. Kept.")):
+        check(f"cut inside a line: {want}", take(line) == want,
+              repr(take(line)))
     check("a whole list can be cut",
           take(f"A.\n\n1. {mark}\n2. {mark}\n\nB.\n") == "A.\n\nB.\n",
           repr(take(f"A.\n\n1. {mark}\n2. {mark}\n\nB.\n")))
+
+
+def cut_beside_another_caller(root: Path) -> None:
+    """Merged from the page, a caller with a cut out lands last."""
+    from authorlm import form_grammar, forms_page
+    ws, db, manuscript, ms, fake = _fixture(root, "cut2-ws", OUTSIDE)
+    links = gdocs._mapping(db, manuscript)
+    links["gdocs"]["solo.md"].update(checked_out=False, pushed_hash=None)
+    gdocs._save_mapping(db, manuscript, links)
+    w = ["--workspace", str(ws), "revise"]
+    with _google(fake):
+        for who, rev in (("a", {"old": "Beta is to be replaced.",
+                                "cut": True}),
+                         ("b", {"old": "Gamma is to be reworded.",
+                                "new": "Fin."})):
+            code, out, err = _run([*w, "stage", "solo.md", "--origin", who],
+                                  stdin=json.dumps([{**rev, "note": "n"}]))
+            check(f"caller {who} stages one", "1 staged" in out, out + err)
+        for old, new in (("Beta is to be replaced.", form_grammar.CUT_MARK),
+                         ("Gamma is to be reworded.", "Fin.")):
+            forms_page.decide(db, manuscript, db.one(
+                "SELECT id FROM doc_threads WHERE proposed_old = ?",
+                (old,))["id"], "accept", new)
+        code, out, err = _run([*w, "resolve", "solo.md", "--origin", "a"])
+        check("a cut beside another caller's form lands nothing, and says so",
+              "settle those first" in out + err
+              and (ms / "solo.md").read_text() == OUTSIDE, out + err)
+        done = forms_page.merge(db, manuscript, "solo.md", fake, fake)
+    final = (ms / "solo.md").read_text()
+    check("merging the page lands both, the cut last",
+          done["stopped"] is None and "Beta" not in final
+          and "Fin." in final and form_grammar.CUT_MARK not in final
+          and form_grammar.CUT_MARK not in fake.tab_text("solo.md"),
+          str(done) + final)
 
 
 def _reused_name(root: Path) -> None:
@@ -1931,6 +1974,7 @@ def main_test() -> None:
         revise_verbs(root)
         caller_verbs(root)
         cut_forms(root)
+        cut_beside_another_caller(root)
         footnote_from_json(root)
         resolve_comments(root)
         divergence(root)

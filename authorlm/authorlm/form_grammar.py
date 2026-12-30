@@ -61,7 +61,17 @@ def _unstrike(old: str) -> str:
 # needs words of its own; accepting it takes them out with the old text
 # (`take_out_cuts`). It is never left in a file.
 CUT_MARK = "\u2702 cut"
+_CUT = re.compile(r"(?P<before>[ \t]*)(?P<em>[*_]{0,3})" + CUT_MARK
+                  + r"(?P=em)(?P<after>[ \t]*)(?P<next>.?)")
 _BARE_LINE = re.compile(r"[ \t]*(?:#{1,6}|[-*+]|\d+[.)])?[ \t*_]*")
+
+
+def _joined(m: re.Match) -> str:
+    """What stands where a cut stood inside a line: one space when it had
+    one on both sides, none before punctuation or a closing mark."""
+    space = m["before"] and m["after"] and m["next"] not in ".,;:!?*_"
+    return (" " if space else "" if m["next"] in ".,;:!?*_"
+            else m["before"]) + m["next"]
 
 
 def take_out_cuts(text: str) -> str:
@@ -76,16 +86,14 @@ def take_out_cuts(text: str) -> str:
             if not (line == "" and out and out[-1] == "\0"):
                 out.append(line)
             continue
-        rest = line.replace(CUT_MARK, "")
+        rest = _CUT.sub(_joined, line)      # with the emphasis it empties
         if _BARE_LINE.fullmatch(rest):
             # The blank line after it goes only when one stands before it:
             # an item cut from the middle of a list keeps the list whole.
             if not out or out[-1] == "":
                 out.append("\0")
             continue
-        lead = rest[:len(rest) - len(rest.lstrip())]
-        out.append(lead + re.sub(r"(?<=\S)[ \t]{2,}(?=\S)", " ",
-                                 rest.strip()))
+        out.append(rest.rstrip())
     final = "\n".join(line for line in out if line != "\0")
     return final.rstrip("\n") + "\n" if text.endswith("\n") else final
 

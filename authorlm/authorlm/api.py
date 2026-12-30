@@ -7198,7 +7198,7 @@ def foreign_records(db: Database, manuscript_id: str, rel: str,
 
     own = {t["id"] for t in threads}
     return [dict(r) for r in db.all(
-        "SELECT id, origin_type, proposed_old, proposed_new, metadata "
+        "SELECT id, origin_type, proposed_old, proposed_new, metadata, state "
         "FROM doc_threads WHERE manuscript_id = ? AND file = ? AND state IN "
         f"({','.join('?' * len(gdocs.FORM_RECORD_STATES))}) "
         "ORDER BY created_at, id",
@@ -7504,7 +7504,7 @@ def resolve_revisions(db: Database, manuscript: dict, file: str,
     foreign = foreign_records(db, mid, rel, written)
     marked, known = fetched["marked"], None
     cuts = any(meta_of(t).get("cut") for t in written)
-    if cuts and foreign:
+    if cuts and any(r["state"] == "written" for r in foreign):
         result["warnings"].append(
             f"'{rel}' has another caller's forms out beside a proposed cut; "
             f"settle those first, then resolve again. Nothing was landed.")
