@@ -296,6 +296,44 @@ def revise_verbs(root: Path) -> None:
     check("--origin is required", code != 0, err)
 
 
+def _reused_name(root: Path) -> None:
+    """A renamed file whose old name another file then takes: each keeps
+    its own versions and its own old text."""
+    ws, db, manuscript, _ms, fake = _fixture(root, "reused-ws", OUTSIDE)
+    w = ["--workspace", str(ws)]
+    mine, other = "# Mine\n\nMy file.\n", "# Other\n\nAnother file.\n"
+
+    def run(*words: str, stdin: str = "") -> str:
+        with _google(fake):
+            code, out, err = _run([*w, "doc", *words], stdin=stdin)
+        assert code == 0, f"{words}: {out}{err}"
+        return out
+
+    def newest() -> int:
+        return db.one("SELECT MAX(version_no) AS n FROM manuscript_versions "
+                      "WHERE manuscript_id = ?", (manuscript["id"],))["n"]
+
+    run("add", "one", "--stdin", stdin=mine)
+    added = newest()
+    run("rename", "one.md", "first.md")
+    run("add", "one", "--stdin", stdin=other)
+    both = newest()
+    check("a reused name adds no version to the renamed file",
+          json.loads(run("read", "first.md"))["versions"] == [added])
+    check("each version of it is its own text",
+          all(json.loads(run("read", "first.md", "--at", str(n)))["text"]
+              == mine for n in (added, both)))
+    run("rename", "one.md", "third.md")
+    run("rename", "first.md", "one.md")
+    check("an old version is read under the name the file had then",
+          json.loads(run("read", "one.md", "--at", str(both)))["text"] == mine
+          and json.loads(run("read", "third.md", "--at", str(both)))["text"]
+          == other)
+    check("and the versions stay apart when a name comes back",
+          json.loads(run("read", "one.md"))["versions"] == [added]
+          and json.loads(run("read", "third.md"))["versions"] == [both])
+
+
 def caller_verbs(root: Path) -> None:
     """The road of a tool that has only the command line: a new file with
     its text, the tab as JSON, an older text, and JSON from `revise`."""
@@ -329,6 +367,7 @@ def caller_verbs(root: Path) -> None:
     code, out, err = _run([*w, "doc", "read", "solo.md", "--at", "1"])
     check("doc read --at prints that version's text",
           code == 0 and json.loads(out)["text"] == OUTSIDE, out + err)
+    _reused_name(root)
     code, out, err = _run([*w, "doc", "read", "solo.md", "--at", "99"])
     check("doc read --at an unknown version is an error",
           code == 1 and "error:" in err, err)
