@@ -884,3 +884,20 @@ header:has(.sheet-backdrop){z-index:45}
 .comic-menu-kinds{display:flex;flex-wrap:wrap;gap:4px;padding:2px 8px 6px}
 .comic-menu-kinds button{all:unset;cursor:pointer;padding:3px 8px;border:1px solid var(--line);border-radius:999px;font-size:13px}
 .comic-menu-kinds button.on{background:var(--focus);color:#fff;border-color:var(--focus)}
+/* Merge forms on strip dialogue (stripForms.tsx). */
+.comic-forms-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+.comic-form-mark circle{fill:#e08a00}
+.comic-form-mark.ruled-accept circle,.comic-form-mark.ruled-edit circle{fill:#2e8b57}
+.comic-form-mark.ruled-decline circle{fill:#888}
+.comic-form-mark circle.ring{fill:none;stroke:#e08a00}
+
+.comic-proposal{display:grid;gap:4px;padding:2px 0 6px;margin-bottom:4px;border-bottom:1px solid var(--line);max-width:20rem}
+.comic-proposal-diff{margin:0 10px;font-size:14px;line-height:1.35;overflow-wrap:anywhere}
+.comic-proposal-diff .del{color:#d9534f}
+.comic-proposal-diff .add{color:#2e8b57;font-weight:600}
+.comic-proposal-edit{display:grid;gap:4px;padding:0 8px}
+.comic-proposal-edit textarea{font:inherit;font-size:16px;width:100%;box-sizing:border-box;padding:6px;border:1px solid var(--line);border-radius:6px;background:var(--ground);color:var(--ink)}
+.comic-menu-kinds button:disabled{opacity:.4;cursor:default}
+.comic-toolbar .btn[aria-pressed="true"]{border-color:#e08a00;color:#e08a00}
+.comic-proposal-msg{margin:0 8px;font-size:13px}
+.comic-proposal-edit .small{font-size:12px}
