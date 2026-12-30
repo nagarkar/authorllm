@@ -9187,7 +9187,7 @@ def _doc_read(db, manuscript: dict, args) -> None:
             None)
         if digest not in (None, last):
             versions.append(number)
-        last = digest
+            last = digest
     print(_json.dumps({"file": rel, **report["files"][rel],
                        "comments_error": report["comments_error"],
                        "versions": versions}, ensure_ascii=False))
