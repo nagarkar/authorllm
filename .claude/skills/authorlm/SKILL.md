@@ -3376,7 +3376,8 @@ run the CLI via Bash:
   reader load, point them to that tab; never edit it.
 - state: `authorlm doc list -m <manuscript>` shows link/checkout status.
 - add: `authorlm doc add <name>` scaffolds a chapter file and registers
-  it in toc.toml; with `--stdin` the file's whole text comes on stdin. Only for files that are PART of the book: a synopsis,
+  it in toc.toml; with `--stdin` the file's whole text comes on stdin.
+  Only for files that are PART of the book: a synopsis,
   pitch, market or audience notes, positioning, a style or perspective
   sheet, or a series charter is about the book, so propose a profile (or
   a style element for voice rules) and register it (see Profiles)
