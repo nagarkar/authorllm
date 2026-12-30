@@ -302,10 +302,13 @@ def caller_verbs(root: Path) -> None:
     print("C2. doc add --stdin, doc read, revise --json:")
     ws, db, manuscript, ms, fake = _fixture(root, "caller-ws", OUTSIDE)
     w = ["--workspace", str(ws)]
-    text = "# Guest\n\n## At a glance\n\nNine in the morning.\n"
+    text = "# Guest\n\n## At a glance\n\nNine in the morning.\n\n"
     code, out, err = _run([*w, "doc", "add", "guest", "--stdin"], stdin=text)
     check("doc add --stdin writes the text as given",
           code == 0 and (ms / "guest.md").read_text() == text, out + err)
+    code, out, err = _run([*w, "doc", "read", "guest", "--at", "2"])
+    check("doc add --stdin collects the trailing blank line",
+          code == 0 and json.loads(out)["text"] == text, out + err)
     code, out, err = _run([*w, "doc", "add", "guest", "--stdin"], stdin=text)
     check("a second doc add of the name leaves the file alone",
           code == 1 and "already exists" in err
@@ -354,6 +357,39 @@ def caller_verbs(root: Path) -> None:
           and "Beta, mine." in (ms / "solo.md").read_text()
           and "Alpha, edited in the Doc." in (ms / "solo.md").read_text(),
           out + err)
+
+
+def caller_read_after_rename(root: Path) -> None:
+    print("C3. doc read after name reuse:")
+    ws, db, manuscript, ms, fake = _fixture(
+        root, "caller-rename-ws", files={"guest.md": OUTSIDE})
+    w = ["--workspace", str(ws)]
+    links = gdocs._mapping(db, manuscript)
+    links["gdocs"]["solo.md"]["checked_out"] = False
+    gdocs._save_mapping(db, manuscript, links)
+    for old, new in (("solo", "archived"), ("guest", "solo")):
+        code, out, err = _run([*w, "doc", "rename", old, new])
+        check(f"rename {old} to {new}", code == 0, out + err)
+    fresh = "# Another Guest\n\nA new chapter with the old name."
+    code, out, err = _run([*w, "doc", "add", "guest", "--stdin"], stdin=fresh)
+    check("the former name can be reused", code == 0, out + err)
+    (ms / "solo.md").write_text(OUTSIDE + "\nThe chapter grew.\n")
+    code, out, err = _run([*w, "collect"])
+    check("collect an edit to the renamed chapter", code == 0, out + err)
+
+    with _google(fake):
+        code, out, err = _run([*w, "doc", "read", "solo"])
+    check("doc read lists only changes to the renamed chapter",
+          code == 0 and json.loads(out)["versions"] == [1, 5], out + err)
+    code, out, err = _run([*w, "doc", "read", "solo", "--at", "1"])
+    check("doc read --at uses the chapter's name in that version",
+          code == 0 and json.loads(out)["text"] == OUTSIDE, out + err)
+    code, out, err = _run([*w, "doc", "read", "guest", "--at", "1"])
+    check("doc read --at cannot read an earlier owner of the name",
+          code == 1 and "holds no guest.md" in err, out + err)
+    code, out, err = _run([*w, "doc", "read", "guest", "--at", "4"])
+    check("doc read --at finds the new chapter in its first snapshot",
+          code == 0 and json.loads(out)["text"] == fresh, out + err)
 
 
 # ------------------------------------------------------------------ D
@@ -1825,6 +1861,7 @@ def main_test() -> None:
         doc_merge(root)
         revise_verbs(root)
         caller_verbs(root)
+        caller_read_after_rename(root)
         footnote_from_json(root)
         resolve_comments(root)
         divergence(root)

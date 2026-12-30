@@ -9143,8 +9143,7 @@ def _doc_read(db, manuscript: dict, args) -> None:
     at version N instead, with no Google call. Writes nothing."""
     import json as _json
 
-    from . import docs as _docs
-    from . import gdocs
+    from . import docs, gdocs
 
     if not args.name:
         sys.exit("error: no file named. authorlm doc read <file>")
@@ -9172,12 +9171,12 @@ def _doc_read(db, manuscript: dict, args) -> None:
     except ValueError as err:
         sys.exit(f"error: {err}")
     versions, last = [], None
-    # Under every name the file has carried, so a rename loses no version.
-    history = {number: digest
-               for name in _docs.names_of(db, manuscript["id"], rel)
+    history = [(number, digest)
+               for name, start, end in docs.snapshot_name_periods(
+                   db, manuscript["id"], rel)
                for number, digest in _revisions.file_history(
-                   db, manuscript["id"], name)}
-    for number, digest in sorted(history.items()):
+                   db, manuscript["id"], name, since=start, until=end)]
+    for number, digest in sorted(history):
         if digest != last:
             versions.append(number)
         last = digest

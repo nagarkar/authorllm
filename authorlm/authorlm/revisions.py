@@ -394,7 +394,7 @@ def files_at(db: Database, version_id: str | None) -> dict[str, str]:
 def file_at(db: Database, version_id: str | None, name: str) -> str | None:
     """One file's text at a version, read alone. None when there is no
     such version or it holds no file recorded as `name` (for a renamed
-    document, `_version_text` tries each name it carried)."""
+    document, `_version_text` resolves its name at that version)."""
     if not version_id:
         return None
     _require_store(db)
@@ -404,16 +404,21 @@ def file_at(db: Database, version_id: str | None, name: str) -> str | None:
 
 
 def file_history(db: Database, manuscript_id: str,
-                 name: str) -> list[tuple[int, str]]:
+                 name: str, *, since: str | None = None,
+                 until: str | None = None) -> list[tuple[int, str]]:
     """[(version_no, text hash)] for every version that holds a file
-    recorded as `name`, newest first. Read a text with `text_of`; equal
-    hashes are equal texts, so a caller reads each distinct one once."""
+    recorded as `name`, newest first, from `since` up to but not including
+    `until` when given. Read a text with `text_of`; equal hashes are equal
+    texts, so a caller reads each distinct one once."""
     _require_store(db)
     return [(r["version_no"], r["text_hash"]) for r in db.all(
         "SELECT v.version_no AS version_no, f.text_hash AS text_hash "
         "FROM version_files f JOIN manuscript_versions v "
         "ON v.id = f.version_id WHERE f.manuscript_id = ? AND f.name = ? "
-        "ORDER BY v.version_no DESC", (manuscript_id, name))]
+        "AND (? IS NULL OR v.created_at >= ?) "
+        "AND (? IS NULL OR v.created_at < ?) "
+        "ORDER BY v.version_no DESC",
+        (manuscript_id, name, since, since, until, until))]
 
 
 def changed_names(db: Database, older_id: str | None,
@@ -879,18 +884,18 @@ def marker_present(text: str) -> bool:
 def _version_text(db: Database, version_id: str | None,
                   file: str) -> str | None:
     """The text a version holds for the document now called `file`, under
-    whichever name it had when the version was recorded (`docs.names_of`,
-    current name first). None when there is no such version or it holds
-    none of the document's names."""
+    the name it had when the version was recorded. None when there is no
+    such version or it does not hold the document."""
     version = version_by_id(db, version_id)
     if not version:
         return None
-    from .docs import names_of
+    from .docs import snapshot_name_periods
 
-    manifest = manifest_at(db, version["id"])
-    for name in names_of(db, version["manuscript_id"], file):
-        if name in manifest:
-            return text_of(db, manifest[name])
+    moment = version["created_at"]
+    for name, start, end in snapshot_name_periods(
+            db, version["manuscript_id"], file):
+        if (start is None or start <= moment) and (end is None or moment < end):
+            return file_at(db, version["id"], name)
     return None
 
 

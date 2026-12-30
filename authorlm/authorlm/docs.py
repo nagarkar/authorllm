@@ -268,8 +268,8 @@ def add_doc(manuscript: dict, name: str, title: str | None = None,
             raise LookupError(f"--after {after}: not a file in {TOC_FILENAME}")
         new_toc = outcome[0]
     heading = title or target.stem.replace("-", " ").replace("_", " ").strip()
-    target.write_text(f"# {heading}\n\n" if text is None
-                      else text.rstrip("\n") + "\n", encoding="utf-8")
+    target.write_text(f"# {heading}\n\n" if text is None else text,
+                      encoding="utf-8")
     if new_toc is not None:
         toc_path.write_text(new_toc, encoding="utf-8")
     return target
@@ -403,13 +403,13 @@ def _new_document(db: Database, manuscript_id: str, relpath: str,
     return row
 
 
-def _renamed_history(row: dict, new: str) -> str:
-    """The row's name history with `new` in force from now."""
-    now = now_iso()
+def _renamed_history(row: dict, new: str, since: str | None = None) -> str:
+    """The row's name history with `new` in force from `since` or now."""
+    since = since or now_iso()
     names = _history(row)
     if names and names[-1].get("to") is None:
-        names[-1]["to"] = now
-    names.append({"relpath": new, "from": now, "to": None})
+        names[-1]["to"] = since
+    names.append({"relpath": new, "from": since, "to": None})
     return json.dumps(names)
 
 
@@ -458,8 +458,10 @@ def ensure_documents(db: Database, manuscript: dict) -> list[dict]:
             retired.remove(row)
             changes = {"status": "active"}
             if row["relpath"] != name:
+                # The snapshot already holds the revived file at this name.
                 changes.update(relpath=name,
-                               names=_renamed_history(row, name))
+                               names=_renamed_history(row, name,
+                                                      latest["created_at"]))
             updates.append((row["id"], changes))
         else:
             inserts.append((name, "active"))
@@ -523,6 +525,27 @@ def names_of(db: Database, manuscript_id: str, relpath: str) -> list[str]:
         if entry.get("relpath") and entry["relpath"] not in names:
             names.append(entry["relpath"])
     return names
+
+
+def snapshot_name_periods(
+    db: Database, manuscript_id: str, relpath: str,
+) -> list[tuple[str, str | None, str | None]]:
+    """The document's (name, inclusive start, exclusive end) for snapshots."""
+    row = _row_named(db, manuscript_id, relpath)
+    names = _history(row) if row else []
+    if not names:
+        return [(relpath, None, None)]
+    # The first name is seeded after a snapshot (possibly long after).
+    # Include snapshots before seeding, but not a previous owner's tenure.
+    first = names[0]
+    start = max(
+        (entry["to"] for other in _document_rows(db, manuscript_id)
+         if other["id"] != row["id"]
+         for entry in _history(other)
+         if entry["relpath"] == first["relpath"] and entry["to"] is not None
+         and entry["to"] <= first["from"]), default=None)
+    return [(first["relpath"], start, first["to"])] + [
+        (entry["relpath"], entry["from"], entry["to"]) for entry in names[1:]]
 
 
 def snapshot_text(db: Database, manuscript_id: str, files: dict[str, str],
