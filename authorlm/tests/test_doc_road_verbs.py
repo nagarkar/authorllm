@@ -296,6 +296,72 @@ def revise_verbs(root: Path) -> None:
     check("--origin is required", code != 0, err)
 
 
+TRIMMED = ("# Topic\n\n## First\n\nWhy it matters.\n\n"
+          "1. One question?\n2. Two questions?\n3. Three questions?\n\n"
+          "Skippable line.\n\nKeep this. Cut this. And this.\n\n"
+          "## Last\n\nThe end.\n")
+
+
+def cut_forms(root: Path) -> None:
+    """A proposed cut: shown in the tab, taken out only when accepted."""
+    print("C3. revise stage with a cut:")
+    from authorlm import form_grammar, forms_page
+    mark = form_grammar.CUT_MARK
+    ws, db, manuscript, ms, fake = _fixture(root, "cut-ws", TRIMMED)
+    links = gdocs._mapping(db, manuscript)
+    links["gdocs"]["solo.md"].update(checked_out=False, pushed_hash=None)
+    gdocs._save_mapping(db, manuscript, links)
+    w = ["--workspace", str(ws), "revise"]
+    who = ["solo.md", "--origin", "c", "--json"]
+    with _google(fake):
+        code, out, err = _run([*w, "stage", *who], stdin=json.dumps([
+            {"old": "Two questions?", "cut": True, "note": "n"},
+            {"old": "Skippable line.", "cut": True, "note": "n"},
+            {"old": "Cut this.", "cut": True, "note": "n"},
+            {"old": "Three questions?", "cut": True, "note": "n"},
+            {"old": "The end.", "new": "", "note": "n"},
+            {"old": "The end.", "new": "x", "cut": True, "note": "n"},
+            {"old": "", "after": "The end.", "cut": True, "note": "n"}]))
+    got = json.loads(out)
+    check("four cuts are staged; an empty new text and a cut with a new "
+          "text or no old text are not",
+          code == 0 and len(got["written"]) == 4 and len(got["failed"]) == 3
+          and '"cut": true' in got["failed"][0]["reason"], out + err)
+    check("each shows as struck text beside the mark; the file is untouched",
+          fake.tab_text("solo.md").count(mark) == 4
+          and (ms / "solo.md").read_text() == TRIMMED)
+    with _google(fake):
+        code, out, err = _run([*w, "resolve", *who])
+    check("an unanswered cut lands nothing", code == 1
+          and "no ruling yet" in err
+          and (ms / "solo.md").read_text() == TRIMMED, err)
+    for old, verdict in (("Two questions?", "accept"),
+                         ("Skippable line.", "accept"),
+                         ("Cut this.", "accept"),
+                         ("Three questions?", "decline")):
+        tid = db.one("SELECT id FROM doc_threads WHERE proposed_old = ?",
+                     (old,))["id"]
+        forms_page.decide(db, manuscript, tid, verdict, mark)
+    with _google(fake):
+        code, out, err = _run([*w, "resolve", *who])
+    final = (ms / "solo.md").read_text()
+    check("accepted cuts take their line, or only their words; a declined "
+          "one stays; no mark is left in the file or the tab",
+          code == 0 and final.replace("\n\n3. Three", "\n2. Three") == (
+              "# Topic\n\n## First\n\nWhy it matters.\n\n"
+              "1. One question?\n2. Three questions?\n\n"
+              "Keep this. And this.\n\n## Last\n\nThe end.\n")
+          and mark not in fake.tab_text("solo.md")
+          and "<<" not in fake.tab_text("solo.md"), final + out + err)
+    take = form_grammar.take_out_cuts
+    check("a heading and a last line can be cut",
+          take(f"A.\n\n## **{mark}**\n\nB.\n\n{mark}\n") == "A.\n\nB.\n",
+          repr(take(f"A.\n\n## **{mark}**\n\nB.\n\n{mark}\n")))
+    check("a whole list can be cut",
+          take(f"A.\n\n1. {mark}\n2. {mark}\n\nB.\n") == "A.\n\nB.\n",
+          repr(take(f"A.\n\n1. {mark}\n2. {mark}\n\nB.\n")))
+
+
 def _reused_name(root: Path) -> None:
     """A renamed file whose old name another file then takes: each keeps
     its own versions and its own old text."""
@@ -1864,6 +1930,7 @@ def main_test() -> None:
         doc_merge(root)
         revise_verbs(root)
         caller_verbs(root)
+        cut_forms(root)
         footnote_from_json(root)
         resolve_comments(root)
         divergence(root)

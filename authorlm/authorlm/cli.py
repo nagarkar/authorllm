@@ -4688,7 +4688,7 @@ def cmd_revise(args):
                      "revisions.json")
         if not isinstance(revisions, list):
             sys.exit("error: stdin must be a JSON list of {old, new, note, "
-                     "after?}. authorlm revise stage "
+                     "after?, cut?}. authorlm revise stage "
                      f"{args.file} --origin {args.origin} < revisions.json")
     try:
         service = _gd.get_service(config, args.workspace, interactive=False)
